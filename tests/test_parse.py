@@ -84,8 +84,8 @@ def test_best_standard_quality_first_and_low_flag():
         video("1:5", "Film.2020.mp4", size=1000, quality=None),
     ]
     versions = group_results(videos)[0]["versions"]
-    assert [v["id"] for v in versions] == ["1:4", "1:3", "1:2", "1:5", "1:1"]
-    assert [v["low"] for v in versions] == [False, False, False, False, True]
+    assert [v["id"] for v in versions] == ["1:4", "1:5"]  # The best, and the first lighter copy.
+    assert [v.get("lite", False) for v in versions] == [False, True]
 
 
 def test_same_title_written_differently_is_one():
@@ -205,3 +205,20 @@ def test_one_episode_per_season_is_one_season():
     assert len(group["seasons"]) == 1 and group["count"] == 4
     real = [f"Show S0{s}E0{e}" for s in (1, 2) for e in (1, 2, 3)]
     assert len(group_results([video(str(i), n) for i, n in enumerate(real)])[0]["seasons"]) == 2
+
+
+def test_only_the_best_and_a_lighter_copy_are_kept():
+    from server.library import _versions
+
+    def v(i, quality, size, duration=6000):
+        return {"id": str(i), "quality": quality, "size": size, "duration": duration, "file_name": f"f{i}"}
+
+    kept = _versions([v(1, "720p", 1_500_000_000), v(2, "1080p", 3_000_000_000), v(3, "1080p", 2_800_000_000),
+                      v(4, "480p", 500_000_000), v(5, "360p", 300_000_000), v(6, "720p", 1_400_000_000)])
+    assert [k["id"] for k in kept] == ["2", "1"] and kept[1]["lite"] and not kept[0].get("lite")
+    # An extended cut (much longer) stays, with its own best copy.
+    kept = _versions([v(1, "1080p", 3_000_000_000), v(2, "1080p", 3_900_000_000, duration=9000), v(3, "1080p", 2_900_000_000)])
+    assert sorted(k["id"] for k in kept) == ["1", "2"]
+    # Same quality, a much smaller file is the lighter copy; one only a little smaller is a duplicate.
+    kept = _versions([v(1, None, 2_000_000_000), v(2, None, 1_900_000_000), v(3, None, 700_000_000)])
+    assert [k["id"] for k in kept] == ["1", "3"]

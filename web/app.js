@@ -98,6 +98,12 @@ function listButton(key) {
   return `<button class="btn" data-mylist="${esc(key)}">${myList.has(key) ? "✓ ברשימה שלי" : "＋ הרשימה שלי"}</button>`;
 }
 
+const SHOW_TAGS = ["reality", "shows", "cooking"];
+function kindName(t) {
+  if (t.kind !== "series") return "סרט";
+  return (t.tags || []).some((x) => SHOW_TAGS.includes(x)) ? "תוכנית" : "סדרה";
+}
+
 function titleCard(t) {
   const inList = myList.has(t.key);
   return cardHtml({
@@ -105,7 +111,7 @@ function titleCard(t) {
     poster: posterOf(t),
     title: t.meta?.name || t.title,
     sub: t.kind === "series" ? `${t.count} פרקים` : t.year || t.meta?.year || "",
-    badge: t.kind === "series" ? "סדרה" : "",
+    badge: kindName(t),
     attrs: `data-open="${esc(t.key)}"`,
   });
 }
@@ -705,7 +711,7 @@ function versionButtons(versions, always = false) {
   return `<div class="versions">${versions
     .map(
       (v, i) =>
-        `<button class="version${v.low ? " is-low" : ""}" data-play="${esc(v.id)}" title="${esc(v.file_name)}">${i === 0 ? "★ " : ""}${v.low ? "⚠ " : ""}${esc(
+        `<button class="version${v.low ? " is-low" : ""}" data-play="${esc(v.id)}" title="${esc(v.file_name)}">${v.lite ? "חסכוני · " : i === 0 ? "★ איכות גבוהה · " : ""}${v.low ? "⚠ " : ""}${esc(
           [v.quality, size(v.size), v.chat].filter(Boolean).join(" · ")
         )}</button>`
     )
@@ -1131,12 +1137,12 @@ function showProfiles(managing = false) {
     <div class="profile-list">${profiles
       .map(
         (p) => `<div class="profile-item">
-          <button class="profile" data-profile="${esc(p.id)}">${avatar(p, "large")}<span class="profile-edit-mark" aria-hidden="true">✎</span><span>${esc(p.name)}</span></button>
+          <button class="profile" data-profile="${esc(p.id)}"><span class="armchair"><span class="cube">${avatar(p, "large")}<span class="profile-edit-mark" aria-hidden="true">✎</span></span></span><span class="pname">${esc(p.name)}</span></button>
           ${profiles.length > 1 ? `<button class="profile-del" data-del-profile="${esc(p.id)}" aria-label="מחיקת ${esc(p.name)}">✕</button>` : ""}
         </div>`
       )
       .join("")}
-      <div class="profile-item"><button class="profile" data-add-profile><span class="avatar large add">＋</span><span>פרופיל חדש</span></button></div>
+      <div class="profile-item"><button class="profile" data-add-profile><span class="armchair vacant"><span class="cube"><span class="avatar large add">＋</span></span></span><span class="pname">פרופיל חדש</span></button></div>
     </div>
     <p class="manage-hint">לחצו על פרופיל כדי לשנות שם, אווטאר, תמונה או צבע</p>
     <div class="row-buttons center"><button class="btn" data-manage-profiles>${managing === true ? "סיום" : "ניהול פרופילים"}</button>
@@ -1350,6 +1356,22 @@ function route() {
     showHome().catch(() => {});
   }
 }
+
+/* The opening: pyjama stripes, the bow tie flies together, the name comes out of the knot,
+   then everything zooms past. Once per opening of the app; a tap skips it. */
+function playIntro() {
+  const intro = $("#intro");
+  if (!intro) return;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reduced || sessionStorage.getItem("introShown")) return intro.remove();
+  sessionStorage.setItem("introShown", "1");
+  intro.hidden = false;
+  const done = () => intro.isConnected && intro.remove();
+  intro.addEventListener("click", done);
+  intro.addEventListener("animationend", (event) => event.animationName === "intro-out" && done());
+  setTimeout(done, 4200); // Whatever happens, never in the way for long.
+}
+playIntro();
 
 async function start() {
   try {

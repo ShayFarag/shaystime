@@ -146,8 +146,41 @@ def _versions(videos: list[dict]) -> list[dict]:
             seen[signature] = v
     for v in seen.values():
         v["low"] = v["quality"] in LOW_QUALITY
+        v.pop("lite", None)
     # Same quality: the bigger file, which is usually the sharper one.
-    return sorted(seen.values(), key=lambda v: (QUALITY_RANK.get(v["quality"], 3), v["size"] or 0), reverse=True)
+    ranked = sorted(seen.values(), key=lambda v: (QUALITY_RANK.get(v["quality"], 3), v["size"] or 0), reverse=True)
+    return _best_and_lite(ranked)
+
+
+def _same_video(a: dict, b: dict) -> bool:
+    """Two files of the same length are the same video (in another quality or dub)."""
+    if not a.get("duration") or not b.get("duration"):
+        return True
+    return abs(a["duration"] - b["duration"]) <= 0.1 * max(a["duration"], b["duration"]) + 60
+
+
+def _best_and_lite(ranked: list[dict]) -> list[dict]:
+    """Of the copies of one video only two are kept: the best one, and a lighter one (a lower
+    quality or a much smaller file) for watching on mobile data. Videos of a clearly different
+    length (an extended cut, another video under the same name) are kept as well."""
+    kept: list[dict] = []
+    for v in ranked:
+        family = [k for k in kept if _same_video(k, v)]
+        if not family:
+            kept.append(v)
+            continue
+        best = family[0]
+        if len(family) > 1:
+            continue  # The best and the lighter one of this video are there already.
+        lower = QUALITY_RANK.get(v["quality"], 3) < QUALITY_RANK.get(best["quality"], 3)
+        if not v["size"] or not best["size"]:
+            lighter = lower
+        else:  # Lighter means a smaller download: never a 4K file next to a 1080p one.
+            lighter = v["size"] <= (0.8 if lower else 0.6) * best["size"]
+        if lighter:
+            v["lite"] = True
+            kept.append(v)
+    return kept
 
 
 def merge_same_titles(videos: list[dict], groups: list[dict]) -> list[dict]:

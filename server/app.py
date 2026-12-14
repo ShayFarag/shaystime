@@ -286,7 +286,10 @@ def _make_titles(version) -> None:
     titles = catalog.merged(titles)
     for t in titles:
         t["meta"] = t.get("meta") or meta.cached(t["title"], t["kind"], t["year"])[1]
-        t["tags"] = categories.tags_for(t)
+        try:
+            t["tags"] = categories.tags_for(t)
+        except Exception:  # One odd title must not keep the whole library from showing.
+            t["tags"] = []
     library_cache.update(
         version=version, made=time.time(), titles=titles, by_key={t["key"]: t for t in titles},
         shelves=categories.shelves(titles),
@@ -294,17 +297,40 @@ def _make_titles(version) -> None:
 
 
 async def library_titles() -> list[dict]:
-    """Every movie and show in the library, newest first. Made again, off the main thread, when
-    the library changed, but not more than every 20 seconds while it is still being read."""
+    """Every movie and show in the library, newest first.
+
+    Making the list takes seconds for a big library, so nobody waits for it: the list made last
+    is answered at once and a new one is made in the background, at most every 10 seconds when
+    videos were added and every 30 when only posters and details arrived (they arrive all the
+    time while the library is being described). Only the very first list is waited for."""
     version = (catalog.version, meta.version)
-    stale = library_cache["version"] != version
-    throttled = catalog.scanning and catalog.reading_back and library_cache["titles"]
-    if stale and (not throttled or time.time() - library_cache["made"] > 20):
-        lock = library_cache.setdefault("lock", asyncio.Lock())
-        async with lock:
-            if library_cache["version"] != version:
-                await asyncio.get_running_loop().run_in_executor(None, _make_titles, version)
+    if library_cache["version"] == version:
+        return library_cache["titles"]
+    if library_cache["version"] is None:
+        await _rebuild_titles()
+        return library_cache["titles"]
+    task = library_cache.get("task")
+    if task is None or task.done():
+        only_details = library_cache["version"][0] == catalog.version
+        gap = 30 if only_details else (20 if catalog.reading_back else 10)
+        wait = max(0.0, library_cache["made"] + gap - time.time())
+        library_cache["task"] = asyncio.create_task(_rebuild_titles(wait))
     return library_cache["titles"]
+
+
+async def _rebuild_titles(wait: float = 0.0):
+    if wait:
+        await asyncio.sleep(wait)
+    lock = library_cache.setdefault("lock", asyncio.Lock())
+    async with lock:
+        version = (catalog.version, meta.version)
+        if library_cache["version"] != version:
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, _make_titles, version)
+            except Exception as error:  # Keep the list made last rather than none.
+                print(f"Could not make the list of titles: {error!r}")
+                if library_cache["version"] is None:
+                    library_cache.update(version=(-1, -1), made=time.time())  # Tried again later.
 
 
 async def describe_library() -> int:
