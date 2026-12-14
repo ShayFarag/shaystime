@@ -112,7 +112,11 @@ async def require_pin(request: Request, call_next):
         token = request.cookies.get("tf") or request.query_params.get("t")
         if path != "/api/pin" and not (token and secrets.compare_digest(token, PIN_TOKEN)):
             return JSONResponse({"error": "pin"}, status_code=401)
-    return await call_next(request)
+    response = await call_next(request)
+    if path.endswith((".js", ".css", ".html", ".json", ".svg")) or path == "/":
+        # Browsers check for a newer copy each time, so an update shows without a forced reload.
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 @app.post("/api/pin")
