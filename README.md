@@ -55,6 +55,15 @@ cd ~ && git clone https://github.com/ShayFarag/shaystime.git
 
 מעכשיו: לחיצה כפולה על `start.command` מפעילה את Shay's Time. כל עוד החלון פתוח, Shay's Time עובדת והמק לא נכנס למצב שינה. סגירת החלון עוצרת אותה.
 
+### הפעלה ברקע, בלי חלון טרמינל
+אחרי שההפעלה הראשונה עבדה, עוצרים את החלון (Control + C) ומריצים:
+```
+cd ~/shaystime && bash background.command
+```
+מעכשיו Shay's Time רצה ברקע ועולה לבד בכל כניסה למק. אפשר לסגור את הטרמינל.
+- **הפעלה מחדש** (גם מתקינה את הגרסה החדשה): `cd ~/shaystime && bash background.command restart`
+- **כיבוי:** `cd ~/shaystime && bash background.command off`
+
 ## צפייה מהטלפון ומהטלוויזיה
 החלון של `start.command` מציג כתובת כמו `http://192.168.1.20:8080`. פותחים אותה בכל מכשיר שמחובר לאותה רשת Wi-Fi.
 
