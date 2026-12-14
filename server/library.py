@@ -1,6 +1,9 @@
 """Group search results into titles (a movie, or a show with seasons and episodes)."""
 
-QUALITY_RANK = {"2160p": 4, "1080p": 3, "720p": 2, "576p": 1, "480p": 1, "360p": 0, None: 1}
+# The best standard quality first: 1080p. 4K only when there is no 1080p (huge files that not
+# every device plays), then 720p. A file whose quality is not known comes before the low ones.
+QUALITY_RANK = {"1080p": 6, "2160p": 5, "720p": 4, None: 3, "576p": 2, "480p": 1, "360p": 0}
+LOW_QUALITY = {"576p", "480p", "360p"}  # Below 720p: asked before downloading.
 
 
 def group_results(videos: list[dict]) -> list[dict]:
@@ -56,4 +59,7 @@ def _versions(videos: list[dict]) -> list[dict]:
         signature = (v["size"], v["file_name"])
         if signature not in seen:
             seen[signature] = v
-    return sorted(seen.values(), key=lambda v: (QUALITY_RANK.get(v["quality"], 1), v["date"] or ""), reverse=True)
+    for v in seen.values():
+        v["low"] = v["quality"] in LOW_QUALITY
+    # Same quality: the bigger file, which is usually the sharper one.
+    return sorted(seen.values(), key=lambda v: (QUALITY_RANK.get(v["quality"], 3), v["size"] or 0), reverse=True)

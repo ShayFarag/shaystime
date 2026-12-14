@@ -66,3 +66,23 @@ def test_grouping():
     ep1 = show["seasons"][0]["episodes"][0]
     assert len(ep1["versions"]) == 2 and ep1["versions"][0]["quality"] == "1080p"
     assert groups["movie"]["kind"] == "movie" and groups["movie"]["year"] == 2020
+
+
+def test_best_standard_quality_first_and_low_flag():
+    from server.tg import quality_from_size
+    assert quality_from_size(1920, 800) == "1080p"   # A wide film.
+    assert quality_from_size(1080, 1920) == "1080p"  # A tall phone video.
+    assert quality_from_size(3840, 2160) == "2160p"
+    assert quality_from_size(1280, 720) == "720p"
+    assert quality_from_size(854, 480) == "480p"
+    assert quality_from_size(None, None) is None
+    videos = [
+        video("1:1", "Film.2020.mp4", size=500, quality="480p"),
+        video("1:2", "Film.2020.mp4", size=9000, quality="2160p"),
+        video("1:3", "Film.2020.mp4", size=2000, quality="1080p"),
+        video("1:4", "Film.2020.mp4", size=3000, quality="1080p"),
+        video("1:5", "Film.2020.mp4", size=1000, quality=None),
+    ]
+    versions = group_results(videos)[0]["versions"]
+    assert [v["id"] for v in versions] == ["1:4", "1:3", "1:2", "1:5", "1:1"]
+    assert [v["low"] for v in versions] == [False, False, False, False, True]

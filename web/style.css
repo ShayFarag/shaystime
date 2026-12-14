@@ -289,3 +289,13 @@ select {
 @media (max-width: 760px) { .settings { grid-template-columns: 1fr; } }
 .settings .path { margin-top: 6px; word-break: break-all; }
 .settings .path bdi { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--text); }
+
+/* Low quality */
+.low { color: #ffb020; font-weight: 700; }
+.version.is-low { border-color: #6b5514; color: #ffd76a; }
+.modal#qualityModal { align-items: center; z-index: 70; }
+.ask { max-width: 440px; padding: 26px 24px 20px; text-align: center; border: 1px solid #6b5514; }
+.ask-icon { font-size: 40px; color: #ffb020; line-height: 1; }
+.ask h2 { margin: 10px 0 8px; font-size: 22px; }
+.ask p { margin: 0 0 18px; color: #d8d8e0; }
+.ask-buttons { display: flex; flex-direction: column; gap: 8px; }

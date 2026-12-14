@@ -166,20 +166,74 @@ function dlLabel(id) {
 }
 
 function dlButton(video, info) {
-  dlInfo[video.id] = { id: video.id, file_name: video.file_name, size: video.size, quality: video.quality, ...info };
+  dlInfo[video.id] = { id: video.id, file_name: video.file_name, size: video.size, quality: video.quality, low: !!video.low, ...info };
   return `<button class="dl" data-dl="${esc(video.id)}" aria-label="הורדה לצפייה אופליין">${dlLabel(video.id)}</button>`;
 }
 
 async function startDownloads(items) {
-  const fresh = items.filter((i) => !dl[i.id] || dl[i.id].status === "error");
+  let fresh = items.filter((i) => !dl[i.id] || dl[i.id].status === "error");
   if (!fresh.length) {
     toast("כבר הורד או בתור להורדה");
     return;
   }
+  fresh = await askLowQuality(fresh);
+  if (!fresh.length) return;
   await api("/api/downloads", { method: "POST", body: JSON.stringify(fresh) });
   const what = fresh.length > 1 ? `${fresh.length} פרקים נוספו` : "נוסף";
   toast(dlSummary?.jellyfin ? `${what} לספרייה. יופיע ב-Streamyfin כשההורדה תסתיים` : `${what} להורדות`);
   await refreshDownloads();
+}
+
+function qualityName(q) {
+  return q ? `\u2066${q}\u2069` : "לא ידועה";
+}
+
+/* Downloads always take the best version found (see library.py). When even the best one is
+   below 720p, ask first. Resolves to the items to download; an empty list means cancel. */
+function askLowQuality(items) {
+  const low = items.filter((i) => i.low);
+  if (!low.length) return Promise.resolve(items);
+  const good = items.filter((i) => !i.low);
+  let text;
+  if (items.length === 1) {
+    text = `"${[low[0].title, low[0].subtitle].filter(Boolean).join(" · ")}" זמין בטלגרם רק באיכות ${qualityName(low[0].quality)}. חיפשנו ואין גרסה טובה יותר. להוריד בכל זאת?`;
+  } else {
+    const names = low.map((i) => (i.episode != null ? `פרק ${i.episode}` : i.title)).join(", ");
+    text = low.length === items.length
+      ? `כל ${items.length} הפרקים זמינים בטלגרם רק באיכות ירודה (מתחת ל-\u2066720p\u2069). חיפשנו ואין גרסה טובה יותר. להוריד בכל זאת?`
+      : `${low.length} מתוך ${items.length} פרקים זמינים רק באיכות ירודה: ${names}. חיפשנו ואין להם גרסה טובה יותר. להוריד גם אותם?`;
+  }
+  const buttons = [["all", low.length === items.length ? "הורד בכל זאת" : `הורד את כולם (${items.length})`, "btn"]];
+  if (good.length && low.length < items.length) buttons.push(["good", `רק את האיכותיים (${good.length})`, "btn primary"]);
+  buttons.push(["cancel", "ביטול", "btn"]);
+  $("#qualityText").textContent = text;
+  $("#qualityButtons").innerHTML = buttons
+    .map(([value, label, cls]) => `<button class="${cls}" data-answer="${value}">${esc(label)}</button>`)
+    .join("");
+  const modal = $("#qualityModal");
+  modal.hidden = false;
+  (modal.querySelector(".btn.primary") || modal.querySelector("[data-answer=cancel]")).focus();
+  return new Promise((resolve) => {
+    const answer = (value) => {
+      modal.hidden = true;
+      modal.onclick = null;
+      document.removeEventListener("keydown", onKey, true);
+      resolve(value === "all" ? items : value === "good" ? good : []);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        answer("cancel");
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    modal.onclick = (e) => {
+      const b = e.target.closest("[data-answer]");
+      e.stopPropagation();
+      if (b) answer(b.dataset.answer);
+      else if (e.target === modal) answer("cancel");
+    };
+  });
 }
 
 function downloadPicture(item) {
@@ -355,7 +409,7 @@ function versionButtons(versions, always = false) {
   return `<div class="versions">${versions
     .map(
       (v, i) =>
-        `<button class="version" data-play="${esc(v.id)}" title="${esc(v.file_name)}">${i === 0 ? "★ " : ""}${esc(
+        `<button class="version${v.low ? " is-low" : ""}" data-play="${esc(v.id)}" title="${esc(v.file_name)}">${i === 0 ? "★ " : ""}${v.low ? "⚠ " : ""}${esc(
           [v.quality, size(v.size), v.chat].filter(Boolean).join(" · ")
         )}</button>`
     )
@@ -371,7 +425,7 @@ function openTitle(key, season) {
     <div class="backdrop" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}"></div>
     <div class="sheet-content">
       <h1 id="titleName">${esc(name)}</h1>
-      <div class="facts">${esc(factsText(t))}</div>
+      <div class="facts">${esc(factsText(t))}${t.kind === "movie" && t.versions[0]?.low ? ` <span class="low">⚠ זמין רק באיכות ירודה (${qualityName(t.versions[0].quality)})</span>` : ""}</div>
       <div class="row-buttons">
         <button class="btn primary" data-play-title="${esc(t.key)}">▶ נגן</button>
         <button class="btn" data-mylist="${esc(t.key)}">${myList.has(t.key) ? "✓ ברשימה שלי" : "＋ הרשימה שלי"}</button>
@@ -396,7 +450,7 @@ function openTitle(key, season) {
           <div class="num">${e.episode}</div>
           <div class="thumb">${v.has_thumb ? `<img src="/thumb/${encodeURIComponent(v.id)}" alt="" loading="lazy" onerror="this.remove()">` : ""}</div>
           <div><div class="episode-head"><h4>פרק ${e.episode}</h4>${dlButton(v, episodeInfo(t, chosen.season, e.episode))}</div>
-            <div class="small">${esc([duration(v.duration), v.quality, size(v.size), v.chat].filter(Boolean).join(" · "))}</div>
+            <div class="small">${v.low ? `<span class="low">⚠ איכות ירודה</span> ` : ""}${esc([duration(v.duration), v.quality, size(v.size), v.chat].filter(Boolean).join(" · "))}</div>
             ${versionButtons(e.versions)}
           </div></li>`;
       })

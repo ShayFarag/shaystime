@@ -19,6 +19,24 @@ QUALITY = re.compile(r"\b(2160p|4k|1080p|720p|576p|480p|360p)\b", re.IGNORECASE)
 CHUNK = 512 * 1024  # Telegram serves files in parts; this is the largest part it allows.
 
 
+def quality_from_size(width: int | None, height: int | None) -> str | None:
+    """The usual name of a picture size. Wide films (1920x800) count by their width."""
+    if not width or not height:
+        return None
+    width, height = max(width, height), min(width, height)  # Phone videos are tall.
+    if width >= 3200 or height >= 2000:
+        return "2160p"
+    if width >= 1800 or height >= 1000:
+        return "1080p"
+    if width >= 1200 or height >= 700:
+        return "720p"
+    if height >= 540:
+        return "576p"
+    if height >= 440:
+        return "480p"
+    return "360p"
+
+
 def video_id(message: Message) -> str:
     return f"{utils.get_peer_id(message.peer_id)}:{message.id}"
 
@@ -29,11 +47,13 @@ def _file_info(message: Message) -> dict | None:
         return None
     name = None
     duration = None
+    width = height = None
     for attribute in document.attributes:
         if isinstance(attribute, DocumentAttributeFilename):
             name = attribute.file_name
         elif isinstance(attribute, DocumentAttributeVideo):
             duration = attribute.duration
+            width, height = attribute.w, attribute.h
             if getattr(attribute, "round_message", False):
                 return None
     mime = document.mime_type or ""
@@ -42,7 +62,8 @@ def _file_info(message: Message) -> dict | None:
         return None
     if duration is not None and duration < 60 and document.size < 20 * 1024 * 1024:
         return None  # A short clip, not a movie or an episode.
-    return {"name": name, "mime": mime or "video/mp4", "size": document.size, "duration": duration}
+    return {"name": name, "mime": mime or "video/mp4", "size": document.size, "duration": duration,
+            "width": width, "height": height}
 
 
 class Telegram:
@@ -102,7 +123,9 @@ class Telegram:
                     "size": info["size"],
                     "duration": info["duration"],
                     "mime": info["mime"],
-                    "quality": quality.group(1).lower().replace("4k", "2160p") if quality else None,
+                    # The name says it; otherwise the picture size Telegram reports.
+                    "quality": quality.group(1).lower().replace("4k", "2160p") if quality
+                    else quality_from_size(info["width"], info["height"]),
                     "chat": utils.get_display_name(chat) if chat else "",
                     "date": message.date.isoformat() if message.date else None,
                     "has_thumb": bool(message.document.thumbs),
