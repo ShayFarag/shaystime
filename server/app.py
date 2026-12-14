@@ -401,7 +401,11 @@ async def stream(vid: str, request: Request, save: int = 0):
 
 @app.get("/")
 async def index():
-    return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
+    # Each file's address carries its date, so a browser never keeps an old copy after an update.
+    html = (WEB / "index.html").read_text("utf-8")
+    for name in ("app.js", "style.css"):
+        html = html.replace(f'"/{name}"', f'"/{name}?v={int((WEB / name).stat().st_mtime)}"')
+    return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
 app.mount("/", StaticFiles(directory=WEB), name="web")
