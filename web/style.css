@@ -432,3 +432,5 @@ select {
   background: #111116; color: var(--text); font-size: 16px; font-family: ui-monospace, monospace;
 }
 .row-buttons.center { justify-content: center; }
+.settings-link { order: 3; display: inline-flex; align-items: center; color: var(--muted); padding: 8px; border-radius: 999px; }
+.settings-link:hover { color: var(--text); }
