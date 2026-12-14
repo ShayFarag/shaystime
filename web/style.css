@@ -418,3 +418,4 @@ select {
 .suggestion small { color: var(--muted); white-space: nowrap; }
 .suggestion:hover, .suggestion:focus { background: #23232b; outline: none; }
 .suggestion.more { color: var(--accent); border-top: 1px solid #2a2a33; }
+.more-marker { height: 1px; }

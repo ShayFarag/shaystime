@@ -170,3 +170,8 @@ def test_continue_watching_one_card_per_show_and_next_episode():
     cards = continue_watching(newest_first)
     assert [(c["id"], c.get("up_next", False)) for c in cards] == [("e3", True), ("m", False)]
     assert continue_watching([p("e2", 40, "show", hidden=True), p("e1", 50, "show")]) == []
+
+
+def test_emoji_around_the_name_are_dropped():
+    assert parse_name("video_1.mp4", "🎬 עוטף עזה עונה 1 פרק 1 🔥")["title"] == "עוטף עזה"
+    assert parse_name("⭐️ Dune 2021 1080p.mkv")["title"] == "Dune"

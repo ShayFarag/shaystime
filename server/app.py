@@ -24,7 +24,7 @@ from .downloads import Downloads
 from .jellyfin import Jellyfin
 from .library import group_results, merge_same_titles, relevant
 from .meta import Metadata
-from .parse import title_key
+from .parse import compact, title_key
 from .tg import Telegram
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -86,7 +86,7 @@ class State:
 
 state = State(DATA / "state.json")
 meta = Metadata(DATA / "metadata.json", os.environ.get("TMDB_API_KEY"))
-catalog = Catalog(DATA / "catalog.json")
+catalog = Catalog(DATA / "library.db")
 found = Found(DATA / "searches.json")
 telegram: Telegram | None = None
 downloads = Downloads(DATA / "downloads", state, lambda: telegram,
@@ -188,6 +188,10 @@ async def refresh_search(query: str):
 
 
 async def titles_for(query: str, videos: list[dict]) -> list[dict]:
+    # The library's own videos of this name too: Telegram's search returns only some of them.
+    ids = {v["id"] for v in videos}
+    local = await asyncio.get_running_loop().run_in_executor(None, catalog.matching, query)
+    videos = videos + [v for v in local if v["id"] not in ids]
     # Telegram also finds a word anywhere in a long post ("from the makers of Spider-Man").
     videos = [dict(v) for v in videos if relevant(query, v)]
     groups = group_results(videos)
@@ -216,6 +220,9 @@ async def search(request: Request, q: str, bots: int = 0):
         more = bool(telegram.bots) and not known.get("bots") and telegram.connected()
         return {"query": query, "titles": await titles_for(query, known["videos"]), "more": more, "remembered": True}
     if not telegram.connected():
+        local = await titles_for(query, [])
+        if local:
+            return {"query": query, "titles": local, "more": False, "remembered": True}
         return JSONResponse({"error": "offline"}, status_code=503)
     if bots and telegram.bots:
         chats = known["videos"] if known else await telegram.search(query)
@@ -244,56 +251,124 @@ found_cache: dict = {"version": -1, "data": None}
 
 
 async def keep_catalog_fresh():
-    """Read the channels for the home page now, then look for new videos every half hour."""
+    """Read the channels now and keep reading further back until every chat's whole history is
+    in; after that, look for new videos every half hour."""
     while True:
         if telegram and telegram.connected():
             try:
                 await catalog.scan(telegram)
-            except Exception as error:  # Never let the home page stop the app; try again later.
-                print(f"The home page could not be updated now: {error!r}")
-            await asyncio.sleep(30 * 60)
+            except Exception as error:  # Never let the library stop the app; try again later.
+                print(f"The library could not be updated now: {error!r}")
+            await asyncio.sleep(LIBRARY_PASS_SECONDS if catalog.reading_back else 30 * 60)
         else:
             await asyncio.sleep(15)
 
 
-browse_cache: dict = {"key": None, "data": None}
+LIBRARY_PASS_SECONDS = 60  # Between looks while older history is still being read.
+library_cache: dict = {"version": None, "made": 0.0, "titles": [], "by_key": {}}
 posters_task: asyncio.Task | None = None
 
 
 async def find_posters(titles: list[dict]):
-    """Posters and descriptions for the home page, looked up in the background."""
+    """Posters and descriptions, looked up in the background."""
     await enrich(titles, limit=len(titles))
+
+
+def _make_titles(version) -> None:
+    titles = catalog.titles()
+    for t in titles:
+        t["meta"] = meta.cached(t["title"], t["kind"], t["year"])[1]
+    titles = catalog.merged(titles)
+    for t in titles:
+        t["meta"] = t.get("meta") or meta.cached(t["title"], t["kind"], t["year"])[1]
+    library_cache.update(version=version, made=time.time(), titles=titles, by_key={t["key"]: t for t in titles})
+
+
+async def library_titles() -> list[dict]:
+    """Every movie and show in the library, newest first. Made again, off the main thread, when
+    the library changed, but not more than every 20 seconds while it is still being read."""
+    version = (catalog.version, len(meta.cache))
+    stale = library_cache["version"] != version
+    if stale and (time.time() - library_cache["made"] > 20 or not library_cache["titles"]):
+        lock = library_cache.setdefault("lock", asyncio.Lock())
+        async with lock:
+            if library_cache["version"] != version:
+                await asyncio.get_running_loop().run_in_executor(None, _make_titles, version)
+    return library_cache["titles"]
+
+
+def card(t: dict) -> dict:
+    """What a title's card needs; the whole title comes from /api/title when it is opened."""
+    return {k: t.get(k) for k in ("key", "title", "kind", "count", "year", "meta", "thumb_id", "latest", "sources")}
+
+
+def want_posters(titles: list[dict]):
+    global posters_task
+    missing = [t for t in titles if not meta.cached(t["title"], t["kind"], t["year"])[0]]
+    if missing and (posters_task is None or posters_task.done()):
+        posters_task = asyncio.create_task(find_posters([dict(t) for t in missing[:150]]))
+
+
+def reading_status() -> dict:
+    done, total = catalog.progress
+    busy = catalog.scanning or (posters_task is not None and not posters_task.done())
+    return {"scanning": catalog.scanning and not catalog.videos, "busy": busy, "chats_done": done,
+            "chats_total": total, "reading_back": catalog.reading_back, "videos": len(catalog.videos)}
 
 
 @app.get("/api/browse")
 async def browse():
-    """The home page rows, made from the account's own channels and groups.
-    Answers at once with what is known; missing posters arrive on a later call."""
-    global posters_task
-    key = (catalog.version, len(meta.cache))
-    if browse_cache["key"] != key:
-        titles = catalog.titles()
-        for t in titles:
-            t["meta"] = meta.cached(t["title"], t["kind"], t["year"])[1]
-        titles = catalog.merged(titles)
-        rows = catalog_module.rows(titles)
-        shown = {k for row in rows for k in row["keys"]}
-        titles = [t for t in titles if t["key"] in shown]
-        missing = []
-        for t in titles:
-            known, t["meta"] = meta.cached(t["title"], t["kind"], t["year"])
-            if not known:
-                missing.append(t)
-        if missing and (posters_task is None or posters_task.done()):
-            posters_task = asyncio.create_task(find_posters([dict(t) for t in missing[:150]]))
-        with_picture = [t for t in titles[:12] if t["meta"] and t["meta"].get("backdrop")]
-        hero = (with_picture or titles or [None])[0]
-        browse_cache["data"] = {"titles": titles, "rows": rows, "hero": hero["key"] if hero else None}
-        browse_cache["key"] = key
-    done, total = catalog.progress
-    busy = catalog.scanning or (posters_task is not None and not posters_task.done())
-    return {**browse_cache["data"], "scanning": catalog.scanning, "busy": busy,
-            "chats_done": done, "chats_total": total}
+    """The home page rows. Answers at once with what is known; missing posters arrive later."""
+    titles = await library_titles()
+    rows = catalog_module.rows(titles)
+    shown = {k for row in rows for k in row["keys"]}
+    on_home = [t for t in titles if t["key"] in shown]
+    want_posters(on_home)
+    with_picture = [t for t in on_home[:12] if t["meta"] and t["meta"].get("backdrop")]
+    hero = (with_picture or on_home or [None])[0]
+    return {"titles": on_home, "rows": rows, "hero": hero["key"] if hero else None, **reading_status()}
+
+
+@app.get("/api/library")
+async def library(kind: str = "", chat: str = "", offset: int = 0, limit: int = 60):
+    """One page of the whole library: all series, all movies, or one chat's titles."""
+    titles = await library_titles()
+    if kind in ("series", "movie"):
+        titles = [t for t in titles if t["kind"] == kind]
+    if chat:
+        titles = [t for t in titles if chat in t["sources"]]
+    page = titles[max(0, offset) : max(0, offset) + min(max(1, limit), 200)]
+    want_posters(page)
+    return {"titles": [card(t) for t in page], "total": len(titles), **reading_status()}
+
+
+@app.get("/api/title")
+async def one_title(key: str):
+    """A whole title (seasons, episodes, versions), from the library or an earlier search."""
+    await library_titles()
+    title = library_cache["by_key"].get(key)
+    if title is None:
+        title = next((t for t in (await found_titles())["titles"] if t["key"] == key), None)
+    if title is None:
+        raise HTTPException(404)
+    return title
+
+
+@app.get("/api/suggest")
+async def suggest(q: str):
+    """Titles in the library or found before whose name has what is typed, at once."""
+    want = compact(q)
+    if len(want) < 2:
+        return {"titles": []}
+    seen, out = set(), []
+    for t in await library_titles() + (await found_titles())["titles"]:
+        names = [t["title"], (t.get("meta") or {}).get("name")]
+        if t["key"] not in seen and any(want in compact(n or "") for n in names):
+            seen.add(t["key"])
+            out.append(card(t))
+            if len(out) >= 8:
+                break
+    return {"titles": out}
 
 
 @app.get("/api/profiles")

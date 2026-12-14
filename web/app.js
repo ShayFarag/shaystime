@@ -77,6 +77,7 @@ function cardHtml({ poster, title, sub, badge, progress, wide, attrs, actions })
 /* ---------- pages ---------- */
 
 function heroHtml(top) {
+  const resume = top.seasons || top.versions ? resumePoint(top).label : "▶ נגן";
   const backdrop = top.meta?.backdrop || posterOf(top);
   return `
     <section class="hero" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}">
@@ -85,7 +86,7 @@ function heroHtml(top) {
         <div class="meta-line">${esc(factsText(top))}</div>
         ${top.meta?.overview ? `<p>${esc(top.meta.overview)}</p>` : ""}
         <div class="row-buttons">
-          <button class="btn primary" data-play-title="${esc(top.key)}">${esc(resumePoint(top).label)}</button>
+          <button class="btn primary" data-play-title="${esc(top.key)}">${esc(resume)}</button>
           ${listButton(top.key)}
           <button class="btn" data-open="${esc(top.key)}">ⓘ פרטים</button>
         </div>
@@ -166,7 +167,8 @@ async function showHome() {
   }
   for (const row of browse.rows) {
     const titles = row.keys.map((k) => byKey[k]).filter(Boolean);
-    if (titles.length) html += `<section class="section"><h2>${esc(row.name)}</h2><div class="row">${titles.map(titleCard).join("")}</div></section>`;
+    const heading = row.more ? `<a href="${row.more}">${esc(row.name)} ›</a>` : esc(row.name);
+    if (titles.length) html += `<section class="section"><h2>${heading}</h2><div class="row">${titles.map(titleCard).join("")}</div></section>`;
   }
   if (home.recent.length) {
     html += `<section class="section"><h2>חיפושים אחרונים</h2><div class="chips">${home.recent
@@ -188,7 +190,7 @@ async function showHome() {
     homeTimer = setTimeout(() => {
       const typing = document.activeElement === $("#searchInput");
       if ((!location.hash || location.hash === "#/") && $("#titleModal").hidden && $("#player").hidden && !typing) showHome().catch(() => {});
-    }, browse.titles.length < 20 || !browse.scanning ? 6000 : 60000);
+    }, browse.titles.length < 20 ? 6000 : 60000);
   }
 }
 const resumeIndex = {};
@@ -204,7 +206,7 @@ function listCard(m, byKey) {
   return cardHtml({
     poster: m.poster || (m.thumb_id ? `/thumb/${encodeURIComponent(m.thumb_id)}` : null),
     title: m.title,
-    attrs: byKey[m.key] ? `data-open="${esc(m.key)}"` : `data-search="${esc(m.query)}" data-open="${esc(m.key)}"`,
+    attrs: `data-open="${esc(m.key)}"`,
     actions: `<span class="card-actions"><span class="card-action on" role="button" tabindex="0" data-mylist="${esc(m.key)}" title="הסר מהרשימה שלי" aria-label="הסר מהרשימה שלי">✓</span></span>`,
   });
 }
@@ -224,18 +226,40 @@ async function showMyList() {
     : `<div class="empty"><h2>הרשימה שלך ריקה</h2><p>לחצו על <b>＋</b> בפינת כל סרט או סדרה, או על <b>הרשימה שלי</b> בדף שלהם, והם יחכו לכם כאן.</p></div>`;
 }
 
+let kindObserver = null;
 async function showKind(kind) {
   const name = kind === "series" ? "סדרות" : "סרטים";
+  const hash = `#/${kind === "series" ? "series" : "movies"}`;
   document.title = `${name} · Shay's Time`;
   $("#searchInput").value = "";
   main.innerHTML = `<div class="spinner"></div>`;
-  const browse = await api("/api/browse");
-  if (location.hash !== `#/${kind === "series" ? "series" : "movies"}`) return;
-  const titles = browse.titles.filter((t) => t.kind === kind);
-  current = { query: "", titles: browse.titles };
-  main.innerHTML = titles.length
-    ? `${heroHtml(titles[0])}<section class="section page"><h2>${name} (${titles.length})</h2><div class="grid">${titles.map(titleCard).join("")}</div></section>`
-    : `<div class="empty"><h2>אין עדיין ${name}</h2><p>${browse.scanning ? "הספרייה עוד נבנית מהערוצים שלך, נסו שוב בעוד כמה דקות." : "חפשו למעלה כדי למצוא עוד."}</p></div>`;
+  kindObserver?.disconnect();
+  const first = await api(`/api/library?kind=${kind}&limit=60`);
+  if (location.hash !== hash) return;
+  current = { query: "", titles: first.titles };
+  if (!first.titles.length) {
+    main.innerHTML = `<div class="empty"><h2>אין עדיין ${name}</h2><p>${first.busy ? "הספרייה עוד נקראת מהערוצים שלך, נסו שוב בעוד כמה דקות." : "חפשו למעלה כדי למצוא עוד."}</p></div>`;
+    return;
+  }
+  const reading = first.reading_back
+    ? `<div class="scanning"><span class="dot"></span>עדיין קורא את ההיסטוריה של ${first.reading_back} ערוצים. עוד ${name} יתווספו כאן מעצמם.</div>`
+    : "";
+  main.innerHTML = `${reading}<section class="section page"><h2>${name} (${first.total})</h2>
+    <div class="grid" id="kindGrid">${first.titles.map(titleCard).join("")}</div><div id="kindMore" class="more-marker"></div></section>`;
+  let offset = first.titles.length;
+  let loading = false;
+  kindObserver = new IntersectionObserver(async (entries) => {
+    if (!entries.some((e) => e.isIntersecting) || loading || offset >= first.total || location.hash !== hash) return;
+    loading = true;
+    const page = await api(`/api/library?kind=${kind}&offset=${offset}&limit=60`).catch(() => null);
+    loading = false;
+    if (!page || location.hash !== hash) return;
+    offset += page.titles.length;
+    current.titles = current.titles.concat(page.titles);
+    $("#kindGrid")?.insertAdjacentHTML("beforeend", page.titles.map(titleCard).join(""));
+    if (!page.titles.length) kindObserver.disconnect();
+  }, { rootMargin: "800px" });
+  kindObserver.observe($("#kindMore"));
 }
 const myList = new Set();
 
@@ -453,7 +477,6 @@ async function showSearch(query, openKey) {
     main.innerHTML = `<div class="spinner"></div><p class="empty" style="padding-top:0">מחפש בטלגרם…</p>`;
     try {
       current = await api(`/api/search?q=${encodeURIComponent(query)}`);
-      library = null; // Suggestions include what this search found.
     } catch (error) {
       if (error.message === "HTTP 503") {
         main.innerHTML = `<div class="empty"><h2>אין חיבור לטלגרם</h2><p>החיפוש יחזור כשהאינטרנט יחזור. בינתיים אפשר לצפות ב<a href="#/downloads"><u>הורדות</u></a>.</p></div>`;
@@ -498,7 +521,6 @@ async function addBotResults(query) {
   const before = current.titles.length;
   const openKey = $("#titleModal").hidden ? null : $("#titleModal").dataset.key;
   current = { ...answer, more: false };
-  library = null;
   if (!$("#player").hidden) return; // Playing: the new results are there when the player closes.
   await showSearch(query);
   if (openKey) openTitle(openKey);
@@ -533,9 +555,20 @@ function versionButtons(versions, always = false) {
     .join("")}</div>`;
 }
 
-function openTitle(key, season) {
+/* Cards on the Series and Movies pages carry only what the card shows; the whole title
+   (seasons, episodes, versions) is fetched when it is opened. */
+async function fullTitle(key) {
   const t = findTitle(key);
-  if (!t) return;
+  if (t && (t.seasons || t.versions)) return t;
+  const whole = await api(`/api/title?key=${encodeURIComponent(key)}`).catch(() => null);
+  if (!whole) return null;
+  current.titles = current.titles.filter((x) => x.key !== key).concat([whole]);
+  return whole;
+}
+
+async function openTitle(key, season) {
+  const t = await fullTitle(key);
+  if (!t) return toast("לא נמצא. נסו לחפש אותו.");
   const name = t.meta?.name || t.title;
   const backdrop = t.meta?.backdrop || posterOf(t);
   const resume = resumePoint(t);
@@ -617,7 +650,7 @@ function episodeList(t) {
 }
 
 async function playTitle(key) {
-  const t = findTitle(key);
+  const t = await fullTitle(key);
   if (!t) return;
   if (t.kind === "movie") return playVideo(t.versions[0].id);
   // Pick up the show where it was left: the last episode watched, or the next one.
@@ -929,30 +962,13 @@ async function toggleMyList(key) {
 }
 
 /* Suggestions while typing: titles already in the library, instantly. Enter searches Telegram. */
-let library = null;
-let libraryAt = 0;
 let suggestTimer = null;
-function compactText(text) {
-  return (text || "").normalize("NFKD").replace(/[\u0300-\u036f\u0591-\u05c7]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
-}
 async function suggest() {
   const q = $("#searchInput").value.trim();
   const box = $("#suggest");
   if (q.length < 2) return (box.hidden = true);
-  if (!library || Date.now() - libraryAt > 120000) {
-    const [shelf, earlier] = await Promise.all([
-      api("/api/browse").catch(() => ({ titles: [] })),
-      api("/api/found").catch(() => ({ titles: [] })),
-    ]);
-    const keys = new Set(shelf.titles.map((t) => t.key));
-    library = shelf.titles.concat(earlier.titles.filter((t) => !keys.has(t.key)));
-    libraryAt = Date.now();
-  }
+  const found = (await api(`/api/suggest?q=${encodeURIComponent(q)}`).catch(() => ({ titles: [] }))).titles;
   if ($("#searchInput").value.trim() !== q) return;
-  const want = compactText(q);
-  const found = library
-    .filter((t) => [t.title, t.meta?.name].some((n) => compactText(n).includes(want)))
-    .slice(0, 8);
   box.innerHTML =
     found
       .map(
@@ -973,10 +989,8 @@ $("#suggest").addEventListener("click", (event) => {
   if (!item) return;
   $("#suggest").hidden = true;
   if (item.dataset.suggestSearch !== undefined) return $("#searchForm").requestSubmit();
-  const title = library.find((t) => t.key === item.dataset.suggest);
-  current = { query: "", titles: library };
   $("#searchInput").blur();
-  if (title) openTitle(title.key);
+  openTitle(item.dataset.suggest);
 });
 
 $("#searchForm").addEventListener("submit", (event) => {

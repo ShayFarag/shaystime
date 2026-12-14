@@ -54,6 +54,7 @@ def clean_title(raw: str) -> str:
     text = re.sub(r"[\[\(\{]\s*[\]\)\}]", " ", text)
     text = re.sub(r"[-–—|:,]+\s*$", "", text.strip())
     text = re.sub(r"^\s*[-–—|:,]+", "", text)
+    text = re.sub(r"^[^\w(\[\"']+|[^\w)\]\"'!?.]+$", "", text)  # Emoji and marks around the name.
     return re.sub(r"\s+", " ", text).strip(" -–—|:,")
 
 

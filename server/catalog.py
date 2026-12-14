@@ -1,24 +1,25 @@
-"""The home page library: the movies and shows in the account's own channels and groups.
+"""The library: every movie and show in the account's own channels and groups.
 
-Telegram has no "browse" request, so the catalog reads the newest videos of every channel and
-group, keeps them on disk, and then only asks each chat for what was posted since the last look.
+Telegram has no "browse" request, so the catalog reads the videos of every channel and group
+and keeps them in a small database on disk. Each look first takes what was posted since the
+last one, then goes on reading further back, page by page, until each chat's whole history is
+in. After that, only new posts are read.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import os
+import sqlite3
 from pathlib import Path
 
 from telethon import errors
 
-from .library import group_results, merge_same_titles
-from .parse import title_key
+from .library import group_results, merge_same_titles, relevant
+from .parse import compact, parse_name
 
-PER_CHAT_FIRST = 150  # Newest videos read from a chat the first time.
-PER_CHAT_LATER = 60  # New videos read on each later look.
-MAX_VIDEOS = 6000  # The oldest are dropped beyond this.
+NEW_PER_LOOK = 2000  # New posts read from a chat on each look, at most.
+OLDER_PER_LOOK = 600  # Older posts read from a chat on each look, until its history is all in.
 MOVIE_MIN_SECONDS = 40 * 60  # A shorter single video is a clip, not a movie.
 MOVIE_MIN_BYTES = 300 * 1024 * 1024  # Used when Telegram does not say how long a video is.
 ROW_SIZE = 24
@@ -27,78 +28,118 @@ ROW_SIZE = 24
 class Catalog:
     def __init__(self, path: Path):
         self.path = path
-        self.chats: dict[str, dict] = {}  # peer id -> {"name", "max_id"}
-        self.videos: dict[str, dict] = {}  # video id -> video
+        self.db = sqlite3.connect(str(path))
+        self.db.execute("CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS chats (peer TEXT PRIMARY KEY, name TEXT, newest INTEGER, oldest INTEGER, complete INTEGER)"
+        )
+        self.db.commit()
+        self.videos: dict[str, dict] = {
+            id: json.loads(data) for id, data in self.db.execute("SELECT id, data FROM videos")
+        }
+        self.chats: dict[str, dict] = {
+            peer: {"name": name, "newest": newest, "oldest": oldest, "complete": bool(complete)}
+            for peer, name, newest, oldest, complete in self.db.execute("SELECT * FROM chats")
+        }
+        self.parsed: dict[str, dict] = {}  # video id -> its name read again with today's rules
+        self.names: dict[str, str] = {}  # video id -> its names run together, for quick searching
         self.version = 0  # Goes up whenever the videos change.
         self.scanning = False
         self.progress = (0, 0)  # Chats read so far in this look, out of how many.
-        if path.exists():
-            try:
-                data = json.loads(path.read_text("utf-8"))
-                self.chats = data.get("chats", {})
-                self.videos = {v["id"]: v for v in data.get("videos", [])}
-            except (ValueError, KeyError, TypeError):
-                pass
+        self._import_old(path.parent / "catalog.json")
 
-    def save(self):
-        newest = sorted(self.videos.values(), key=lambda v: v["date"] or "", reverse=True)[:MAX_VIDEOS]
-        self.videos = {v["id"]: v for v in newest}
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"chats": self.chats, "videos": newest}, ensure_ascii=False), "utf-8")
-        os.replace(tmp, self.path)
+    def _import_old(self, old: Path):
+        """Videos read by an earlier version, which kept only the newest of each chat."""
+        if not old.exists():
+            return
+        try:
+            self.add(json.loads(old.read_text("utf-8")).get("videos", []))
+        except (ValueError, KeyError, TypeError):
+            pass
+        old.rename(old.with_name("catalog.json.old"))
+
+    def add(self, videos: list[dict]):
+        rows = []
+        for video in videos:
+            video = {**video, "caption": (video.get("caption") or "")[:200]}
+            self.videos[video["id"]] = video
+            self.names.pop(video["id"], None)
+            self.parsed.pop(video["id"], None)
+            rows.append((video["id"], json.dumps(video, ensure_ascii=False)))
+        if rows:
+            self.db.executemany("INSERT OR REPLACE INTO videos VALUES (?, ?)", rows)
+            self.db.commit()
+            self.version += 1
+
+    def matching(self, query: str) -> list[dict]:
+        """The library's videos that a search for query finds by their name."""
+        words = [compact(w) for w in query.split() if compact(w)]
+        found = []
+        for id, video in list(self.videos.items()):  # A copy: the library may grow meanwhile.
+            names = self.names.get(id)
+            if names is None:
+                names = self.names[id] = compact(" ".join([video.get("title") or "", video.get("file_name") or "", video.get("caption") or ""]))
+            if words and all(w in names for w in words) and relevant(query, video):
+                found.append(video)
+        return found
+
+    def _save_chat(self, peer: str):
+        chat = self.chats[peer]
+        self.db.execute(
+            "INSERT OR REPLACE INTO chats VALUES (?, ?, ?, ?, ?)",
+            (peer, chat["name"], chat["newest"], chat["oldest"], int(chat["complete"])),
+        )
+        self.db.commit()
+
+    @property
+    def reading_back(self) -> int:
+        """How many chats still have older history to read."""
+        return sum(1 for c in self.chats.values() if not c["complete"])
 
     async def scan(self, telegram):
-        """Read what is new in every channel and group."""
+        """Read what is new in every channel and group, then more of what is older."""
         self.scanning = True
         try:
             dialogs = [d async for d in telegram.chats() if d.is_channel or d.is_group]
-            print(f"Home page: reading {len(dialogs)} channels and groups for new videos…")
+            print(f"Library: reading {len(dialogs)} channels and groups…")
             for done, dialog in enumerate(dialogs, 1):
                 self.progress = (done - 1, len(dialogs))
                 peer = str(dialog.id)
-                known = self.chats.get(peer)
+                chat = self.chats.setdefault(peer, {"name": "", "newest": 0, "oldest": 0, "complete": False})
+                chat["name"] = dialog.name or chat["name"]
                 try:
-                    found = await telegram.recent_videos(
-                        dialog.entity,
-                        dialog.name or "",
-                        min_id=known["max_id"] if known else 0,
-                        limit=PER_CHAT_LATER if known else PER_CHAT_FIRST,
-                    )
+                    if chat["newest"]:  # What was posted since the last look.
+                        new, _ = await telegram.history(dialog.entity, chat["name"], min_id=chat["newest"], limit=NEW_PER_LOOK)
+                        self.add(new)
+                        chat["newest"] = max([chat["newest"]] + [_message_id(v) for v in new])
+                    if not chat["complete"]:  # Further back, until the whole history is in.
+                        older, go_on = await telegram.history(
+                            dialog.entity, chat["name"], before_id=chat["oldest"], limit=OLDER_PER_LOOK
+                        )
+                        self.add(older)
+                        if not chat["newest"]:
+                            chat["newest"] = max([_message_id(v) for v in older], default=0) or getattr(dialog, "top_id", 0) or 1
+                        chat["oldest"] = go_on or 0
+                        chat["complete"] = go_on is None
                 except errors.FloodWaitError as error:
+                    print(f"Telegram asked to wait {error.seconds} seconds before reading more.")
                     await asyncio.sleep(error.seconds + 1)
                     continue
                 except (errors.RPCError, ValueError) as error:
-                    print(f"Skipped {dialog.name!r} for the home page: {error}")
+                    print(f"Skipped {dialog.name!r} for the library: {error}")
                     continue
-                max_id = max((int(v["id"].rsplit(":", 1)[1]) for v in found), default=0)
-                self.chats[peer] = {"name": dialog.name or "", "max_id": max(max_id, known["max_id"] if known else 0)}
-                if found:
-                    for video in found:
-                        self.videos[video["id"]] = video
-                    self.version += 1
-                # Save as it goes, so the home page fills while the first look is still running.
-                if found or done % 10 == 0:
-                    self.save()
+                self._save_chat(peer)
                 await asyncio.sleep(0.3)  # Gentle with Telegram.
             self.progress = (len(dialogs), len(dialogs))
-            self.save()
-            print(f"Home page: ready, {len(self.videos)} videos from {len(dialogs)} channels and groups.")
+            left = self.reading_back
+            more = f"; still reading further back in {left} of them" if left else ""
+            print(f"Library: {len(self.videos)} videos from {len(dialogs)} channels and groups{more}.")
         finally:
             self.scanning = False
 
-    def merged(self, titles: list[dict]) -> list[dict]:
-        """titles() again, with differently named files of the same title (by metadata) as one."""
-        keys = {t["key"] for t in titles}
-        videos = [{**v, "key": title_key(v["title"])} for v in self.videos.values()]
-        videos = [v for v in videos if v["key"] in keys]
-        merged = merge_same_titles(videos, titles)
-        merged.sort(key=lambda g: g["latest"], reverse=True)
-        return merged
-
     def titles(self) -> list[dict]:
         """Movies and shows, newest first. Single short videos (clips, trailers) are left out."""
-        # The key is made again, so videos saved by an older version group the same way.
-        groups = group_results([{**v, "key": title_key(v["title"])} for v in self.videos.values()])
+        groups = group_results(self._current())
         keep = []
         for group in groups:
             if group["kind"] == "movie":
@@ -112,13 +153,37 @@ class Catalog:
         keep.sort(key=lambda g: g["latest"], reverse=True)
         return keep
 
+    def merged(self, titles: list[dict]) -> list[dict]:
+        """titles() again, with differently named files of the same title (by metadata) as one."""
+        keys = {t["key"].split("~")[0] for t in titles}
+        videos = [v for v in self._current() if v["key"] in keys]
+        merged = merge_same_titles(videos, titles)
+        merged.sort(key=lambda g: g["latest"], reverse=True)
+        return merged
+
+
+    def _current(self) -> list[dict]:
+        """The videos with their names read again, so improvements to reading names apply to
+        videos read by an earlier version too."""
+        out = []
+        for id, video in list(self.videos.items()):  # A copy: the library may grow meanwhile.
+            parsed = self.parsed.get(id)
+            if parsed is None:
+                parsed = self.parsed[id] = parse_name(video.get("file_name"), video.get("caption"))
+            out.append({**video, **parsed})
+        return out
+
+
+def _message_id(video: dict) -> int:
+    return int(str(video["id"]).rsplit(":", 1)[1])
+
 
 def rows(titles: list[dict], max_chats: int = 8) -> list[dict]:
     """The rows of the home page, as lists of title keys."""
     result = [
         {"name": "חדש בערוצים שלך", "keys": [t["key"] for t in titles[:ROW_SIZE]]},
-        {"name": "סדרות", "keys": [t["key"] for t in titles if t["kind"] == "series"][:ROW_SIZE]},
-        {"name": "סרטים", "keys": [t["key"] for t in titles if t["kind"] == "movie"][:ROW_SIZE]},
+        {"name": "סדרות", "keys": [t["key"] for t in titles if t["kind"] == "series"][:ROW_SIZE], "more": "#/series"},
+        {"name": "סרטים", "keys": [t["key"] for t in titles if t["kind"] == "movie"][:ROW_SIZE], "more": "#/movies"},
     ]
     by_chat: dict[str, list[str]] = {}
     for t in titles:

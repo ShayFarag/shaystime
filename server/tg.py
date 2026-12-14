@@ -105,13 +105,15 @@ class Telegram:
     async def stop(self):
         await self.client.disconnect()
 
-    def video(self, message: Message, chat_name: str | None = None) -> dict | None:
-        """A video message as the library sees it, or None for anything else."""
+    def video(self, message: Message, chat_name: str | None = None, keep: bool = True) -> dict | None:
+        """A video message as the library sees it, or None for anything else. keep=False when
+        reading whole chats, which would otherwise hold every message in memory."""
         info = _file_info(message)
         if info is None:
             return None
         vid = video_id(message)
-        self.messages[vid] = message
+        if keep:
+            self.messages[vid] = message
         parsed = parse_name(info["name"], message.message)
         quality = QUALITY.search(f"{info['name'] or ''} {message.message or ''}")
         if chat_name is None:
@@ -132,22 +134,34 @@ class Telegram:
             "has_thumb": bool(message.document.thumbs),
         }
 
-    async def chats(self, limit: int = 300):
+    async def chats(self, limit: int | None = None):
         """The account's channels, groups and chats, most recently active first."""
         async for dialog in self.client.iter_dialogs(limit=limit):
             yield dialog
 
-    async def recent_videos(self, entity, chat_name: str, min_id: int, limit: int) -> list[dict]:
-        """The newest videos of one chat, newer than min_id."""
+    async def history(self, entity, chat_name: str, min_id: int = 0, before_id: int = 0, limit: int = 600):
+        """Videos of one chat, newest first: those newer than min_id, or else those older than
+        before_id (0: from the newest). Returns (videos, where to go on reading further back),
+        the second being None once the chat's first post was reached."""
         found: dict[str, dict] = {}
+        go_on = None
         for filter_type in (InputMessagesFilterVideo(), InputMessagesFilterDocument()):
-            async for message in self.client.iter_messages(entity, filter=filter_type, min_id=min_id, limit=limit):
-                video = self.video(message, chat_name)
+            count, oldest = 0, None
+            async for message in self.client.iter_messages(
+                entity, filter=filter_type, min_id=min_id, offset_id=before_id, limit=limit
+            ):
+                count += 1
+                oldest = message.id
+                video = self.video(message, chat_name, keep=False)
                 if video:
                     found[video["id"]] = video
-        return list(found.values())
+            if count >= limit and oldest:
+                # This kind of post goes further back: carry on from the newest place where one
+                # of the two stopped, so nothing in between is skipped.
+                go_on = max(go_on or 0, oldest)
+        return list(found.values()), go_on
 
-    async def search(self, query: str, limit: int = 300) -> list[dict]:
+    async def search(self, query: str, limit: int = 1000) -> list[dict]:
         found: dict[str, dict] = {}
 
         async def run(filter_type):
