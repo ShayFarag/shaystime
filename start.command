@@ -50,6 +50,7 @@ fi
 echo "Keep this window open while watching. Close it to stop Shay's Time."
 echo
 
-(sleep 4 && open "http://localhost:$PORT") &
+# Open the browser once the server answers (the first run logs in to Telegram first).
+(for _ in $(seq 1 600); do curl -s -o /dev/null "http://localhost:$PORT/" && break; sleep 1; done; open "http://localhost:$PORT") &
 # caffeinate keeps the Mac awake while Shay's Time runs.
 exec caffeinate -i .venv/bin/uvicorn server.app:app --host 0.0.0.0 --port "$PORT"
