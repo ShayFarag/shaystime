@@ -181,3 +181,27 @@ def test_more_words_about_the_copy_are_not_the_title():
     names = ["ספיידרמן 2002 מדובב לעברית", "הסרט ספיידרמן 2002", "ספיידרמן (2002) HD", "סרט: ספיידרמן 2002 מתורגם"]
     assert {parse_name(n)["key"] for n in names} == {"ספיידרמן"}
     assert parse_name("סדרת הבורר עונה 1 פרק 2")["title"] == "הבורר"
+
+
+def test_titles_sharing_a_file_are_one():
+    from server.library import merge_same_titles
+    big = 1_500_000_000
+    videos = [video("1:1", "Spider-Man.2002.1080p.mkv", size=big), video("2:7", "ספיידרמן מדובב.mp4", size=big),
+              video("3:1", "Some.Other.Film.2002.mkv", size=big + 1)]
+    groups = group_results([dict(v) for v in videos])
+    assert len(groups) == 3
+    merged = merge_same_titles(videos, groups)
+    assert len(merged) == 2
+    spider = next(g for g in merged if g["count"] == 1 and "Spider" in g["title"] or "ספיידרמן" in g["title"])
+    assert len(spider["versions"]) == 1  # The same file twice is one version.
+
+
+def test_one_episode_per_season_is_one_season():
+    names = [f"Show S0{n}E01 720p" for n in range(1, 6)]
+    group = group_results([video(str(i), n) for i, n in enumerate(names)])[0]
+    assert [s["season"] for s in group["seasons"]] == [1] and [e["episode"] for e in group["seasons"][0]["episodes"]] == [1, 2, 3, 4, 5]
+    together = [f"מופע {n} חלק {n}.mp4" for n in range(1, 5)]
+    group = group_results([video(str(i), n) for i, n in enumerate(together)])[0]
+    assert len(group["seasons"]) == 1 and group["count"] == 4
+    real = [f"Show S0{s}E0{e}" for s in (1, 2) for e in (1, 2, 3)]
+    assert len(group_results([video(str(i), n) for i, n in enumerate(real)])[0]["seasons"]) == 2

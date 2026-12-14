@@ -16,6 +16,12 @@ from pathlib import Path
 import httpx
 
 TMDB_IMAGE = "https://image.tmdb.org/t/p/"
+HEBREW = re.compile(r"[\u0590-\u05FF]")
+LATIN = re.compile(r"[A-Za-z]{3}")
+
+
+def needs_translation(text: str | None) -> bool:
+    return bool(text) and not HEBREW.search(text) and bool(LATIN.search(text))
 
 
 class Metadata:
@@ -31,6 +37,7 @@ class Metadata:
         self.http = httpx.AsyncClient(timeout=8, follow_redirects=True)
         self.lock: asyncio.Lock | None = None  # Made on first use, inside the running event loop.
         self.dirty = False
+        self.version = 0  # Goes up whenever something is learned or translated.
 
     async def close(self):
         await self.http.aclose()
@@ -59,12 +66,44 @@ class Metadata:
                 result = await (self._tvmaze(title) if kind == "series" else self._itunes(title, year))
         except (httpx.HTTPError, ValueError, KeyError):
             return None  # Not cached: try again next time.
+        if result and needs_translation(result.get("overview")):
+            result["overview"] = await self.translate(result["overview"]) or result["overview"]
+            result["translated"] = True
         if self.lock is None:
             self.lock = asyncio.Lock()
         async with self.lock:
             self.cache[cache_key] = result
             self.dirty = True
+            self.version += 1
         return result
+
+    async def translate(self, text: str) -> str | None:
+        """Hebrew for a description that TMDB, TVmaze or iTunes has only in English."""
+        try:
+            response = await self.http.get(
+                "https://translate.googleapis.com/translate_a/single",
+                params={"client": "gtx", "sl": "auto", "tl": "iw", "dt": "t", "q": text[:4500]},
+            )
+            response.raise_for_status()
+            parts = response.json()[0]
+            translated = "".join(part[0] for part in parts if part and part[0]).strip()
+            return translated or None
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+            return None
+
+    async def translate_known(self, limit: int = 60) -> int:
+        """Translate descriptions looked up before translation existed. Returns how many are left."""
+        waiting = [k for k, r in self.cache.items() if r and not r.get("translated") and needs_translation(r.get("overview"))]
+        for key in waiting[:limit]:
+            result = self.cache[key]
+            hebrew = await self.translate(result["overview"])
+            result["translated"] = True  # Tried: not again, even if it failed.
+            if hebrew:
+                result["overview"] = hebrew
+            self.dirty = True
+            self.version += 1
+        self.save()
+        return max(0, len(waiting) - limit)
 
     async def _tmdb(self, title: str, kind: str, year: int | None) -> dict | None:
         path = "tv" if kind == "series" else "movie"
@@ -87,6 +126,7 @@ class Metadata:
             if detail.is_success:
                 overview = detail.json().get("overview")
         return {
+            "id": f"tmdb:{path}:{item['id']}",
             "name": item.get("name") or item.get("title"),
             "year": int(date[:4]) if date[:4].isdigit() else None,
             "overview": overview or "",
@@ -104,6 +144,7 @@ class Metadata:
         image = show.get("image") or {}
         premiered = show.get("premiered") or ""
         return {
+            "id": f"tvmaze:{show.get('id')}",
             "name": show.get("name"),
             "year": int(premiered[:4]) if premiered[:4].isdigit() else None,
             "overview": re.sub(r"<[^>]+>", "", show.get("summary") or ""),
@@ -125,6 +166,7 @@ class Metadata:
         art = (item.get("artworkUrl100") or "").replace("100x100bb", "600x900bb")
         date = item.get("releaseDate") or ""
         return {
+            "id": f"itunes:{item.get('trackId')}",
             "name": item.get("trackName"),
             "year": int(date[:4]) if date[:4].isdigit() else None,
             "overview": item.get("longDescription") or item.get("shortDescription") or "",

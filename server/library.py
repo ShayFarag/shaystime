@@ -12,6 +12,7 @@ QUALITY_RANK = {"1080p": 6, "2160p": 5, "720p": 4, None: 3, "576p": 2, "480p": 1
 LOW_QUALITY = {"576p", "480p", "360p"}  # Below 720p: asked before downloading.
 
 
+SAME_FILE_BYTES = 20 * 1024 * 1024  # Above this, two files of exactly the same size are the same file.
 NUMBER = re.compile(r"\d+")
 EPISODE_MAX_SECONDS = 80 * 60  # Longer files are movies, even when their names differ only by a number.
 
@@ -51,6 +52,9 @@ def infer_episodes(videos: list[dict]) -> None:
             between = name[numbers[i - 1].end() : numbers[i].start()]
             if values[0][i - 1] <= 50 and re.fullmatch(r"[\s._x-]{1,3}", between):
                 varying = [i - 1, i]
+        # Two numbers that change together ("Show 01 - Part 1") are one episode number.
+        if len(varying) == 2 and all(row[varying[0]] == row[varying[1]] for row in values):
+            varying = [varying[0]]
         for video, numbers, name in members:
             first = numbers[varying[0]]
             title = parse_name(name[: first.start()])["title"]
@@ -73,6 +77,7 @@ def group_results(videos: list[dict]) -> list[dict]:
         key = video["key"]
         if key in both and video["episode"] is None:
             key = f"{key}~movie"
+        video["group"] = key
         group = groups.setdefault(
             key,
             {"key": key, "title": video["title"], "year": None, "videos": [], "chats": set()},
@@ -93,6 +98,7 @@ def group_results(videos: list[dict]) -> list[dict]:
             seasons: dict[int, dict[int, list]] = {}
             for v in episodes:
                 seasons.setdefault(v["season"] or 1, {}).setdefault(v["episode"], []).append(v)
+            seasons = _one_season_if_numbered_as_seasons(seasons)
             group["seasons"] = [
                 {
                     "season": s,
@@ -116,11 +122,26 @@ def group_results(videos: list[dict]) -> list[dict]:
     return result
 
 
+def _one_season_if_numbered_as_seasons(seasons: dict[int, dict[int, list]]) -> dict[int, dict[int, list]]:
+    """Files numbered so that each "season" holds a single episode (season 1 episode 1,
+    season 2 episode 1 or 2, ...) are one season whose episodes are those numbers."""
+    if len(seasons) < 3 or any(len(episodes) != 1 for episodes in seasons.values()):
+        return seasons
+    flat: dict[int, list] = {}
+    for season, episodes in seasons.items():
+        (episode, videos), = episodes.items()
+        flat[season] = videos
+        for v in videos:
+            v["season"], v["episode"] = 1, season
+    return {1: flat}
+
+
 def _versions(videos: list[dict]) -> list[dict]:
     """The same file posted in several chats is shown once; best quality first."""
     seen = {}
     for v in videos:
-        signature = (v["size"], v["file_name"])
+        # The same file has the same size to the byte, whatever it was named in each chat.
+        signature = v["size"] if (v["size"] or 0) >= SAME_FILE_BYTES else (v["size"], v["file_name"])
         if signature not in seen:
             seen[signature] = v
     for v in seen.values():
@@ -130,27 +151,61 @@ def _versions(videos: list[dict]) -> list[dict]:
 
 
 def merge_same_titles(videos: list[dict], groups: list[dict]) -> list[dict]:
-    """Titles whose files are named differently ("Spider-Man", "ספיידרמן") but which the
-    metadata says are the same movie or show become one title with all their versions."""
-    canonical: dict[tuple, dict] = {}
-    alias: dict[str, dict] = {}
+    """Titles that are really one become one, with all their versions:
+    - they share a file: the same file posted in several chats under different names
+      ("Spider-Man.2002.1080p", "ספיידרמן מדובב") has the same size to the byte;
+    - the metadata says they are the same movie or show."""
+    parent = {g["key"]: g["key"] for g in groups}
+
+    def find(k):
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    owner: dict[tuple, str] = {}
+
+    def claim(identity, key):
+        if identity in owner:
+            a, b = find(owner[identity]), find(key)
+            if a != b:
+                parent[b] = a
+        else:
+            owner[identity] = key
+
+    kind_of = {g["key"]: g["kind"] for g in groups}
+
+    def group_of(video):
+        key = video.get("group")
+        if key in parent:
+            return key
+        if video.get("episode") is None and f"{video['key']}~movie" in parent:
+            return f"{video['key']}~movie"
+        return video["key"] if video["key"] in parent else None
+
+    for video in videos:
+        video["group"] = key = group_of(video)
+        if key in parent and (video.get("size") or 0) >= SAME_FILE_BYTES:
+            claim(("file", kind_of[key], video["size"]), key)
     for group in groups:
         meta = group.get("meta")
-        if not meta or not meta.get("name"):
-            continue
-        identity = (group["kind"], title_key(meta["name"]), meta.get("year"))
-        if identity in canonical:
-            alias[group["key"]] = canonical[identity]
-        else:
-            canonical[identity] = group
-    if not alias:
+        if meta and meta.get("name"):
+            claim(("meta", group["kind"], meta.get("id") or (title_key(meta["name"]), meta.get("year"))), group["key"])
+    clusters: dict[str, list[dict]] = {}
+    for group in groups:
+        clusters.setdefault(find(group["key"]), []).append(group)
+    if all(len(c) == 1 for c in clusters.values()):
         return groups
+    target: dict[str, dict] = {}
+    for members in clusters.values():
+        # The title kept: the one the metadata knows, then the one with the most files.
+        best = max(members, key=lambda g: (bool(g.get("meta")), g["count"], -len(g["title"])))
+        for g in members:
+            target[g["key"]] = best
     for video in videos:
-        is_episode = video["episode"] is not None
-        target = None if is_episode else alias.get(f"{video['key']}~movie")
-        target = target or alias.get(video["key"])
-        if target and (target["kind"] == "series") == is_episode:
-            video["key"], video["title"] = target["key"], target["title"]
+        best = target.get(video.get("group"))
+        if best:
+            video["key"], video["title"] = best["key"], best["title"]
     metas = {g["key"]: g.get("meta") for g in groups}
     merged = group_results(videos)
     for group in merged:

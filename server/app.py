@@ -255,11 +255,14 @@ async def keep_catalog_fresh():
     in; after that, look for new videos every half hour."""
     while True:
         if telegram and telegram.connected():
+            undescribed = 0
             try:
                 await catalog.scan(telegram)
+                undescribed = await describe_library()
             except Exception as error:  # Never let the library stop the app; try again later.
                 print(f"The library could not be updated now: {error!r}")
-            await asyncio.sleep(LIBRARY_PASS_SECONDS if catalog.reading_back else 30 * 60)
+            more_to_do = catalog.reading_back or undescribed
+            await asyncio.sleep(LIBRARY_PASS_SECONDS if more_to_do else 30 * 60)
         else:
             await asyncio.sleep(15)
 
@@ -287,14 +290,31 @@ def _make_titles(version) -> None:
 async def library_titles() -> list[dict]:
     """Every movie and show in the library, newest first. Made again, off the main thread, when
     the library changed, but not more than every 20 seconds while it is still being read."""
-    version = (catalog.version, len(meta.cache))
+    version = (catalog.version, meta.version)
     stale = library_cache["version"] != version
-    if stale and (time.time() - library_cache["made"] > 20 or not library_cache["titles"]):
+    if stale and (not catalog.scanning or time.time() - library_cache["made"] > 20 or not library_cache["titles"]):
         lock = library_cache.setdefault("lock", asyncio.Lock())
         async with lock:
             if library_cache["version"] != version:
                 await asyncio.get_running_loop().run_in_executor(None, _make_titles, version)
     return library_cache["titles"]
+
+
+async def describe_library() -> int:
+    """Look up the name, poster and description of titles in the library, a batch at a time,
+    so that every title gets them and the metadata can tell which differently named titles are
+    one. Returns how many are still to look up."""
+    titles = await library_titles()
+    missing = [t for t in titles if not meta.cached(t["title"], t["kind"], t["year"])[0]]
+    batch = missing[: 400 if meta.tmdb_key else 40]  # Without TMDB the free services are slow.
+    left_to_translate = await meta.translate_known()
+    if not batch:
+        return left_to_translate
+    before = len(meta.cache)
+    await enrich([dict(t) for t in batch], limit=len(batch))
+    if len(meta.cache) == before:
+        return 0  # Nothing could be looked up now (no internet?): try again in the next half hour.
+    return len(missing) - len(batch)
 
 
 def card(t: dict) -> dict:
