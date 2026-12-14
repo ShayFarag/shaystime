@@ -72,13 +72,18 @@ def title_key(title: str) -> str:
     return compact(text)
 
 
-def parse_name(file_name: str | None, caption: str | None = None) -> dict:
-    """Return {title, key, year, season, episode, kind} for a video message."""
+def name_source(file_name: str | None, caption: str | None = None) -> str:
+    """The text that names a video: its file name, or the caption when the file name says nothing."""
     source = EXTENSION.sub("", (file_name or "").strip())
     # A file named only "480p" or "video_123" says nothing: the caption names it.
     if not source or GENERIC_NAME.fullmatch(source) or not LEADING_NOISE.sub("", source).strip(" -_.|()[]"):
         source = _first_line(caption or "") or source
-    source = EXTENSION.sub("", source)
+    return EXTENSION.sub("", source)
+
+
+def parse_name(file_name: str | None, caption: str | None = None) -> dict:
+    """Return {title, key, year, season, episode, kind} for a video message."""
+    source = name_source(file_name, caption)
     while True:
         stripped = CHANNEL_TAG.sub("", source)
         if stripped == source:

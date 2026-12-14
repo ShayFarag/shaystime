@@ -123,3 +123,26 @@ def test_more_episode_forms():
         assert (parsed["season"], parsed["episode"]) == (season, episode), name
     parsed = parse_name("480p.mp4", "ספיידרמן ע2 פ3")
     assert (parsed["title"], parsed["season"], parsed["episode"]) == ("ספיידרמן", 2, 3)
+
+
+def _video(name, i, duration=1300, chat="c"):
+    return {**parse_name(name), "id": str(i), "file_name": name, "caption": "", "size": 1000 + i, "duration": duration,
+            "quality": None, "chat": chat, "date": None, "has_thumb": False}
+
+
+def test_series_and_movie_of_the_same_name_are_two_titles():
+    videos = [_video(f"480p ספיידרמן ע5 פ{e} מדובב", e) for e in range(1, 4)]
+    videos += [_video(f"ספיידרמן {y} מדובב", y, 7200) for y in (2002, 2004, 2007, 2017)]
+    groups = {g["key"]: g for g in group_results(videos)}
+    assert groups["ספיידרמן"]["kind"] == "series" and groups["ספיידרמן"]["count"] == 3
+    assert groups["ספיידרמן~movie"]["kind"] == "movie"
+
+
+def test_episodes_told_apart_by_the_only_changing_number():
+    videos = [_video(f"הבורר 480p {e} מדובב", e) for e in (1, 2, 3, 10)]
+    videos += [_video(f"Some.Show.{s}.{e:02d}.720p", 100 + e) for s, e in ((2, 1), (2, 2), (2, 3))]
+    videos += [_video(f"Saw {n} 1080p", 200 + n, 5400) for n in (1, 2, 3)]  # Movies: too long to be episodes.
+    groups = {g["title"]: g for g in group_results(videos)}
+    assert groups["הבורר"]["kind"] == "series" and [e["episode"] for e in groups["הבורר"]["seasons"][0]["episodes"]] == [1, 2, 3, 10]
+    assert groups["Some Show"]["seasons"][0]["season"] == 2 and groups["Some Show"]["count"] == 3
+    assert all(g["kind"] == "movie" for t, g in groups.items() if t.startswith("Saw"))
