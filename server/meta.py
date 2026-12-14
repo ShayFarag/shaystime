@@ -5,6 +5,8 @@ TMDB has a translation. Without one, TV shows come from TVmaze and movies from t
 Search API, both of which need no key.
 """
 
+from __future__ import annotations
+
 import asyncio
 import json
 import os
@@ -27,7 +29,7 @@ class Metadata:
             except ValueError:
                 self.cache = {}
         self.http = httpx.AsyncClient(timeout=8, follow_redirects=True)
-        self.lock = asyncio.Lock()
+        self.lock: asyncio.Lock | None = None  # Made on first use, inside the running event loop.
         self.dirty = False
 
     async def close(self):
@@ -52,6 +54,8 @@ class Metadata:
                 result = await (self._tvmaze(title) if kind == "series" else self._itunes(title, year))
         except (httpx.HTTPError, ValueError, KeyError):
             return None  # Not cached: try again next time.
+        if self.lock is None:
+            self.lock = asyncio.Lock()
         async with self.lock:
             self.cache[cache_key] = result
             self.dirty = True

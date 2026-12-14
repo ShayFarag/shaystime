@@ -1,5 +1,7 @@
 """The Telegram side: search for videos across the account's chats, and stream any part of a file."""
 
+from __future__ import annotations
+
 import asyncio
 import re
 

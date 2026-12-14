@@ -10,6 +10,8 @@ Space is looked after automatically, by the settings on the Downloads page:
 - where downloads are saved: the Mac itself, or an external disk.
 """
 
+from __future__ import annotations
+
 import asyncio
 import os
 import re
@@ -71,7 +73,8 @@ class Downloads:
         settings.setdefault("auto_delete_hours", 24)
         settings.setdefault("limit_gb", 0)
         settings.setdefault("folder", "")  # "" = on the Mac itself.
-        self.wake = asyncio.Event()
+        # Made in start(), inside the running event loop (Python 3.9 ties it to the loop it was made in).
+        self.wake: asyncio.Event | None = None
         self.tasks: list[asyncio.Task] = []
         self.current: str | None = None
         self.cancelled: set[str] = set()
@@ -93,8 +96,13 @@ class Downloads:
         return self.state.data["download_settings"]
 
     def start(self):
+        self.wake = asyncio.Event()
         self.tasks = [asyncio.create_task(self._worker()), asyncio.create_task(self._housekeeping())]
         self.wake.set()
+
+    def _poke(self):
+        if self.wake:
+            self.wake.set()
 
     async def stop(self):
         for task in self.tasks:
@@ -212,7 +220,7 @@ class Downloads:
             "added": time.time(),
         }
         self.state.save()
-        self.wake.set()
+        self._poke()
         return self.items[vid]
 
     def remove(self, vid: str, save: bool = True):
@@ -250,7 +258,7 @@ class Downloads:
                 item["status"] = "queued"
                 changed = True
         if changed:
-            self.wake.set()
+            self._poke()
 
     def retry_waiting(self):
         self.requeue(("waiting",))

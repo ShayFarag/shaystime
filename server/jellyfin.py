@@ -5,6 +5,8 @@ Set JELLYFIN_API_KEY in .env (Jellyfin: Dashboard > API Keys > +). JELLYFIN_URL 
 http://localhost:8096.
 """
 
+from __future__ import annotations
+
 import os
 
 import httpx

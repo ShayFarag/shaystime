@@ -1,5 +1,7 @@
 """Group search results into titles (a movie, or a show with seasons and episodes)."""
 
+from __future__ import annotations
+
 # The best standard quality first: 1080p. 4K only when there is no 1080p (huge files that not
 # every device plays), then 720p. A file whose quality is not known comes before the low ones.
 QUALITY_RANK = {"1080p": 6, "2160p": 5, "720p": 4, None: 3, "576p": 2, "480p": 1, "360p": 0}

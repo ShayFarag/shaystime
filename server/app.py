@@ -1,5 +1,7 @@
 """Shay's Time web server: the library pages, the API and video streaming."""
 
+from __future__ import annotations
+
 import asyncio
 import hashlib
 import json

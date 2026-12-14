@@ -1,5 +1,7 @@
 """Turn a Telegram file name or caption into a title, year, season and episode."""
 
+from __future__ import annotations
+
 import re
 import unicodedata
 
