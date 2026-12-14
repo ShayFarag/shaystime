@@ -85,7 +85,7 @@ function heroHtml(top) {
         <div class="meta-line">${esc(factsText(top))}</div>
         ${top.meta?.overview ? `<p>${esc(top.meta.overview)}</p>` : ""}
         <div class="row-buttons">
-          <button class="btn primary" data-play-title="${esc(top.key)}">▶ נגן</button>
+          <button class="btn primary" data-play-title="${esc(top.key)}">${esc(resumePoint(top).label)}</button>
           ${listButton(top.key)}
           <button class="btn" data-open="${esc(top.key)}">ⓘ פרטים</button>
         </div>
@@ -121,6 +121,7 @@ async function showHome() {
   const byKey = Object.fromEntries(browse.titles.map((t) => [t.key, t]));
   current = { query: "", titles: browse.titles };
   setMyList(home.mylist);
+  seen = home.seen || {};
   dl = Object.fromEntries(home.downloads.map((i) => [i.id, i]));
   let html = home.online
     ? ""
@@ -141,6 +142,7 @@ async function showHome() {
           title: p.title,
           sub: p.subtitle,
           progress: p.duration ? p.position / p.duration : 0,
+          badge: p.up_next ? "הפרק הבא" : "",
           attrs: `data-resume="${esc(p.id)}"`,
           actions: `<span class="card-actions">
             <span class="card-action" role="button" tabindex="0" data-watched="${esc(p.id)}" title="צפיתי" aria-label="סמן כנצפה">✓</span>
@@ -189,6 +191,7 @@ async function showHome() {
   }
 }
 const resumeIndex = {};
+let seen = {}; // video id -> how much was watched, 0 to 1
 
 function setMyList(items) {
   myListItems = items;
@@ -532,13 +535,17 @@ function openTitle(key, season) {
   if (!t) return;
   const name = t.meta?.name || t.title;
   const backdrop = t.meta?.backdrop || posterOf(t);
+  const resume = resumePoint(t);
+  if (season === undefined && t.kind === "series") {
+    season = t.seasons.find((s) => s.episodes.some((e) => e.versions.some((v) => v.id === resume.id)))?.season;
+  }
   let body = `
     <div class="backdrop" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}"></div>
     <div class="sheet-content">
       <h1 id="titleName">${esc(name)}</h1>
       <div class="facts">${esc(factsText(t))}${t.kind === "movie" && t.versions[0]?.low ? ` <span class="low">⚠ זמין רק באיכות ירודה (${qualityName(t.versions[0].quality)})</span>` : ""}</div>
       <div class="row-buttons">
-        <button class="btn primary" data-play-title="${esc(t.key)}">▶ נגן</button>
+        <button class="btn primary" data-play-title="${esc(t.key)}">${esc(resume.label)}</button>
         ${listButton(t.key)}
         ${t.kind === "movie" ? dlButton(t.versions[0], titleInfo(t)).replace('class="dl"', 'class="btn dl"') : ""}
       </div>
@@ -557,10 +564,13 @@ function openTitle(key, season) {
     <ul class="episodes">${chosen.episodes
       .map((e) => {
         const v = e.versions[0];
-        return `<li class="episode" tabindex="0" data-play="${esc(v.id)}">
+        const part = Math.max(0, ...e.versions.map((x) => seen[x.id] || 0));
+        return `<li class="episode${v.id === resume.id ? " is-next" : ""}" tabindex="0" data-play="${esc(v.id)}">
           <div class="num">${e.episode}</div>
-          <div class="thumb">${v.has_thumb ? `<img src="/thumb/${encodeURIComponent(v.id)}" alt="" loading="lazy" onerror="this.remove()">` : ""}</div>
-          <div><div class="episode-head"><h4>פרק ${e.episode}</h4>${dlButton(v, episodeInfo(t, chosen.season, e.episode))}</div>
+          <div class="thumb">${v.has_thumb ? `<img src="/thumb/${encodeURIComponent(v.id)}" alt="" loading="lazy" onerror="this.remove()">` : ""}${
+            part > 0 ? `<div class="progress"><span style="width:${(Math.min(1, part) * 100).toFixed(1)}%"></span></div>` : ""
+          }</div>
+          <div><div class="episode-head"><h4>פרק ${e.episode}${part >= 0.95 ? ` <span class="seen-mark" title="נצפה">✓</span>` : ""}</h4>${dlButton(v, episodeInfo(t, chosen.season, e.episode))}</div>
             <div class="small">${v.low ? `<span class="low">⚠ איכות ירודה</span> ` : ""}${esc([duration(v.duration), v.quality, size(v.size), v.chat].filter(Boolean).join(" · "))}</div>
             ${versionButtons(e.versions)}
           </div></li>`;
@@ -608,10 +618,25 @@ async function playTitle(key) {
   if (!t) return;
   if (t.kind === "movie") return playVideo(t.versions[0].id);
   // Pick up the show where it was left: the last episode watched, or the next one.
+  playVideo(resumePoint(t).id);
+}
+
+/* Where a title picks up: the episode last watched, or the next one once it was finished. */
+function resumePoint(t) {
+  if (t.kind === "movie") {
+    const v = t.versions.find((v) => seen[v.id] > 0 && seen[v.id] < 0.95) || t.versions[0];
+    return { id: v.id, label: seen[v.id] > 0 && seen[v.id] < 0.95 ? "▶ המשך" : "▶ נגן" };
+  }
   const list = episodeList(t);
-  const home = await api("/api/home");
-  const watched = home.continue.find((p) => list.some((e) => e.video.id === p.id));
-  playVideo((watched && watched.id) || list[0].video.id);
+  let last = -1;
+  list.forEach((e, i) => {
+    if (e.versions.some((v) => seen[v.id] > 0)) last = i;
+  });
+  if (last < 0) return { id: list[0].video.id, label: "▶ נגן" };
+  const e = list[last];
+  const part = Math.max(...e.versions.map((v) => seen[v.id] || 0));
+  const target = part >= 0.95 && list[last + 1] ? list[last + 1] : e;
+  return { id: target.video.id, label: `▶ ${part >= 0.95 && list[last + 1] ? "הפרק הבא" : "המשך"} · עונה ${target.season} פרק ${target.episode}` };
 }
 
 function describe(id) {
@@ -622,17 +647,25 @@ function describe(id) {
       const index = list.findIndex((e) => e.versions.some((v) => v.id === id));
       if (index >= 0) {
         const e = list[index];
-        return { title: name, subtitle: `עונה ${e.season} · פרק ${e.episode}`, poster: t.meta?.poster || null, next: list[index + 1]?.video.id || null };
+        const after = list[index + 1];
+        return {
+          title: name,
+          subtitle: `עונה ${e.season} · פרק ${e.episode}`,
+          poster: t.meta?.poster || null,
+          key: t.key,
+          next: after?.video.id || null,
+          nextSubtitle: after ? `עונה ${after.season} · פרק ${after.episode}` : null,
+        };
       }
-      if (t.extras.some((v) => v.id === id)) return { title: name, subtitle: "", poster: t.meta?.poster || null, next: null };
+      if (t.extras.some((v) => v.id === id)) return { title: name, subtitle: "", poster: t.meta?.poster || null, key: t.key, next: null };
     } else if (t.versions.some((v) => v.id === id)) {
-      return { title: name, subtitle: t.meta?.year || t.year || "", poster: t.meta?.poster || null, next: null };
+      return { title: name, subtitle: t.meta?.year || t.year || "", poster: t.meta?.poster || null, key: t.key, next: null };
     }
   }
   const item = dl[id];
   if (item) return { title: item.title, subtitle: item.subtitle, poster: item.picture, next: nextDownloaded(item) };
   const saved = resumeIndex[id];
-  if (saved) return { title: saved.title, subtitle: saved.subtitle, poster: saved.poster, next: null };
+  if (saved) return { title: saved.title, subtitle: saved.subtitle, poster: saved.poster, key: saved.key, next: saved.next || null, nextSubtitle: saved.next_subtitle || null };
   return { title: "", subtitle: "", poster: null, next: null };
 }
 
@@ -668,6 +701,7 @@ let lastSaved = 0;
 function saveProgress(force) {
   const video = $("#video");
   if (!playing || !video.duration || !isFinite(video.duration)) return;
+  seen[playing.id] = video.currentTime / video.duration;
   if (!force && Date.now() - lastSaved < 10000) return;
   lastSaved = Date.now();
   api("/api/progress", {
@@ -680,6 +714,9 @@ function saveProgress(force) {
       subtitle: playing.subtitle,
       poster: playing.poster,
       query: playing.query,
+      key: playing.key,
+      next: playing.next,
+      next_subtitle: playing.nextSubtitle,
     }),
   }).catch(() => {});
 }
@@ -747,10 +784,12 @@ async function forgetProgress(id, watched) {
     const p = resumeIndex[id] || {};
     await api("/api/progress", {
       method: "POST",
-      body: JSON.stringify({ ...p, id, position: p.duration || 1, duration: p.duration || 1 }),
+      body: JSON.stringify({ ...p, id, position: p.duration || 1, duration: p.duration || 1, next: p.up_next ? null : p.next }),
     });
+  } else {
+    const key = resumeIndex[id]?.key || "";
+    await api(`/api/progress/${encodeURIComponent(id)}?key=${encodeURIComponent(key)}`, { method: "DELETE" });
   }
-  await api(`/api/progress/${encodeURIComponent(id)}`, { method: "DELETE" });
   toast(watched ? "סומן כנצפה" : "הוסר מהמשך צפייה");
   showHome().catch(() => {});
 }
@@ -947,7 +986,9 @@ async function start() {
       return; // Starts once a profile is chosen.
     }
     renderProfileButton();
-    setMyList((await api("/api/home")).mylist);
+    const home = await api("/api/home");
+    setMyList(home.mylist);
+    seen = home.seen || {};
     refreshDownloads().catch(() => {});
   } catch (_) {
     return;

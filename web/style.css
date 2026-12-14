@@ -401,3 +401,6 @@ select {
   .tabs b { position: absolute; top: 0; inset-inline-end: 4px; font-size: 10px; padding: 0 5px; }
   main { padding-bottom: calc(70px + env(safe-area-inset-bottom)); }
 }
+.episode .thumb { position: relative; }
+.episode.is-next { background: rgba(196,154,69,.08); border-radius: 8px; }
+.seen-mark { color: var(--accent); font-size: 14px; }

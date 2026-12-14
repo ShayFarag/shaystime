@@ -297,14 +297,38 @@ async def delete_profile(request: Request, pid: str):
 async def home(request: Request):
     me = state.person(request)
     progress = sorted(me["progress"].values(), key=lambda p: p["updated"], reverse=True)
-    watching = [p for p in progress if p["duration"] and p["position"] < p["duration"] * 0.95][:20]
     return {
-        "continue": watching,
+        "continue": continue_watching(progress),
+        # How far each video was watched (0 to 1), for the bars on episodes and the "resume" button.
+        "seen": {p["id"]: round(min(1, p["position"] / p["duration"]), 3) for p in progress if p["duration"]},
         "mylist": me["mylist"],
         "recent": me["recent"][:12],
         "downloads": downloads.summary()["items"],
         "online": telegram.connected(),
     }
+
+
+def finished(p: dict) -> bool:
+    return bool(p["duration"]) and p["position"] >= p["duration"] * 0.95
+
+
+def continue_watching(progress: list[dict]) -> list[dict]:
+    """One card per show or movie, newest first: the episode being watched, or the next one
+    once an episode was watched to the end."""
+    cards, shown = [], set()
+    for p in progress:  # Newest first.
+        group = p.get("key") or p["id"]
+        if group in shown:
+            continue
+        shown.add(group)
+        if p.get("hidden"):
+            continue
+        if not finished(p):
+            cards.append(p)
+        elif p.get("next") and p["next"] not in {q["id"] for q in progress if finished(q)}:
+            cards.append({**p, "id": p["next"], "subtitle": p.get("next_subtitle") or "הפרק הבא",
+                          "position": 0, "duration": 0, "up_next": True, "next": None})
+    return cards[:20]
 
 
 @app.get("/api/downloads")
@@ -361,6 +385,9 @@ async def save_progress(request: Request):
         "subtitle": str(body.get("subtitle") or "")[:200],
         "poster": body.get("poster"),
         "query": str(body.get("query") or "")[:200],
+        "key": str(body.get("key") or "")[:200] or None,
+        "next": str(body.get("next") or "")[:200] or None,
+        "next_subtitle": str(body.get("next_subtitle") or "")[:200] or None,
         "updated": time.time(),
     }
     entry = me["progress"][vid]
@@ -380,9 +407,12 @@ async def get_progress(request: Request, vid: str):
 
 
 @app.delete("/api/progress/{vid}")
-async def forget_progress(request: Request, vid: str):
-    """Take a video off Continue Watching."""
-    state.person(request)["progress"].pop(vid, None)
+async def forget_progress(request: Request, vid: str, key: str = ""):
+    """Take a video, or the whole show it belongs to, off Continue Watching. How far it was
+    watched is kept for the bars on its episodes."""
+    for p in state.person(request)["progress"].values():
+        if p["id"] == vid or (key and p.get("key") == key):
+            p["hidden"] = True
     state.save()
     return {"ok": True}
 

@@ -152,3 +152,21 @@ def test_names_with_a_different_count_of_numbers_do_not_break_grouping():
     names = ["Show 1 2", "Show #1", "Show 12", "Show-3", "Show 4 5 6", "show.7"]
     groups = group_results([_video(n, i) for i, n in enumerate(names)])
     assert groups
+
+
+def test_hashtags_do_not_make_a_post_relevant():
+    from server.library import relevant
+    odyssey = {"title": "The Odyssey", "file_name": "The Odyssey 2026 1080p.mp4", "caption": "#ספיידרמן #מארוול"}
+    assert not relevant("ספיידרמן", odyssey)
+    assert relevant("odyssey", odyssey)
+
+
+def test_continue_watching_one_card_per_show_and_next_episode():
+    from server.app import continue_watching
+    def p(id, pos, key, next=None, t=0, hidden=False):
+        return {"id": id, "position": pos, "duration": 100, "key": key, "next": next, "next_subtitle": "עונה 1 · פרק 3",
+                "title": key, "subtitle": "", "updated": t, "hidden": hidden}
+    newest_first = [p("e2", 99, "show", next="e3", t=3), p("e1", 50, "show", t=2), p("m", 30, "movie", t=1), p("done", 100, "film", t=0)]
+    cards = continue_watching(newest_first)
+    assert [(c["id"], c.get("up_next", False)) for c in cards] == [("e3", True), ("m", False)]
+    assert continue_watching([p("e2", 40, "show", hidden=True), p("e1", 50, "show")]) == []

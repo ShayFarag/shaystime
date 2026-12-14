@@ -172,5 +172,7 @@ def matches(query: str, text: str) -> bool:
 
 def relevant(query: str, video: dict) -> bool:
     """Was this video found because of its name, rather than a word somewhere in a long post?"""
-    lines = [line for line in (video.get("caption") or "").splitlines() if line.strip()][:2]
+    # Hashtags, mentions and links ("#ספיידרמן #מארוול") say what a post is about, not its name.
+    caption = re.sub(r"[#@]\w+|https?://\S+|t\.me/\S+", " ", video.get("caption") or "")
+    lines = [line for line in caption.splitlines() if line.strip()][:2]
     return any(matches(query, text) for text in [video.get("title"), video.get("file_name"), *lines])
