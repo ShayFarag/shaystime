@@ -165,11 +165,13 @@ async function showHome() {
       .map((m) => listCard(m, byKey))
       .join("")}</div></section>`;
   }
-  for (const row of browse.rows) {
+  if (browse.shelves) shelfCache = browse.shelves;
+  browse.rows.forEach((row, i) => {
     const titles = row.keys.map((k) => byKey[k]).filter(Boolean);
     const heading = row.more ? `<a href="${row.more}">${esc(row.name)} ›</a>` : esc(row.name);
     if (titles.length) html += `<section class="section"><h2>${heading}</h2><div class="row">${titles.map(titleCard).join("")}</div></section>`;
-  }
+    if (i === 0 && browse.shelves?.length) html += shelvesHtml(browse.shelves);
+  });
   if (home.recent.length) {
     html += `<section class="section"><h2>חיפושים אחרונים</h2><div class="chips">${home.recent
       .map((q) => `<button class="chip" data-search="${esc(q)}">${esc(q)}</button>`)
@@ -229,37 +231,155 @@ async function showMyList() {
 let kindObserver = null;
 async function showKind(kind) {
   const name = kind === "series" ? "סדרות" : "סרטים";
-  const hash = `#/${kind === "series" ? "series" : "movies"}`;
+  return showList({ name, hash: `#/${kind === "series" ? "series" : "movies"}`, params: `kind=${kind}`, empty: `אין עדיין ${name}` });
+}
+
+let shelfCache = [];
+async function showShelf(id) {
+  if (!shelfCache.length) shelfCache = (await api("/api/shelves")).shelves;
+  const shelf = shelfCache.find((x) => x.id === id);
+  const name = shelf ? shelf.name : id;
+  return showList({ name, hash: `#/c/${id}`, params: `shelf=${encodeURIComponent(id)}`, empty: `אין עדיין כותרים ב${name}`, filters: true });
+}
+
+// One grid of the library (series, movies or a shelf), more of it loaded while scrolling down.
+async function showList({ name, hash, params, empty, filters = false }) {
   document.title = `${name} · Shay's Time`;
   $("#searchInput").value = "";
   main.innerHTML = `<div class="spinner"></div>`;
   kindObserver?.disconnect();
-  const first = await api(`/api/library?kind=${kind}&limit=60`);
+  let kind = "";
+  const query = () => `${params}${kind ? `&kind=${kind}` : ""}`;
+  const first = await api(`/api/library?${query()}&limit=60`);
   if (location.hash !== hash) return;
   current = { query: "", titles: first.titles };
   if (!first.titles.length) {
-    main.innerHTML = `<div class="empty"><h2>אין עדיין ${name}</h2><p>${first.busy ? "הספרייה עוד נקראת מהערוצים שלך, נסו שוב בעוד כמה דקות." : "חפשו למעלה כדי למצוא עוד."}</p></div>`;
+    main.innerHTML = `<div class="empty"><h2>${esc(empty)}</h2><p>${first.busy ? "הספרייה עוד נקראת מהערוצים שלך, נסו שוב בעוד כמה דקות." : "חפשו למעלה כדי למצוא עוד."}</p></div>`;
     return;
   }
   const reading = first.reading_back
-    ? `<div class="scanning"><span class="dot"></span>עדיין קורא את ההיסטוריה של ${first.reading_back} ערוצים. עוד ${name} יתווספו כאן מעצמם.</div>`
+    ? `<div class="scanning"><span class="dot"></span>עדיין קורא את ההיסטוריה של ${first.reading_back} ערוצים. עוד כותרים יתווספו כאן מעצמם.</div>`
     : "";
-  main.innerHTML = `${reading}<section class="section page"><h2>${name} (${first.total})</h2>
+  const filterButtons = filters
+    ? `<div class="chips list-filter">${[["", "הכל"], ["series", "סדרות"], ["movie", "סרטים"]]
+        .map(([k, label]) => `<button class="chip${k === kind ? " on" : ""}" data-list-kind="${k}">${label}</button>`)
+        .join("")}</div>`
+    : "";
+  main.innerHTML = `${reading}<section class="section page"><h2>${esc(name)} (<span id="listTotal">${first.total}</span>)</h2>${filterButtons}
     <div class="grid" id="kindGrid">${first.titles.map(titleCard).join("")}</div><div id="kindMore" class="more-marker"></div></section>`;
   let offset = first.titles.length;
+  let total = first.total;
   let loading = false;
   kindObserver = new IntersectionObserver(async (entries) => {
-    if (!entries.some((e) => e.isIntersecting) || loading || offset >= first.total || location.hash !== hash) return;
+    if (!entries.some((e) => e.isIntersecting) || loading || offset >= total || location.hash !== hash) return;
     loading = true;
-    const page = await api(`/api/library?kind=${kind}&offset=${offset}&limit=60`).catch(() => null);
+    const asked = kind;
+    const page = await api(`/api/library?${query()}&offset=${offset}&limit=60`).catch(() => null);
     loading = false;
-    if (!page || location.hash !== hash) return;
+    if (!page || location.hash !== hash || asked !== kind) return;
     offset += page.titles.length;
     current.titles = current.titles.concat(page.titles);
     $("#kindGrid")?.insertAdjacentHTML("beforeend", page.titles.map(titleCard).join(""));
-    if (!page.titles.length) kindObserver.disconnect();
   }, { rootMargin: "800px" });
   kindObserver.observe($("#kindMore"));
+  main.querySelectorAll("[data-list-kind]").forEach((button) => {
+    button.onclick = async () => {
+      kind = button.dataset.listKind;
+      main.querySelectorAll("[data-list-kind]").forEach((b) => b.classList.toggle("on", b === button));
+      const page = await api(`/api/library?${query()}&limit=60`).catch(() => null);
+      if (!page || location.hash !== hash) return;
+      offset = page.titles.length;
+      total = page.total;
+      current.titles = page.titles;
+      $("#listTotal").textContent = page.total;
+      $("#kindGrid").innerHTML = page.titles.map(titleCard).join("") || `<p class="small">אין כאן ${kind === "series" ? "סדרות" : "סרטים"}.</p>`;
+    };
+  });
+}
+
+// The shelves a title is on, as links: "מארוול · אקשן והרפתקאות · מדובב לעברית".
+function tagChips(t) {
+  const names = Object.fromEntries(shelfCache.map((x) => [x.id, x.name]));
+  const links = (t.tags || []).filter((id) => names[id]).map((id) => `<a class="tag-chip" href="#/c/${esc(id)}">${esc(names[id])}</a>`);
+  return links.length ? `<div class="tag-chips">${links.join("")}</div>` : "";
+}
+
+function shelfTile(shelf) {
+  const pics = shelf.posters.map((p) => `<img src="${esc(p)}" alt="" loading="lazy">`).join("");
+  const count = shelf.count == null ? "לפי הסדר הנכון" : `${shelf.count} כותרים`;
+  return `<a class="shelf-tile${shelf.posters.length ? "" : " plain"}" href="#/c/${esc(shelf.id)}" style="--c:${esc(shelf.color)}">
+    <span class="shelf-pics" aria-hidden="true">${pics}</span>
+    <span class="shelf-name">${esc(shelf.name)}</span><span class="shelf-count">${count}</span></a>`;
+}
+
+function shelvesHtml(shelves, more = true) {
+  const studios = shelves.filter((x) => x.group === "studio");
+  const genres = shelves.filter((x) => x.group === "genre");
+  let html = "";
+  if (studios.length)
+    html += `<section class="section"><h2>${more ? `<a href="#/shelves">אולפנים וערוצים ›</a>` : "אולפנים וערוצים"}</h2><div class="row shelves">${studios.map(shelfTile).join("")}</div></section>`;
+  if (genres.length)
+    html += `<section class="section"><h2>${more ? `<a href="#/shelves">קטגוריות ›</a>` : "קטגוריות"}</h2><div class="row shelves">${genres.map(shelfTile).join("")}</div></section>`;
+  return html;
+}
+
+async function showShelves() {
+  document.title = "קטגוריות · Shay's Time";
+  $("#searchInput").value = "";
+  main.innerHTML = `<div class="spinner"></div>`;
+  const { shelves } = await api("/api/shelves");
+  shelfCache = shelves;
+  if (location.hash !== "#/shelves") return;
+  main.innerHTML = shelves.length
+    ? `<div class="page shelves-page">${shelvesHtml(shelves, false).replaceAll('class="row shelves"', 'class="grid shelves"')}</div>`
+    : `<div class="empty"><h2>אין עדיין קטגוריות</h2><p>הקטגוריות נבנות מהפוסטרים והמידע של TMDB. זה לוקח כמה דקות אחרי שהספרייה נקראת.</p></div>`;
+}
+
+// The Marvel movies and shows in the order to watch them, the missing ones a search away.
+async function showMarvel() {
+  const hash = "#/c/marvel-order";
+  document.title = "מארוול: סדר הצפייה · Shay's Time";
+  $("#searchInput").value = "";
+  main.innerHTML = `<div class="spinner"></div>`;
+  let order = localStorage.getItem("marvelOrder") || "story";
+  const render = async () => {
+    const data = await api(`/api/marvel?order=${order}`);
+    if (location.hash !== hash) return;
+    const byKey = Object.fromEntries(data.titles.map((t) => [t.key, t]));
+    current = { query: "", titles: data.titles };
+    const have = data.entries.filter((e) => e.key).length;
+    main.innerHTML = `<section class="section page marvel-page">
+      <h2>מארוול: סדר הצפייה</h2>
+      <p class="small">${have} מתוך ${data.entries.length} נמצאים בספרייה שלך. מה שחסר אפשר לחפש בלחיצה.</p>
+      <div class="chips list-filter">
+        <button class="chip${order === "story" ? " on" : ""}" data-marvel-order="story">לפי הסיפור (כרונולוגי)</button>
+        <button class="chip${order === "release" ? " on" : ""}" data-marvel-order="release">לפי סדר היציאה</button>
+      </div>
+      <ol class="watch-order">${data.entries
+        .map((e, i) => {
+          const t = e.key && byKey[e.key];
+          const kind = e.kind === "series" ? "סדרה" : "סרט";
+          if (t)
+            return `<li class="wo-item has" data-open="${esc(t.key)}" tabindex="0">
+              <span class="wo-num">${i + 1}</span>
+              <img class="wo-poster" src="${esc(posterOf(t))}" alt="" loading="lazy">
+              <span class="wo-text"><b>${esc(t.meta?.name || t.title)}</b><span class="small">${kind} · ${e.year}${(t.meta?.name || t.title) === e.name ? "" : ` · <span dir="ltr">${esc(e.name)}</span>`}</span></span>
+              <span class="wo-state">▶</span></li>`;
+          return `<li class="wo-item missing" data-search="${esc(e.name)}" tabindex="0">
+            <span class="wo-num">${i + 1}</span><span class="wo-poster blank">?</span>
+            <span class="wo-text"><b dir="ltr">${esc(e.name)}</b><span class="small">${kind} · ${e.year} · לא בספרייה</span></span>
+            <span class="wo-state">חיפוש ›</span></li>`;
+        })
+        .join("")}</ol></section>`;
+    main.querySelectorAll("[data-marvel-order]").forEach((b) => {
+      b.onclick = () => {
+        order = b.dataset.marvelOrder;
+        localStorage.setItem("marvelOrder", order);
+        render().catch(() => {});
+      };
+    });
+  };
+  await render();
 }
 /* Settings: the TMDB key, pasted here instead of in a file. */
 async function showSettings() {
@@ -604,7 +724,9 @@ async function fullTitle(key) {
 }
 
 async function openTitle(key, season) {
+  const page = location.hash;
   const t = await fullTitle(key);
+  if (location.hash !== page) return; // Moved to another page while it loaded.
   if (!t) return toast("לא נמצא. נסו לחפש אותו.");
   const name = t.meta?.name || t.title;
   const backdrop = t.meta?.backdrop || posterOf(t);
@@ -623,7 +745,8 @@ async function openTitle(key, season) {
         ${t.kind === "movie" ? dlButton(t.versions[0], titleInfo(t)).replace('class="dl"', 'class="btn dl"') : ""}
       </div>
       ${t.meta?.overview ? `<p class="overview">${esc(t.meta.overview)}</p>` : ""}
-      ${t.sources.length ? `<div class="sources">מקורות: ${esc(t.sources.slice(0, 5).join(", "))}${t.sources.length > 5 ? "…" : ""}</div>` : ""}`;
+      ${t.sources.length ? `<div class="sources">מקורות: ${esc(t.sources.slice(0, 5).join(", "))}${t.sources.length > 5 ? "…" : ""}</div>` : ""}
+      ${tagChips(t)}`;
 
   if (t.kind === "series") {
     const chosen = t.seasons.find((s) => s.season === season) || t.seasons[0];
@@ -654,6 +777,12 @@ async function openTitle(key, season) {
     }
   } else if (t.versions.length > 1) {
     body += `<div class="season-bar"><h3>גרסאות</h3></div>${versionButtons(t.versions)}`;
+  }
+  if (t.collection?.titles?.length > 1) {
+    body += `<div class="season-bar"><h3>${esc(t.collection.name || "עוד מהסדרה הזאת")} · לפי הסדר</h3></div>
+      <div class="row collection-row">${t.collection.titles
+        .map((c) => titleCard(c).replace('class="card', c.key === t.key ? 'class="card is-current' : 'class="card'))
+        .join("")}</div>`;
   }
   body += `</div>`;
   $("#titleBody").innerHTML = body;
@@ -1106,7 +1235,7 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && event.target.matches(".episode")) event.target.click();
+  if (event.key === "Enter" && event.target.matches(".episode, .wo-item")) event.target.click();
   if (event.key === "Escape") {
     if (!$("#player").hidden) closePlayer();
     else closeTitle();
@@ -1206,6 +1335,9 @@ function route() {
   else if (hash === "#/mylist") showMyList().catch(() => {});
   else if (hash === "#/series") showKind("series").catch(() => {});
   else if (hash === "#/movies") showKind("movie").catch(() => {});
+  else if (hash === "#/shelves") showShelves().catch(() => {});
+  else if (hash === "#/c/marvel-order") showMarvel().catch(() => {});
+  else if (hash.startsWith("#/c/")) showShelf(decodeURIComponent(hash.slice(4))).catch(() => {});
   else if (hash === "#/downloads") {
     main.innerHTML = `<div class="spinner"></div>`;
     $("#searchInput").value = "";

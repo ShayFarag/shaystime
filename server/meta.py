@@ -15,9 +15,15 @@ from pathlib import Path
 
 import httpx
 
+from .categories import normalize_genres
+
 TMDB_IMAGE = "https://image.tmdb.org/t/p/"
 HEBREW = re.compile(r"[\u0590-\u05FF]")
 LATIN = re.compile(r"[A-Za-z]{3}")
+
+
+LANGUAGES = {"English": "en", "Hebrew": "he", "Japanese": "ja", "Korean": "ko", "Spanish": "es", "Turkish": "tr",
+             "French": "fr", "German": "de", "Chinese": "zh", "Italian": "it", "Hindi": "hi", "Arabic": "ar"}
 
 
 def needs_translation(text: str | None) -> bool:
@@ -66,6 +72,11 @@ class Metadata:
                 result = await (self._tvmaze(title) if kind == "series" else self._itunes(title, year))
         except (httpx.HTTPError, ValueError, KeyError):
             return None  # Not cached: try again next time.
+        if result:
+            try:
+                await self.details(result)
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                pass  # Looked up again later by detail_known().
         if result and needs_translation(result.get("overview")):
             result["overview"] = await self.translate(result["overview"]) or result["overview"]
             result["translated"] = True
@@ -104,6 +115,74 @@ class Metadata:
             self.version += 1
         self.save()
         return max(0, len(waiting) - limit)
+
+    async def details(self, result: dict) -> None:
+        """Adds the studios and channels, genres, original language and name, and (for a movie)
+        the series of movies it is part of. Raises on a network error, so it can be tried again."""
+        source, _, rest = str(result.get("id") or "").partition(":")
+        if source == "tmdb" and self.tmdb_key:
+            path, _, number = rest.partition(":")
+            response = await self.http.get(
+                f"https://api.themoviedb.org/3/{path}/{number}", params={"api_key": self.tmdb_key, "language": "he-IL"}
+            )
+            if response.status_code != 404:
+                response.raise_for_status()
+                item = response.json()
+                result["genres"] = normalize_genres([g.get("id") for g in item.get("genres") or []])
+                result["studios"] = [c["name"] for c in (item.get("networks") or []) + (item.get("production_companies") or []) if c.get("name")]
+                result["lang"] = item.get("original_language") or ""
+                result["countries"] = list(item.get("origin_country") or []) + [
+                    c.get("iso_3166_1") for c in item.get("production_countries") or [] if c.get("iso_3166_1")
+                ]
+                result["original"] = item.get("original_title") or item.get("original_name") or ""
+                collection = item.get("belongs_to_collection")
+                if collection and collection.get("id"):
+                    result["collection"] = {"id": collection["id"], "name": collection.get("name") or ""}
+        elif source == "tvmaze":
+            response = await self.http.get(f"https://api.tvmaze.com/shows/{rest}")
+            if response.status_code != 404:
+                response.raise_for_status()
+                show = response.json()
+                network = show.get("network") or {}
+                channel = show.get("webChannel") or {}
+                result["genres"] = normalize_genres(list(show.get("genres") or []) + [show.get("type") or ""])
+                result["studios"] = [x["name"] for x in (network, channel) if x.get("name")]
+                result["lang"] = LANGUAGES.get(show.get("language") or "", "")
+                result["countries"] = [c for c in [(network.get("country") or {}).get("code")] if c]
+                result["original"] = show.get("name") or ""
+        elif source == "itunes":
+            response = await self.http.get("https://itunes.apple.com/lookup", params={"id": rest})
+            response.raise_for_status()
+            items = response.json().get("results") or []
+            if items:
+                result["genres"] = normalize_genres([items[0].get("primaryGenreName") or ""])
+                result["original"] = items[0].get("trackName") or ""
+        result["detailed"] = True
+
+    async def detail_known(self, limit: int = 200) -> int:
+        """details() for titles looked up before it existed. Returns how many are left, or 0 when
+        none could be done now (no internet?), so the caller waits before trying again."""
+        waiting = [r for r in self.cache.values() if r and not r.get("detailed")]
+        if not waiting:
+            return 0
+        semaphore = asyncio.Semaphore(6)
+        done = 0
+
+        async def one(result):
+            nonlocal done
+            async with semaphore:
+                try:
+                    await self.details(result)
+                    done += 1
+                except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                    pass
+
+        await asyncio.gather(*(one(r) for r in waiting[:limit]))
+        if done:
+            self.dirty = True
+            self.version += 1
+            self.save()
+        return max(0, len(waiting) - limit) if done else 0
 
     async def _tmdb(self, title: str, kind: str, year: int | None) -> dict | None:
         path = "tv" if kind == "series" else "movie"

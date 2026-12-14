@@ -1,0 +1,294 @@
+"""Studios, channels and genres: which shelves a title belongs on, from what TMDB/TVmaze/iTunes
+say about it (studios, networks, genres, language) and from words in its name, files and chats."""
+
+from __future__ import annotations
+
+import re
+
+from .parse import compact
+
+# Words that services use for genres, made into one small vocabulary.
+GENRE_WORDS = [
+    ("anime", "anime"), ("anim", "animation"), ("cartoon", "animation"),
+    ("action", "action"), ("adventure", "adventure"), ("comedy", "comedy"), ("crime", "crime"),
+    ("docu", "documentary"), ("drama", "drama"), ("soap", "drama"), ("famil", "family"), ("kid", "kids"),
+    ("children", "kids"), ("fantasy", "fantasy"), ("sci", "scifi"), ("horror", "horror"),
+    ("romance", "romance"), ("thriller", "thriller"), ("mystery", "thriller"), ("espionage", "thriller"),
+    ("supernatural", "fantasy"), ("reality", "reality"), ("talk", "talk"), ("variety", "talk"),
+    ("game show", "talk"), ("news", "news"), ("food", "food"), ("war", "war"), ("history", "history"),
+    ("music", "music"), ("sport", "sports"), ("western", "western"), ("nature", "documentary"),
+]
+
+TMDB_GENRES = {
+    28: "action", 12: "adventure", 16: "animation", 35: "comedy", 80: "crime", 99: "documentary",
+    18: "drama", 10751: "family", 14: "fantasy", 36: "history", 27: "horror", 10402: "music",
+    9648: "mystery", 10749: "romance", 878: "science fiction", 10770: "drama", 53: "thriller",
+    10752: "war", 37: "western", 10759: "action adventure", 10762: "kids", 10763: "news",
+    10764: "reality", 10765: "sci-fi fantasy", 10766: "soap", 10767: "talk", 10768: "war",
+}
+
+
+def normalize_genres(names) -> list[str]:
+    """['Action & Adventure', 'Kids & Family'] → ['action', 'adventure', 'kids', 'family']."""
+    out: list[str] = []
+    for name in names or []:
+        if isinstance(name, int):
+            name = TMDB_GENRES.get(name, "")
+        low = str(name).lower()
+        for word, genre in GENRE_WORDS:
+            if word in low and genre not in out:
+                if word == "anim" and "anime" in low:
+                    continue
+                out.append(genre)
+    return out
+
+
+def _words(pattern: str) -> re.Pattern:
+    """A pattern for whole words, in Hebrew too (\\b does not see Hebrew letters as letters)."""
+    return re.compile(rf"(?<![\w֐-׿])(?:{pattern})(?![\w֐-׿])", re.IGNORECASE)
+
+
+# id, name on the shelf, color, studios/networks pattern, words in names pattern, words in chat names.
+STUDIOS = [
+    ("marvel", "מארוול", "#c8102e", r"marvel", r"מארוול|מארבל|marvel", None),
+    ("disney", "דיסני ופיקסאר", "#1d4fb8", r"disney|pixar", r"דיסני|פיקסאר|disney|pixar", r"דיסני|disney"),
+    ("dc", "DC", "#0476f2", r"dc comics|dc entertainment|dc films|dc studios|^dc$", r"dc comics|די ?סי קומיקס", None),
+    ("starwars", "מלחמת הכוכבים", "#2b2b2b", r"lucasfilm", r"מלחמת הכוכבים|star wars", None),
+    ("netflix", "נטפליקס", "#b20710", r"netflix", r"נטפליקס|netflix", None),
+    ("hbo", "HBO", "#5b2bd6", r"hbo|^max$|^hbo max$", r"hbo", None),
+    ("apple", "Apple TV+", "#3a3a3c", r"apple tv", r"apple tv\+?|אפל טיוי", None),
+    ("amazon", "פריים וידאו", "#0f79af", r"prime video|amazon", r"פריים וידאו|prime video|amazon prime", None),
+    ("keshet", "קשת 12", "#e8a317", r"keshet|קשת|channel 12", r"קשת 12|קשת|ערוץ 12|מאקו|mako", r"קשת|ערוץ 12"),
+    ("reshet", "רשת 13", "#e4002b", r"reshet|רשת|channel 13", r"רשת 13|ערוץ 13", r"רשת 13|ערוץ 13"),
+    ("kan", "כאן 11", "#2f6db5", r"^kan\b|kan 11|כאן|israeli public broadcasting", r"כאן 11|כאן חינוכית", r"כאן 11|כאן חינוכית"),
+    ("yes", "yes", "#13a538", r"^yes\b|yes studios|yes tv|yes drama|yes oh", r"yes סטודיוס|yes studios", None),
+    ("hot", "HOT", "#d6001c", r"^hot\b|hot 3|hot studios|hot8|hot zone", r"הוט 3|hot 3", None),
+    ("bbc", "BBC", "#3d3d3d", r"\bbbc\b", r"bbc", None),
+    ("natgeo", "נשיונל ג׳יאוגרפיק", "#c99a00", r"national geographic|nat geo", r"נשיונל ג'?יאוגרפיק|national geographic", None),
+    ("nick", "ניקלודיאון", "#f26a00", r"nickelodeon|nick jr", r"ניקלודיאון|nickelodeon", r"ניקלודיאון"),
+    ("cartoonnetwork", "קרטון נטוורק", "#1c1c1c", r"cartoon network", r"קרטון נטוורק|cartoon network", None),
+]
+
+GENRES = [
+    ("israeli", "ישראלי", "#2f6db5"),
+    ("dubbed", "מדובב לעברית", "#c49a45"),
+    ("kids", "ילדים ומשפחה", "#f2a33a"),
+    ("animation", "מצוירים", "#4fb3b0"),
+    ("anime", "אנימה", "#e5487f"),
+    ("reality", "ריאליטי", "#d0785c"),
+    ("cooking", "בישול ואוכל", "#8c6b3f"),
+    ("shows", "תוכניות ובידור", "#8a7fd0"),
+    ("documentary", "דוקו", "#5b7f5b"),
+    ("comedy", "קומדיה", "#e0c068"),
+    ("action", "אקשן והרפתקאות", "#b8442f"),
+    ("crime", "פשע ומתח", "#4a4a5e"),
+    ("scifi", "מדע בדיוני ופנטזיה", "#3c5aa6"),
+    ("horror", "אימה", "#5a1414"),
+    ("romance", "רומנטיקה", "#b07aa1"),
+    ("drama", "דרמה", "#6a5d7b"),
+    ("korean", "קוריאני", "#3a7ca5"),
+    ("turkish", "טורקי", "#a33a3a"),
+    ("spanish", "ספרדית", "#c4703a"),
+]
+
+_STUDIO_RULES = [
+    (sid, re.compile(studio, re.IGNORECASE), _words(words), _words(chats) if chats else None)
+    for sid, _name, _color, studio, words, chats in STUDIOS
+]
+DUBBED = _words(r"מדובב|מדובבת|מדובבים|בדיבוב|דיבוב|dubbed|heb ?dub")
+ANIME = _words(r"אנימה|anime")
+CARTOONS = _words(r"מצויר|מצוירת|מצוירים|אנימציה|animated|cartoons?")
+KIDS = _words(r"ילדים|לילדים|לפעוטות|kids")
+COOKING = _words(r"בישול|מבשלים|מטבח|שף|שפים|מאסטר ?שף|אפייה|קונדיטור|cook(?:ing)?|chef|bak(?:e|ing)|kitchen")
+REALITY = _words(r"ריאליטי|האח הגדול|הישרדות|האחת|חתונה ממבט ראשון|הכוכב הבא|reality")
+
+NOT_ABOUT_IT = re.compile(r"[#@]\S+|https?://\S+|t\.me/\S+")
+
+INFO = {sid: (name, color, "studio") for sid, name, color, *_ in STUDIOS} | {
+    gid: (name, color, "genre") for gid, name, color in GENRES
+}
+
+
+def sample_text(t: dict, limit: int = 60) -> str:
+    """File names and captions of a title, up to a limit (a show can have thousands)."""
+    versions = list(t.get("versions") or [])
+    for season in t.get("seasons") or []:
+        for episode in season.get("episodes") or []:
+            versions.extend(episode.get("versions") or [])
+            if len(versions) >= limit:
+                break
+    text = " ".join(f"{v.get('file_name') or ''} {v.get('caption') or ''}" for v in versions[:limit])
+    return NOT_ABOUT_IT.sub(" ", text)  # Hashtags, @channels and links say little about the video.
+
+
+def tags_for(t: dict) -> list[str]:
+    """The shelves a title is on, studios first, then genres."""
+    m = t.get("meta") or {}
+    genres = set(m.get("genres") or [])
+    studios = [s.lower() for s in m.get("studios") or []]
+    lang = m.get("lang") or ""
+    countries = set(m.get("countries") or [])
+    names = " ".join(filter(None, [t.get("title"), m.get("name"), m.get("original")]))
+    files = sample_text(t)
+    chats = " ".join(t.get("sources") or [])
+    about = f"{names} {m.get('overview') or ''}"
+    tags: list[str] = []
+
+    for sid, studio, words, chat_words in _STUDIO_RULES:
+        if any(studio.search(s) for s in studios) or words.search(names) or words.search(files) or (
+            chat_words and chat_words.search(chats)
+        ):
+            tags.append(sid)
+
+    israeli = lang == "he" or "IL" in countries or any(s in tags for s in ("keshet", "reshet", "kan", "yes", "hot"))
+    if israeli:
+        tags.append("israeli")
+    if DUBBED.search(files) or DUBBED.search(names) or DUBBED.search(chats):
+        tags.append("dubbed")
+    anime = "anime" in genres or ("animation" in genres and lang in ("ja", "zh")) or ANIME.search(names) or ANIME.search(chats)
+    cartoon = not anime and ("animation" in genres or CARTOONS.search(names) or CARTOONS.search(chats))
+    if "kids" in genres or "family" in genres or KIDS.search(chats) or KIDS.search(names) or any(
+        s in tags for s in ("nick", "cartoonnetwork")
+    ):
+        tags.append("kids")
+    if cartoon:
+        tags.append("animation")
+    if anime:
+        tags.append("anime")
+    if "reality" in genres or REALITY.search(names):
+        tags.append("reality")
+    if "food" in genres or COOKING.search(about) or COOKING.search(chats):
+        tags.append("cooking")
+    if genres & {"talk", "news"}:
+        tags.append("shows")
+    if "documentary" in genres:
+        tags.append("documentary")
+    if "comedy" in genres:
+        tags.append("comedy")
+    if genres & {"action", "adventure", "war", "western"}:
+        tags.append("action")
+    if genres & {"crime", "thriller"}:
+        tags.append("crime")
+    if genres & {"scifi", "fantasy"}:
+        tags.append("scifi")
+    if "horror" in genres:
+        tags.append("horror")
+    if "romance" in genres:
+        tags.append("romance")
+    if "drama" in genres:
+        tags.append("drama")
+    if lang == "ko":
+        tags.append("korean")
+    if lang == "tr":
+        tags.append("turkish")
+    if lang == "es":
+        tags.append("spanish")
+    return tags
+
+
+def shelves(titles: list[dict]) -> list[dict]:
+    """Every shelf that has titles, with how many and a few posters for its tile."""
+    counts: dict[str, list[dict]] = {}
+    for t in titles:
+        for tag in t.get("tags") or []:
+            counts.setdefault(tag, []).append(t)
+    out = []
+    for sid in [s[0] for s in STUDIOS] + [g[0] for g in GENRES]:
+        members = counts.get(sid) or []
+        if not members:
+            continue
+        name, color, group = INFO[sid]
+        posters = [m["meta"]["poster"] for m in members if m.get("meta") and m["meta"].get("poster")][:3]
+        out.append({"id": sid, "name": name, "color": color, "group": group, "count": len(members), "posters": posters})
+    if any(sid == "marvel" for sid in counts):
+        out.insert(0, {"id": "marvel-order", "name": "מארוול: סדר הצפייה", "color": "#8e0b1f", "group": "studio",
+                       "count": None, "posters": []})
+    return out
+
+
+# The Marvel Cinematic Universe in the order of its story (as Disney+ arranges it), with the day
+# each came out. Shows are "series"; everything else is a movie.
+MARVEL_STORY = [
+    ("Captain America: The First Avenger", "2011-07-22", "movie"),
+    ("Captain Marvel", "2019-03-08", "movie"),
+    ("Iron Man", "2008-05-02", "movie"),
+    ("Iron Man 2", "2010-05-07", "movie"),
+    ("The Incredible Hulk", "2008-06-13", "movie"),
+    ("Thor", "2011-05-06", "movie"),
+    ("The Avengers", "2012-05-04", "movie"),
+    ("Thor: The Dark World", "2013-11-08", "movie"),
+    ("Iron Man 3", "2013-05-03", "movie"),
+    ("Captain America: The Winter Soldier", "2014-04-04", "movie"),
+    ("Guardians of the Galaxy", "2014-08-01", "movie"),
+    ("Guardians of the Galaxy Vol. 2", "2017-05-05", "movie"),
+    ("Avengers: Age of Ultron", "2015-05-01", "movie"),
+    ("Ant-Man", "2015-07-17", "movie"),
+    ("Captain America: Civil War", "2016-05-06", "movie"),
+    ("Black Widow", "2021-07-09", "movie"),
+    ("Black Panther", "2018-02-16", "movie"),
+    ("Spider-Man: Homecoming", "2017-07-07", "movie"),
+    ("Doctor Strange", "2016-11-04", "movie"),
+    ("Thor: Ragnarok", "2017-11-03", "movie"),
+    ("Ant-Man and the Wasp", "2018-07-06", "movie"),
+    ("Avengers: Infinity War", "2018-04-27", "movie"),
+    ("Avengers: Endgame", "2019-04-26", "movie"),
+    ("Loki", "2021-06-09", "series"),
+    ("What If...?", "2021-08-11", "series"),
+    ("WandaVision", "2021-01-15", "series"),
+    ("The Falcon and the Winter Soldier", "2021-03-19", "series"),
+    ("Shang-Chi and the Legend of the Ten Rings", "2021-09-03", "movie"),
+    ("Eternals", "2021-11-05", "movie"),
+    ("Spider-Man: Far From Home", "2019-07-02", "movie"),
+    ("Spider-Man: No Way Home", "2021-12-17", "movie"),
+    ("Doctor Strange in the Multiverse of Madness", "2022-05-06", "movie"),
+    ("Hawkeye", "2021-11-24", "series"),
+    ("Moon Knight", "2022-03-30", "series"),
+    ("Black Panther: Wakanda Forever", "2022-11-11", "movie"),
+    ("Echo", "2024-01-09", "series"),
+    ("She-Hulk: Attorney at Law", "2022-08-18", "series"),
+    ("Ms. Marvel", "2022-06-08", "series"),
+    ("Thor: Love and Thunder", "2022-07-08", "movie"),
+    ("Werewolf by Night", "2022-10-07", "movie"),
+    ("The Guardians of the Galaxy Holiday Special", "2022-11-25", "movie"),
+    ("Ant-Man and the Wasp: Quantumania", "2023-02-17", "movie"),
+    ("Guardians of the Galaxy Vol. 3", "2023-05-05", "movie"),
+    ("Secret Invasion", "2023-06-21", "series"),
+    ("The Marvels", "2023-11-10", "movie"),
+    ("Agatha All Along", "2024-09-18", "series"),
+    ("Deadpool & Wolverine", "2024-07-26", "movie"),
+    ("Captain America: Brave New World", "2025-02-14", "movie"),
+    ("Daredevil: Born Again", "2025-03-04", "series"),
+    ("Thunderbolts*", "2025-05-02", "movie"),
+    ("Ironheart", "2025-06-24", "series"),
+    ("The Fantastic Four: First Steps", "2025-07-25", "movie"),
+    ("Spider-Man: Brand New Day", "2026-07-31", "movie"),
+    ("Avengers: Doomsday", "2026-12-18", "movie"),
+]
+
+
+def _mcu_key(name: str) -> str:
+    return compact(re.sub(r"^the\s+", "", name or "", flags=re.IGNORECASE))
+
+
+def marvel_order(titles: list[dict], order: str = "story") -> list[dict]:
+    """The MCU in watching order: each entry with the library title that is it, if there is one.
+    Matched by the original (English) name and year, or by an English file name."""
+    by_name: dict[str, list[dict]] = {}
+    for t in titles:
+        m = t.get("meta") or {}
+        for name in {m.get("original"), m.get("name"), t.get("title")}:
+            if name:
+                by_name.setdefault(_mcu_key(name), []).append(t)
+    entries = []
+    for position, (name, released, kind) in enumerate(MARVEL_STORY, 1):
+        year = int(released[:4])
+        found = None
+        for t in by_name.get(_mcu_key(name), []):
+            t_year = (t.get("meta") or {}).get("year") or t.get("year")
+            if t["kind"] == kind and (not t_year or abs(t_year - year) <= 1):
+                found = t
+                break
+        entries.append({"position": position, "name": name, "year": year, "released": released, "kind": kind, "key": found["key"] if found else None})
+    if order == "release":
+        entries.sort(key=lambda e: e["released"])
+    return entries

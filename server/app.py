@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from . import catalog as catalog_module
+from . import categories
 from .bots import BUILTIN_BOTS, SearchBots
 from .found import Found
 from .catalog import Catalog
@@ -285,7 +286,11 @@ def _make_titles(version) -> None:
     titles = catalog.merged(titles)
     for t in titles:
         t["meta"] = t.get("meta") or meta.cached(t["title"], t["kind"], t["year"])[1]
-    library_cache.update(version=version, made=time.time(), titles=titles, by_key={t["key"]: t for t in titles})
+        t["tags"] = categories.tags_for(t)
+    library_cache.update(
+        version=version, made=time.time(), titles=titles, by_key={t["key"]: t for t in titles},
+        shelves=categories.shelves(titles),
+    )
 
 
 async def library_titles() -> list[dict]:
@@ -310,6 +315,7 @@ async def describe_library() -> int:
     missing = [t for t in titles if not meta.cached(t["title"], t["kind"], t["year"])[0]]
     batch = missing[: 400 if meta.tmdb_key else 40]  # Without TMDB the free services are slow.
     left_to_translate = await meta.translate_known()
+    left_to_translate += await meta.detail_known(300 if meta.tmdb_key else 60)
     if not batch:
         return left_to_translate
     before = len(meta.cache)
@@ -321,7 +327,7 @@ async def describe_library() -> int:
 
 def card(t: dict) -> dict:
     """What a title's card needs; the whole title comes from /api/title when it is opened."""
-    return {k: t.get(k) for k in ("key", "title", "kind", "count", "year", "meta", "thumb_id", "latest", "sources")}
+    return {k: t.get(k) for k in ("key", "title", "kind", "count", "year", "meta", "thumb_id", "latest", "sources", "tags")}
 
 
 def want_posters(titles: list[dict]):
@@ -346,18 +352,45 @@ async def browse():
     """The home page rows. Answers at once with what is known; missing posters arrive later."""
     titles = await library_titles()
     rows = catalog_module.rows(titles)
+    rows[1:1] = shelf_rows(titles)
     shown = {k for row in rows for k in row["keys"]}
     on_home = [t for t in titles if t["key"] in shown]
     want_posters(on_home)
     with_picture = [t for t in on_home[:12] if t["meta"] and t["meta"].get("backdrop")]
     hero = (with_picture or on_home or [None])[0]
-    return {"titles": on_home, "rows": rows, "hero": hero["key"] if hero else None, **reading_status()}
+    return {"titles": on_home, "rows": rows, "hero": hero["key"] if hero else None,
+            "shelves": library_cache.get("shelves") or [], **reading_status()}
+
+
+# Shelves that get a row of their own on the home page: two always, two more that change daily.
+FAVORITE_SHELVES = ["marvel", "disney", "dubbed", "kids", "anime", "israeli", "netflix", "hbo", "animation", "reality"]
+
+
+def shelf_rows(titles: list[dict]) -> list[dict]:
+    by_tag: dict[str, list[str]] = {}
+    for t in titles:
+        for tag in t.get("tags") or []:
+            by_tag.setdefault(tag, []).append(t["key"])
+    big = [s for s in FAVORITE_SHELVES if len(by_tag.get(s, [])) >= 6]
+    others = [s for s in categories.INFO if s not in big[:2] and len(by_tag.get(s, [])) >= 6]
+    chosen = big[:2]
+    if others:
+        day = int(time.time() // 86400)
+        for i in range(min(2, len(others))):
+            pick = others[(day * 2 + i) % len(others)]
+            if pick not in chosen:
+                chosen.append(pick)
+    return [
+        {"name": categories.INFO[s][0], "keys": by_tag[s][: catalog_module.ROW_SIZE], "more": f"#/c/{s}"} for s in chosen
+    ]
 
 
 @app.get("/api/library")
-async def library(kind: str = "", chat: str = "", offset: int = 0, limit: int = 60):
-    """One page of the whole library: all series, all movies, or one chat's titles."""
+async def library(kind: str = "", chat: str = "", shelf: str = "", offset: int = 0, limit: int = 60):
+    """One page of the whole library: all series, all movies, one chat's or one shelf's titles."""
     titles = await library_titles()
+    if shelf:
+        titles = [t for t in titles if shelf in (t.get("tags") or [])]
     if kind in ("series", "movie"):
         titles = [t for t in titles if t["kind"] == kind]
     if chat:
@@ -365,6 +398,24 @@ async def library(kind: str = "", chat: str = "", offset: int = 0, limit: int = 
     page = titles[max(0, offset) : max(0, offset) + min(max(1, limit), 200)]
     want_posters(page)
     return {"titles": [card(t) for t in page], "total": len(titles), **reading_status()}
+
+
+@app.get("/api/shelves")
+async def shelves():
+    """Every studio, channel and genre shelf that has titles."""
+    await library_titles()
+    return {"shelves": library_cache.get("shelves") or [], **reading_status()}
+
+
+@app.get("/api/marvel")
+async def marvel(order: str = "story"):
+    """The Marvel movies and shows in watching order, with the ones the library has."""
+    titles = await library_titles()
+    entries = categories.marvel_order(titles, order)
+    by_key = library_cache["by_key"]
+    have = [by_key[e["key"]] for e in entries if e["key"]]
+    want_posters(have)
+    return {"entries": entries, "titles": [card(t) for t in have]}
 
 
 @app.get("/api/title")
@@ -376,7 +427,16 @@ async def one_title(key: str):
         title = next((t for t in (await found_titles())["titles"] if t["key"] == key), None)
     if title is None:
         raise HTTPException(404)
-    return title
+    collection = ((title.get("meta") or {}).get("collection") or {}).get("id")
+    if not collection:
+        return title
+    # The other movies of the same series of movies, in the order they came out.
+    family = [
+        t for t in library_cache["titles"]
+        if ((t.get("meta") or {}).get("collection") or {}).get("id") == collection
+    ]
+    family.sort(key=lambda t: ((t.get("meta") or {}).get("year") or t.get("year") or 9999))
+    return {**title, "collection": {**title["meta"]["collection"], "titles": [card(t) for t in family]}}
 
 
 @app.get("/api/suggest")
