@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from . import catalog as catalog_module
+from .bots import SearchBots
 from .catalog import Catalog
 from .downloads import Downloads
 from .jellyfin import Jellyfin
@@ -81,6 +82,9 @@ async def lifespan(app: FastAPI):
     if not api_id.isdigit() or not api_hash:
         raise SystemExit("Fill TELEGRAM_API_ID and TELEGRAM_API_HASH in the .env file (see README).")
     telegram = Telegram(str(DATA / "shaystime"), int(api_id), api_hash)
+    bots = os.environ.get("SEARCH_BOTS", "Eliamra111bot").replace(",", " ").split()
+    if bots:
+        telegram.bots = SearchBots(telegram, bots, DATA / "bot_files.json")
     # Telethon creates the session file before anyone logs in, so ask Telegram itself.
     try:
         await telegram.client.connect()
@@ -155,7 +159,11 @@ async def search(q: str):
         return {"query": "", "titles": []}
     if not telegram.connected():
         return JSONResponse({"error": "offline"}, status_code=503)
-    videos = await telegram.search(query)
+    if telegram.bots:
+        found, from_bots = await asyncio.gather(telegram.search(query), telegram.bots.search(query))
+        videos = found + from_bots
+    else:
+        videos = await telegram.search(query)
     groups = group_results(videos)
     await enrich(groups)
     recent = [r for r in state.data["recent"] if r.lower() != query.lower()]

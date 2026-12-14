@@ -73,6 +73,7 @@ class Telegram:
         self.client = TelegramClient(session_path, api_id, api_hash, connection_retries=2, retry_delay=2)
         self.messages: dict[str, Message] = {}
         self.authorized = False
+        self.bots = None  # SearchBots, set by the app when search bots are configured.
 
     async def login(self):
         """First run: asks for the phone number, the login code and the two-step
@@ -159,6 +160,8 @@ class Telegram:
         return list(found.values())
 
     async def message(self, vid: str, refresh: bool = False) -> Message:
+        if self.bots and self.bots.is_bot_result(vid):
+            vid = await self.bots.resolve(vid)  # Asks the bot for the file the first time.
         if not refresh and vid in self.messages:
             return self.messages[vid]
         peer_id, message_id = vid.rsplit(":", 1)
