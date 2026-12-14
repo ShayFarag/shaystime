@@ -1,0 +1,68 @@
+from server.library import group_results
+from server.parse import parse_name
+
+
+def test_episode_dots():
+    p = parse_name("Breaking.Bad.S02E05.720p.BluRay.x264.mkv")
+    assert (p["title"], p["season"], p["episode"], p["kind"]) == ("Breaking Bad", 2, 5, "series")
+
+
+def test_episode_x_form():
+    p = parse_name("The Office 3x07 HDTV.mp4")
+    assert (p["title"], p["season"], p["episode"]) == ("The Office", 3, 7)
+
+
+def test_hebrew_episode():
+    p = parse_name("פאודה עונה 2 פרק 4.mp4")
+    assert (p["title"], p["season"], p["episode"]) == ("פאודה", 2, 4)
+
+
+def test_hebrew_episode_only():
+    p = parse_name("שטיסל פרק 3.mp4")
+    assert (p["title"], p["season"], p["episode"]) == ("שטיסל", 1, 3)
+
+
+def test_movie_with_year():
+    p = parse_name("Inception.2010.1080p.WEB-DL.mkv")
+    assert (p["title"], p["year"], p["kind"]) == ("Inception", 2010, "movie")
+
+
+def test_movie_year_in_parens():
+    p = parse_name("Dune Part Two (2024) [1080p].mp4")
+    assert (p["title"], p["year"]) == ("Dune Part Two", 2024)
+
+
+def test_channel_tag_and_caption_fallback():
+    p = parse_name("video_2024-01-01.mp4", "@SomeChannel\nThe Bear S01E02\nmore text")
+    assert p["title"] in ("The Bear",) and p["episode"] == 2
+
+
+def test_channel_tag_stripped():
+    p = parse_name("[@chan] Severance S02E01 1080p.mkv")
+    assert (p["title"], p["season"], p["episode"]) == ("Severance", 2, 1)
+
+
+def test_series_title_with_year():
+    p = parse_name("Doctor.Who.2005.S01E01.mkv")
+    assert p["title"] == "Doctor Who" and p["year"] == 2005 and p["episode"] == 1
+
+
+def video(vid, name, size=100, chat="A", quality=None):
+    p = parse_name(name)
+    return {"id": vid, **p, "file_name": name, "size": size, "chat": chat, "quality": quality,
+            "date": "2024-01-01", "has_thumb": True, "duration": 3000}
+
+
+def test_grouping():
+    videos = [
+        video("1:1", "Show.S01E01.mkv"), video("1:2", "Show.S01E02.mkv"),
+        video("2:1", "Show.S01E01.mkv", chat="B"),  # same file elsewhere
+        video("2:2", "Show.S01E01.mkv", size=999, chat="B", quality="1080p"),
+        video("1:3", "Show.S02E01.mkv"), video("1:4", "Movie.2020.mp4"),
+    ]
+    groups = {g["key"]: g for g in group_results(videos)}
+    show = groups["show"]
+    assert show["kind"] == "series" and [s["season"] for s in show["seasons"]] == [1, 2]
+    ep1 = show["seasons"][0]["episodes"][0]
+    assert len(ep1["versions"]) == 2 and ep1["versions"][0]["quality"] == "1080p"
+    assert groups["movie"]["kind"] == "movie" and groups["movie"]["year"] == 2020

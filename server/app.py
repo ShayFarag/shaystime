@@ -1,0 +1,252 @@
+"""Teleflix web server: the library pages, the API and video streaming."""
+
+import asyncio
+import hashlib
+import json
+import os
+import re
+import secrets
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .library import group_results
+from .meta import Metadata
+from .tg import Telegram
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+WEB = ROOT / "web"
+
+
+def load_env(path: Path):
+    if not path.exists():
+        return
+    for line in path.read_text("utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            name, value = line.split("=", 1)
+            os.environ.setdefault(name.strip(), value.strip().strip('"').strip("'"))
+
+
+load_env(ROOT / ".env")
+DATA.mkdir(exist_ok=True)
+
+PIN = os.environ.get("TELEFLIX_PIN", "").strip()
+PIN_TOKEN = hashlib.sha256(f"teleflix:{PIN}".encode()).hexdigest()[:32] if PIN else ""
+
+
+class State:
+    """What is kept between runs: watch progress, My List and recent searches."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.data = {"progress": {}, "mylist": [], "recent": []}
+        if path.exists():
+            try:
+                self.data.update(json.loads(path.read_text("utf-8")))
+            except ValueError:
+                pass
+
+    def save(self):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=1), "utf-8")
+        os.replace(tmp, self.path)
+
+
+state = State(DATA / "state.json")
+meta = Metadata(DATA / "metadata.json", os.environ.get("TMDB_API_KEY"))
+telegram: Telegram | None = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global telegram
+    api_id = os.environ.get("TELEGRAM_API_ID", "").strip()
+    api_hash = os.environ.get("TELEGRAM_API_HASH", "").strip()
+    if not api_id.isdigit() or not api_hash:
+        raise SystemExit("Fill TELEGRAM_API_ID and TELEGRAM_API_HASH in the .env file (see README).")
+    telegram = Telegram(str(DATA / "teleflix"), int(api_id), api_hash)
+    await telegram.start()
+    yield
+    meta.save()
+    await meta.close()
+    await telegram.stop()
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
+
+
+@app.middleware("http")
+async def require_pin(request: Request, call_next):
+    path = request.url.path
+    if PIN and (path.startswith("/api/") or path.startswith("/stream/") or path.startswith("/thumb/")):
+        token = request.cookies.get("tf") or request.query_params.get("t")
+        if path != "/api/pin" and not (token and secrets.compare_digest(token, PIN_TOKEN)):
+            return JSONResponse({"error": "pin"}, status_code=401)
+    return await call_next(request)
+
+
+@app.post("/api/pin")
+async def check_pin(request: Request):
+    body = await request.json()
+    if not PIN or not secrets.compare_digest(str(body.get("pin", "")), PIN):
+        await asyncio.sleep(1)
+        raise HTTPException(401)
+    response = JSONResponse({"ok": True})
+    response.set_cookie("tf", PIN_TOKEN, max_age=365 * 86400, httponly=True, samesite="lax")
+    return response
+
+
+@app.get("/api/config")
+async def config():
+    return {"token": PIN_TOKEN}  # Only reachable with the PIN; used in links for outside players.
+
+
+async def enrich(groups: list[dict], limit: int = 40):
+    semaphore = asyncio.Semaphore(6)
+
+    async def one(group):
+        async with semaphore:
+            group["meta"] = await meta.lookup(group["title"], group["kind"], group["year"])
+
+    await asyncio.gather(*(one(g) for g in groups[:limit]))
+    for group in groups[limit:]:
+        group["meta"] = None
+    meta.save()
+
+
+@app.get("/api/search")
+async def search(q: str):
+    query = q.strip()
+    if not query:
+        return {"query": "", "titles": []}
+    videos = await telegram.search(query)
+    groups = group_results(videos)
+    await enrich(groups)
+    recent = [r for r in state.data["recent"] if r.lower() != query.lower()]
+    state.data["recent"] = [query] + recent[:19]
+    state.save()
+    return {"query": query, "titles": groups}
+
+
+@app.get("/api/home")
+async def home():
+    progress = sorted(state.data["progress"].values(), key=lambda p: p["updated"], reverse=True)
+    watching = [p for p in progress if p["duration"] and p["position"] < p["duration"] * 0.95][:20]
+    return {"continue": watching, "mylist": state.data["mylist"], "recent": state.data["recent"][:12]}
+
+
+@app.post("/api/progress")
+async def save_progress(request: Request):
+    body = await request.json()
+    vid = str(body["id"])
+    state.data["progress"][vid] = {
+        "id": vid,
+        "position": float(body.get("position") or 0),
+        "duration": float(body.get("duration") or 0),
+        "title": str(body.get("title") or "")[:200],
+        "subtitle": str(body.get("subtitle") or "")[:200],
+        "poster": body.get("poster"),
+        "query": str(body.get("query") or "")[:200],
+        "updated": time.time(),
+    }
+    if len(state.data["progress"]) > 500:
+        oldest = sorted(state.data["progress"].values(), key=lambda p: p["updated"])[:100]
+        for item in oldest:
+            state.data["progress"].pop(item["id"], None)
+    state.save()
+    return {"ok": True}
+
+
+@app.get("/api/progress/{vid}")
+async def get_progress(vid: str):
+    return state.data["progress"].get(vid) or {}
+
+
+@app.post("/api/mylist")
+async def toggle_mylist(request: Request):
+    body = await request.json()
+    key = str(body["key"])
+    existing = [m for m in state.data["mylist"] if m["key"] == key]
+    if existing:
+        state.data["mylist"] = [m for m in state.data["mylist"] if m["key"] != key]
+        added = False
+    else:
+        state.data["mylist"].insert(
+            0,
+            {
+                "key": key,
+                "title": str(body.get("title") or "")[:200],
+                "poster": body.get("poster"),
+                "thumb_id": body.get("thumb_id"),
+                "query": str(body.get("query") or body.get("title") or "")[:200],
+            },
+        )
+        added = True
+    state.save()
+    return {"added": added}
+
+
+@app.get("/thumb/{vid}")
+async def thumb(vid: str):
+    try:
+        data = await telegram.thumbnail(vid)
+    except (KeyError, ValueError):
+        data = None
+    if not data:
+        raise HTTPException(404)
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
+
+
+RANGE = re.compile(r"bytes=(\d*)-(\d*)")
+MIME_BY_EXT = {".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
+               ".mov": "video/quicktime", ".avi": "video/x-msvideo", ".ts": "video/mp2t"}
+
+
+@app.api_route("/stream/{vid}", methods=["GET", "HEAD"])
+async def stream(vid: str, request: Request):
+    try:
+        message = await telegram.message(vid)
+    except (KeyError, ValueError):
+        raise HTTPException(404)
+    size = message.document.size
+    name = message.file.name or "video.mp4"
+    mime = MIME_BY_EXT.get(Path(name).suffix.lower(), message.document.mime_type or "video/mp4")
+
+    start, end = 0, size - 1
+    status = 200
+    match = RANGE.fullmatch(request.headers.get("range", "").strip())
+    if match and (match.group(1) or match.group(2)):
+        if match.group(1):
+            start = int(match.group(1))
+            end = int(match.group(2)) if match.group(2) else size - 1
+        else:  # bytes=-N: the last N bytes.
+            start = max(0, size - int(match.group(2)))
+        end = min(end, size - 1)
+        if start > end:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        status = 206
+
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(end - start + 1),
+        "Content-Disposition": "inline",
+    }
+    if status == 206:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    if request.method == "HEAD":
+        return Response(status_code=status, headers=headers, media_type=mime)
+    return StreamingResponse(telegram.stream(vid, start, end), status_code=status, headers=headers, media_type=mime)
+
+
+@app.get("/")
+async def index():
+    return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+app.mount("/", StaticFiles(directory=WEB), name="web")

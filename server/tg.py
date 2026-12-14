@@ -1,0 +1,131 @@
+"""The Telegram side: search for videos across the account's chats, and stream any part of a file."""
+
+import asyncio
+import re
+
+from telethon import TelegramClient, errors, utils
+from telethon.tl.types import (
+    DocumentAttributeFilename,
+    DocumentAttributeVideo,
+    InputMessagesFilterDocument,
+    InputMessagesFilterVideo,
+    Message,
+)
+
+from .parse import parse_name
+
+VIDEO_EXT = re.compile(r"\.(mkv|mp4|avi|mov|m4v|webm|ts|wmv|flv)$", re.IGNORECASE)
+QUALITY = re.compile(r"\b(2160p|4k|1080p|720p|576p|480p|360p)\b", re.IGNORECASE)
+CHUNK = 512 * 1024  # Telegram serves files in parts; this is the largest part it allows.
+
+
+def video_id(message: Message) -> str:
+    return f"{utils.get_peer_id(message.peer_id)}:{message.id}"
+
+
+def _file_info(message: Message) -> dict | None:
+    document = message.document
+    if document is None:
+        return None
+    name = None
+    duration = None
+    for attribute in document.attributes:
+        if isinstance(attribute, DocumentAttributeFilename):
+            name = attribute.file_name
+        elif isinstance(attribute, DocumentAttributeVideo):
+            duration = attribute.duration
+            if getattr(attribute, "round_message", False):
+                return None
+    mime = document.mime_type or ""
+    is_video = mime.startswith("video/") or (name and VIDEO_EXT.search(name))
+    if not is_video:
+        return None
+    if duration is not None and duration < 60 and document.size < 20 * 1024 * 1024:
+        return None  # A short clip, not a movie or an episode.
+    return {"name": name, "mime": mime or "video/mp4", "size": document.size, "duration": duration}
+
+
+class Telegram:
+    def __init__(self, session_path: str, api_id: int, api_hash: str):
+        self.client = TelegramClient(session_path, api_id, api_hash)
+        self.messages: dict[str, Message] = {}
+
+    async def start(self):
+        # On the first run this asks for the phone number, the login code and the
+        # two-step verification password, if any, in the terminal.
+        await self.client.start()
+
+    async def stop(self):
+        await self.client.disconnect()
+
+    async def search(self, query: str, limit: int = 300) -> list[dict]:
+        found: dict[str, dict] = {}
+
+        async def run(filter_type):
+            async for message in self.client.iter_messages(None, search=query, filter=filter_type, limit=limit):
+                info = _file_info(message)
+                if info is None:
+                    continue
+                vid = video_id(message)
+                self.messages[vid] = message
+                parsed = parse_name(info["name"], message.message)
+                quality = QUALITY.search(f"{info['name'] or ''} {message.message or ''}")
+                chat = message.chat
+                found[vid] = {
+                    "id": vid,
+                    **parsed,
+                    "file_name": info["name"] or (message.message or "").split("\n")[0][:80],
+                    "caption": (message.message or "")[:400],
+                    "size": info["size"],
+                    "duration": info["duration"],
+                    "mime": info["mime"],
+                    "quality": quality.group(1).lower().replace("4k", "2160p") if quality else None,
+                    "chat": utils.get_display_name(chat) if chat else "",
+                    "date": message.date.isoformat() if message.date else None,
+                    "has_thumb": bool(message.document.thumbs),
+                }
+
+        await asyncio.gather(run(InputMessagesFilterVideo()), run(InputMessagesFilterDocument()))
+        return list(found.values())
+
+    async def message(self, vid: str, refresh: bool = False) -> Message:
+        if not refresh and vid in self.messages:
+            return self.messages[vid]
+        peer_id, message_id = vid.rsplit(":", 1)
+        entity = await self.client.get_input_entity(int(peer_id))
+        message = await self.client.get_messages(entity, ids=int(message_id))
+        if message is None or message.document is None:
+            raise KeyError(vid)
+        self.messages[vid] = message
+        return message
+
+    async def thumbnail(self, vid: str) -> bytes | None:
+        message = await self.message(vid)
+        if not message.document.thumbs:
+            return None
+        return await self.client.download_media(message, file=bytes, thumb=-1)
+
+    async def stream(self, vid: str, start: int, end: int):
+        """Yield bytes start..end (inclusive) of the file, fetching only those parts."""
+        message = await self.message(vid)
+        position = start  # The next byte to send.
+        for attempt in range(2):
+            aligned = position - position % CHUNK
+            skip = position - aligned
+            try:
+                async for chunk in self.client.iter_download(
+                    message.document, offset=aligned, request_size=CHUNK, file_size=message.document.size
+                ):
+                    chunk = bytes(chunk[skip:]) if skip else bytes(chunk)
+                    skip = 0
+                    remaining = end - position + 1
+                    if len(chunk) >= remaining:
+                        yield chunk[:remaining]
+                        return
+                    position += len(chunk)
+                    yield chunk
+                return
+            except errors.FileReferenceExpiredError:
+                if attempt:
+                    raise
+                message = await self.message(vid, refresh=True)
