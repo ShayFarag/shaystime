@@ -1,0 +1,63 @@
+"""Searches remembered on disk: what was found once shows at once the next time, even after a
+restart or without internet, and is looked for again quietly in the background."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+MAX_SEARCHES = 300  # The least recent are forgotten beyond this.
+FRESH_SECONDS = 60 * 60  # Older answers are shown, then asked of the chats again in the background.
+
+
+def normal(query: str) -> str:
+    return " ".join(query.lower().split())
+
+
+class Found:
+    def __init__(self, path: Path):
+        self.path = path
+        self.searches: dict[str, dict] = {}  # query -> {"when", "videos", "bots"}
+        self.version = 0
+        if path.exists():
+            try:
+                self.searches = json.loads(path.read_text("utf-8"))
+            except ValueError:
+                self.searches = {}
+
+    def get(self, query: str) -> dict | None:
+        return self.searches.get(normal(query))
+
+    def stale(self, query: str) -> bool:
+        entry = self.get(query)
+        return entry is None or time.time() - entry["when"] > FRESH_SECONDS
+
+    def put(self, query: str, videos: list[dict], bots: bool):
+        """Remember what a search found. Bot results already known are kept when only the
+        chats were asked again."""
+        key = normal(query)
+        old = self.searches.get(key)
+        if old and not bots and old.get("bots"):
+            videos = videos + [v for v in old["videos"] if str(v["id"]).startswith("bot~")]
+            bots = True
+        self.searches[key] = {"when": time.time(), "videos": videos, "bots": bots}
+        if len(self.searches) > MAX_SEARCHES:
+            for oldest in sorted(self.searches, key=lambda k: self.searches[k]["when"])[: len(self.searches) - MAX_SEARCHES]:
+                del self.searches[oldest]
+        self.version += 1
+        self.save()
+
+    def videos(self) -> list[dict]:
+        """Every video any search found, once."""
+        seen = {}
+        for entry in self.searches.values():
+            for video in entry["videos"]:
+                seen[video["id"]] = video
+        return list(seen.values())
+
+    def save(self):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.searches, ensure_ascii=False), "utf-8")
+        os.replace(tmp, self.path)

@@ -18,11 +18,13 @@ from fastapi.staticfiles import StaticFiles
 
 from . import catalog as catalog_module
 from .bots import BUILTIN_BOTS, SearchBots
+from .found import Found
 from .catalog import Catalog
 from .downloads import Downloads
 from .jellyfin import Jellyfin
 from .library import group_results, merge_same_titles, relevant
 from .meta import Metadata
+from .parse import title_key
 from .tg import Telegram
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -85,6 +87,7 @@ class State:
 state = State(DATA / "state.json")
 meta = Metadata(DATA / "metadata.json", os.environ.get("TMDB_API_KEY"))
 catalog = Catalog(DATA / "catalog.json")
+found = Found(DATA / "searches.json")
 telegram: Telegram | None = None
 downloads = Downloads(DATA / "downloads", state, lambda: telegram,
                       volumes_root=Path(os.environ.get("SHAYSTIME_VOLUMES", "/Volumes")),
@@ -171,39 +174,73 @@ async def enrich(groups: list[dict], limit: int = 40):
     meta.save()
 
 
-search_cache: dict[str, tuple[float, list]] = {}  # query -> (when, videos from the chats)
+refreshing: set[str] = set()  # Searches being asked of the chats again in the background.
+
+
+async def refresh_search(query: str):
+    """Ask the chats again for a remembered search, so the next visit has what is new."""
+    try:
+        found.put(query, await telegram.search(query), bots=False)
+    except Exception as error:
+        print(f"Could not refresh the search {query!r}: {error!r}")
+    finally:
+        refreshing.discard(query.lower())
+
+
+async def titles_for(query: str, videos: list[dict]) -> list[dict]:
+    # Telegram also finds a word anywhere in a long post ("from the makers of Spider-Man").
+    videos = [dict(v) for v in videos if relevant(query, v)]
+    groups = group_results(videos)
+    await enrich(groups)
+    return merge_same_titles(videos, groups)
 
 
 @app.get("/api/search")
 async def search(request: Request, q: str, bots: int = 0):
     """Search the account's chats. With bots=1 the search bots are asked too; that is slower,
-    so the page first asks without them and then again with them."""
+    so the page first asks without them and then again with them. A search made before
+    answers at once from what it found then, and is asked again in the background."""
     query = q.strip()
     if not query:
         return {"query": "", "titles": []}
-    if not telegram.connected():
-        return JSONResponse({"error": "offline"}, status_code=503)
-    cached = search_cache.get(query.lower())
-    if cached and time.time() - cached[0] < 600:
-        videos = cached[1]
-    else:
-        videos = await telegram.search(query)
-        search_cache[query.lower()] = (time.time(), videos)
-        for old in [k for k, (when, _) in search_cache.items() if time.time() - when > 600]:
-            del search_cache[old]
-    if bots and telegram.bots:
-        videos = videos + await telegram.bots.search(query)
-    # Telegram also finds a word anywhere in a long post ("from the makers of Spider-Man").
-    videos = [dict(v) for v in videos if relevant(query, v)]
-    groups = group_results(videos)
-    await enrich(groups)
-    groups = merge_same_titles(videos, groups)
+    me = state.person(request)
     if not bots:
-        me = state.person(request)
         recent = [r for r in me["recent"] if r.lower() != query.lower()]
         me["recent"] = [query] + recent[:19]
         state.save()
-    return {"query": query, "titles": groups, "more": bool(telegram.bots) and not bots}
+    known = found.get(query)
+    if known and not bots:
+        if telegram.connected() and found.stale(query) and query.lower() not in refreshing:
+            refreshing.add(query.lower())
+            asyncio.create_task(refresh_search(query))
+        more = bool(telegram.bots) and not known.get("bots") and telegram.connected()
+        return {"query": query, "titles": await titles_for(query, known["videos"]), "more": more, "remembered": True}
+    if not telegram.connected():
+        return JSONResponse({"error": "offline"}, status_code=503)
+    if bots and telegram.bots:
+        chats = known["videos"] if known else await telegram.search(query)
+        chats = [v for v in chats if not str(v["id"]).startswith("bot~")]
+        videos = chats + await telegram.bots.search(query)
+        found.put(query, videos, bots=True)
+    else:
+        videos = await telegram.search(query)
+        found.put(query, videos, bots=False)
+    return {"query": query, "titles": await titles_for(query, videos), "more": bool(telegram.bots) and not bots}
+
+
+@app.get("/api/found")
+async def found_titles():
+    """Every title found by earlier searches, for the suggestions while typing."""
+    if found_cache["version"] != found.version:
+        videos = [{**v, "key": title_key(v["title"])} for v in found.videos()]
+        groups = group_results(videos)
+        for group in groups:
+            group["meta"] = meta.cached(group["title"], group["kind"], group.get("year"))[1]
+        found_cache.update(version=found.version, data={"titles": merge_same_titles(videos, groups)})
+    return found_cache["data"]
+
+
+found_cache: dict = {"version": -1, "data": None}
 
 
 async def keep_catalog_fresh():

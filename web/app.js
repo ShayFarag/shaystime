@@ -453,6 +453,7 @@ async function showSearch(query, openKey) {
     main.innerHTML = `<div class="spinner"></div><p class="empty" style="padding-top:0">מחפש בטלגרם…</p>`;
     try {
       current = await api(`/api/search?q=${encodeURIComponent(query)}`);
+      library = null; // Suggestions include what this search found.
     } catch (error) {
       if (error.message === "HTTP 503") {
         main.innerHTML = `<div class="empty"><h2>אין חיבור לטלגרם</h2><p>החיפוש יחזור כשהאינטרנט יחזור. בינתיים אפשר לצפות ב<a href="#/downloads"><u>הורדות</u></a>.</p></div>`;
@@ -497,6 +498,7 @@ async function addBotResults(query) {
   const before = current.titles.length;
   const openKey = $("#titleModal").hidden ? null : $("#titleModal").dataset.key;
   current = { ...answer, more: false };
+  library = null;
   if (!$("#player").hidden) return; // Playing: the new results are there when the player closes.
   await showSearch(query);
   if (openKey) openTitle(openKey);
@@ -938,7 +940,12 @@ async function suggest() {
   const box = $("#suggest");
   if (q.length < 2) return (box.hidden = true);
   if (!library || Date.now() - libraryAt > 120000) {
-    library = (await api("/api/browse").catch(() => ({ titles: [] }))).titles;
+    const [shelf, earlier] = await Promise.all([
+      api("/api/browse").catch(() => ({ titles: [] })),
+      api("/api/found").catch(() => ({ titles: [] })),
+    ]);
+    const keys = new Set(shelf.titles.map((t) => t.key));
+    library = shelf.titles.concat(earlier.titles.filter((t) => !keys.has(t.key)));
     libraryAt = Date.now();
   }
   if ($("#searchInput").value.trim() !== q) return;
