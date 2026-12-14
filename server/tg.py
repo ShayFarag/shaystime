@@ -79,7 +79,7 @@ class Telegram:
         self.authorized = True
 
     async def keep_connected(self, on_connect):
-        """Teleflix also works without internet (downloads only); connect whenever possible."""
+        """Shay's Time also works without internet (downloads only); connect whenever possible."""
         while True:
             if not self.client.is_connected():
                 try:
@@ -89,7 +89,7 @@ class Telegram:
                         print("Connected to Telegram.")
                         on_connect()
                     else:
-                        print("The Telegram login ended. Delete data/teleflix.session and start Teleflix again.")
+                        print("The Telegram login ended. Delete the .session file in data/ and start Shay's Time again.")
                 except (OSError, ConnectionError, asyncio.TimeoutError):
                     print("No connection to Telegram; downloaded videos still play. Trying again shortly.")
             elif self.authorized:

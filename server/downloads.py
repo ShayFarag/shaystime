@@ -1,7 +1,7 @@
 """Downloads, for watching without internet.
 
 One file downloads at a time, in the order they were asked for. An interrupted download
-(Teleflix closed, internet lost) continues from where it stopped the next time.
+(Shay's Time closed, internet lost) continues from where it stopped the next time.
 
 Space is looked after automatically, by the settings on the Downloads page:
 - a download that was watched to the end is deleted after a chosen time;
@@ -78,7 +78,7 @@ class Downloads:
         self.last_save = 0.0
         for item in self.items.values():
             item.setdefault("dir", str(self.default_folder))
-            # Anything that was mid-download when Teleflix stopped goes back in the queue.
+            # Anything that was mid-download when Shay's Time stopped goes back in the queue.
             if item["status"] in ("downloading", "error"):
                 item["status"] = "queued"
 
@@ -160,14 +160,14 @@ class Downloads:
         return path if path and path.exists() else None
 
     def locations(self) -> list[dict]:
-        """The Mac itself, then every disk connected to it that Teleflix may write on."""
+        """The Mac itself, then every disk connected to it that Shay's Time may write on."""
         places = [{"folder": "", "name": "המק עצמו", "free": shutil.disk_usage(self.default_folder).free}]
         if self.volumes_root.is_dir():
             for volume in sorted(self.volumes_root.iterdir()):
                 try:
                     if volume.is_symlink() or not volume.is_dir() or not os.access(volume, os.W_OK):
                         continue  # The Mac's own disk shows up here as a link.
-                    places.append({"folder": str(volume / "Teleflix"), "name": volume.name,
+                    places.append({"folder": str(volume / "ShaysTime"), "name": volume.name,
                                    "free": shutil.disk_usage(volume).free})
                 except OSError:
                     continue
@@ -332,11 +332,11 @@ class Downloads:
     async def _housekeeping(self):
         while True:
             await self.sync_jellyfin()
-            # Jellyfin may start after Teleflix: look for it again soon until it answers.
+            # Jellyfin may start after Shay's Time: look for it again soon until it answers.
             waiting_for_jellyfin = self.jellyfin and self.jellyfin.enabled and not self.jellyfin_ok
             await asyncio.sleep(30 if waiting_for_jellyfin else 300)
             self.cleanup()
-            # An external disk that was plugged back in, or space that was freed outside Teleflix.
+            # An external disk that was plugged back in, or space that was freed outside Shay's Time.
             self.requeue(("no_disk", "no_space"))
 
     async def sync_jellyfin(self):

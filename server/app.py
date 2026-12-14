@@ -1,4 +1,4 @@
-"""Teleflix web server: the library pages, the API and video streaming."""
+"""Shay's Time web server: the library pages, the API and video streaming."""
 
 import asyncio
 import hashlib
@@ -38,8 +38,8 @@ def load_env(path: Path):
 load_env(ROOT / ".env")
 DATA.mkdir(exist_ok=True)
 
-PIN = os.environ.get("TELEFLIX_PIN", "").strip()
-PIN_TOKEN = hashlib.sha256(f"teleflix:{PIN}".encode()).hexdigest()[:32] if PIN else ""
+PIN = (os.environ.get("SHAYSTIME_PIN") or os.environ.get("TELEFLIX_PIN", "")).strip()
+PIN_TOKEN = hashlib.sha256(f"shaystime:{PIN}".encode()).hexdigest()[:32] if PIN else ""
 
 
 class State:
@@ -64,7 +64,7 @@ state = State(DATA / "state.json")
 meta = Metadata(DATA / "metadata.json", os.environ.get("TMDB_API_KEY"))
 telegram: Telegram | None = None
 downloads = Downloads(DATA / "downloads", state, lambda: telegram,
-                      volumes_root=Path(os.environ.get("TELEFLIX_VOLUMES", "/Volumes")),
+                      volumes_root=Path(os.environ.get("SHAYSTIME_VOLUMES", "/Volumes")),
                       jellyfin=Jellyfin.from_env())
 
 
@@ -75,8 +75,10 @@ async def lifespan(app: FastAPI):
     api_hash = os.environ.get("TELEGRAM_API_HASH", "").strip()
     if not api_id.isdigit() or not api_hash:
         raise SystemExit("Fill TELEGRAM_API_ID and TELEGRAM_API_HASH in the .env file (see README).")
-    telegram = Telegram(str(DATA / "teleflix"), int(api_id), api_hash)
-    if not (DATA / "teleflix.session").exists():
+    # A login saved under the old name (Teleflix) keeps working.
+    name = "teleflix" if (DATA / "teleflix.session").exists() else "shaystime"
+    telegram = Telegram(str(DATA / name), int(api_id), api_hash)
+    if not (DATA / f"{name}.session").exists():
         await telegram.login()
     connector = asyncio.create_task(telegram.keep_connected(downloads.retry_waiting))
     downloads.start()

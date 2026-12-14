@@ -1,13 +1,20 @@
 :root {
-  --bg: #0b0b0f;
-  --panel: #16161d;
-  --panel-2: #1f1f28;
-  --text: #f2f2f5;
-  --muted: #a3a3b0;
-  --accent: #e50914;
-  --accent-2: #2aabee;
+  --bg: #0b0b0d;
+  --panel: #161618;
+  --panel-2: #1f1f22;
+  --text: #f4efe6;
+  --muted: #a8a49c;
+  --accent: #c49a45;
+  --accent-2: #d9b56a;
+  --on-accent: #141414;
+  --brand: "Federo", Georgia, serif;
   --radius: 10px;
   color-scheme: dark;
+}
+
+@font-face {
+  font-family: "Federo"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url("/fonts/federo.woff2") format("woff2");
 }
 
 * { box-sizing: border-box; }
@@ -28,15 +35,31 @@ button { font: inherit; color: inherit; cursor: pointer; }
   position: sticky; top: 0; z-index: 20;
   display: flex; align-items: center; gap: 20px;
   padding: calc(12px + env(safe-area-inset-top)) 4vw 12px;
-  background: linear-gradient(to bottom, rgba(11,11,15,.97), rgba(11,11,15,.85));
+  background: linear-gradient(to bottom, rgba(11,11,13,.97), rgba(11,11,13,.85));
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
 }
 .logo {
-  font-weight: 900; font-size: 28px; letter-spacing: -.5px;
-  background: linear-gradient(90deg, var(--accent-2), var(--accent));
-  -webkit-background-clip: text; background-clip: text; color: transparent;
-  white-space: nowrap;
+  display: inline-flex; align-items: center; gap: .45em;
+  font-family: var(--brand); font-size: 24px; letter-spacing: .16em; line-height: 1;
+  color: var(--text); white-space: nowrap;
 }
+.logo span { margin-inline-end: -.16em; }
+.logo .bow { width: 2.3em; height: 1.07em; flex: none; }
+
+/* Full logo: tuxedo, bow and gold studs. Drawn once in CSS so every screen uses the same file. */
+.brand-mark {
+  width: 150px; aspect-ratio: 460 / 380; margin: 0 auto 6px;
+  background: url("/logo.svg") center / contain no-repeat;
+}
+.wordmark {
+  font-family: var(--brand); font-weight: 400; letter-spacing: .14em; color: var(--text);
+  margin: 0; line-height: 1.1;
+}
+.rule { width: 190px; height: 1.5px; background: var(--accent); margin: 14px auto; }
+.tagline { font-family: var(--brand); font-size: 11px; letter-spacing: .5em; opacity: .65; color: var(--text); }
+.welcome { padding-top: 9vh; }
+.welcome .wordmark { font-size: clamp(30px, 6vw, 44px); }
+.welcome p { margin-top: 26px; }
 .search { flex: 1; max-width: 560px; display: flex; position: relative; }
 .search input {
   width: 100%; padding: 11px 44px 11px 14px; border-radius: 999px;
@@ -58,8 +81,8 @@ main { padding: 0 0 60px; }
 }
 .hero::before {
   content: ""; position: absolute; inset: 0;
-  background: linear-gradient(to top, var(--bg) 2%, rgba(11,11,15,.55) 45%, rgba(11,11,15,.2)),
-              linear-gradient(to left, rgba(11,11,15,.85), transparent 70%);
+  background: linear-gradient(to top, var(--bg) 2%, rgba(11,11,13,.55) 45%, rgba(11,11,13,.2)),
+              linear-gradient(to left, rgba(11,11,13,.85), transparent 70%);
 }
 .hero > * { position: relative; }
 .hero h1 { font-size: clamp(30px, 5vw, 56px); margin: 0 0 8px; line-height: 1.05; }
@@ -71,7 +94,7 @@ main { padding: 0 0 60px; }
   padding: 10px 22px; border-radius: 6px; border: 0; font-weight: 700; font-size: 16px;
   background: rgba(110,110,130,.45); color: #fff; min-height: 44px;
 }
-.btn.primary { background: #fff; color: #000; }
+.btn.primary { background: var(--text); color: var(--on-accent); }
 .btn:hover { filter: brightness(1.1); }
 .row-buttons { display: flex; gap: 10px; flex-wrap: wrap; }
 
@@ -102,7 +125,7 @@ main { padding: 0 0 60px; }
 .card .fallback {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 12px;
   text-align: center; font-weight: 800; font-size: 18px;
-  background: linear-gradient(135deg, #1d2a3a, #3a1d24);
+  background: linear-gradient(135deg, #2a2218, #141416);
 }
 .card .label {
   position: absolute; inset: auto 0 0 0; padding: 26px 10px 8px;
@@ -112,7 +135,7 @@ main { padding: 0 0 60px; }
 .card .label span, .card .label small { display: block; }
 .card .label small { color: var(--muted); font-weight: 400; }
 .card .badge {
-  position: absolute; top: 8px; inset-inline-start: 8px; background: var(--accent);
+  position: absolute; top: 8px; inset-inline-start: 8px; background: var(--accent); color: var(--on-accent);
   font-size: 12px; font-weight: 800; padding: 2px 7px; border-radius: 4px;
 }
 .progress { position: absolute; inset: auto 0 0 0; height: 4px; background: rgba(255,255,255,.25); }
@@ -204,7 +227,8 @@ select {
 .player-error .row-buttons { margin-top: 12px; }
 
 .pin { padding: 30px; max-width: 360px; margin-top: 12vh; display: flex; flex-direction: column; gap: 12px; text-align: center; }
-.pin h2 { margin: 0; }
+.pin h2 { font-size: 30px; }
+.pin .brand-mark { width: 110px; }
 .pin input {
   font-size: 24px; text-align: center; letter-spacing: 6px; padding: 10px;
   border-radius: 8px; border: 1px solid #3a3a48; background: var(--panel-2); color: var(--text);
@@ -213,12 +237,14 @@ select {
 
 .toast {
   position: fixed; bottom: calc(24px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
-  z-index: 80; background: #fff; color: #000; padding: 10px 18px; border-radius: 8px; font-weight: 600;
+  z-index: 80; background: var(--text); color: var(--on-accent); padding: 10px 18px; border-radius: 8px; font-weight: 600;
 }
 
 @media (max-width: 640px) {
   .top { gap: 12px; }
-  .logo { font-size: 22px; }
+  .logo { font-size: 20px; }
+  .logo span { display: none; }  /* On a phone the header keeps only the bow, so the search box has room. */
+  .tagline { font-size: 10px; letter-spacing: .3em; }
   .hero { min-height: 48vh; padding: 24px 4vw; }
   .row { grid-auto-columns: 34vw; }
   .row.wide { grid-auto-columns: 70vw; }
@@ -242,7 +268,7 @@ select {
 }
 .nav-link:hover { color: var(--text); background: var(--panel); }
 .nav-link b {
-  background: var(--accent); color: #fff; font-size: 12px; border-radius: 999px; padding: 1px 7px;
+  background: var(--accent); color: var(--on-accent); font-size: 12px; border-radius: 999px; padding: 1px 7px;
 }
 .dl {
   flex: none; background: transparent; border: 1px solid #3a3a48; border-radius: 999px;

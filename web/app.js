@@ -72,7 +72,7 @@ function cardHtml({ poster, title, sub, badge, progress, wide, attrs }) {
 /* ---------- pages ---------- */
 
 async function showHome() {
-  document.title = "טלפליקס";
+  document.title = "Shay's Time";
   main.innerHTML = `<div class="spinner"></div>`;
   const home = await api("/api/home");
   myList.clear();
@@ -120,7 +120,10 @@ async function showHome() {
       .join("")}</div></section>`;
   }
   if (!html.includes("<section")) {
-    html += `<div class="empty"><h2>ברוכים הבאים לטלפליקס</h2>
+    html += `<div class="empty welcome"><div class="brand-mark" aria-hidden="true"></div>
+      <h2 class="wordmark" dir="ltr">SHAY’S TIME</h2>
+      <div class="rule" aria-hidden="true"></div>
+      <div class="tagline" dir="ltr">BLACK TIE · PYJAMAS WELCOME</div>
       <p>חפשו כמו בטלגרם. כל הסרטונים מהערוצים והקבוצות שלכם יופיעו כאן כספרייה.</p></div>`;
   }
   main.innerHTML = html;
@@ -242,7 +245,7 @@ function downloadPicture(item) {
 
 function renderDownloads() {
   const items = Object.values(dl).sort((a, b) => a.added - b.added);
-  document.title = "הורדות · טלפליקס";
+  document.title = "הורדות · Shay's Time";
   const stuck = items.some((i) => ["error", "waiting", "no_space", "no_disk"].includes(i.status));
   main.innerHTML = `<section class="section">
     <div class="season-bar"><h2>הורדות</h2></div>
@@ -338,7 +341,7 @@ function nextDownloaded(item) {
 }
 
 async function showSearch(query, openKey) {
-  document.title = `${query} · טלפליקס`;
+  document.title = `${query} · Shay's Time`;
   $("#searchInput").value = query;
   if (current.query !== query) {
     main.innerHTML = `<div class="spinner"></div><p class="empty" style="padding-top:0">מחפש בטלגרם…</p>`;

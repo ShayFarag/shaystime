@@ -1,5 +1,5 @@
 #!/bin/bash
-# Double-click this file in Finder to start Teleflix.
+# Double-click this file in Finder to start Shay's Time.
 cd "$(dirname "$0")" || exit 1
 
 if ! command -v python3 >/dev/null 2>&1; then
@@ -36,7 +36,7 @@ if [ -x "$TS" ]; then
 fi
 
 echo
-echo "Teleflix is starting."
+echo "Shay's Time is starting."
 echo "  On this Mac:              http://localhost:$PORT"
 [ -n "$IP" ] && echo "  On a phone or TV at home: http://$IP:$PORT"
 if [ -n "$TS_IP" ]; then
@@ -45,9 +45,9 @@ if [ -n "$TS_IP" ]; then
 elif [ -x "$TS" ]; then
   echo "  Tailscale is installed but not connected: open it from the menu bar and log in."
 fi
-echo "Keep this window open while watching. Close it to stop Teleflix."
+echo "Keep this window open while watching. Close it to stop Shay's Time."
 echo
 
 (sleep 4 && open "http://localhost:$PORT") &
-# caffeinate keeps the Mac awake while Teleflix runs.
+# caffeinate keeps the Mac awake while Shay's Time runs.
 exec caffeinate -i .venv/bin/uvicorn server.app:app --host 0.0.0.0 --port "$PORT"

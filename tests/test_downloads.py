@@ -107,10 +107,10 @@ def test_external_disk(env):
     disk.mkdir()
     places = d.locations()
     assert [p["name"] for p in places] == ["המק עצמו", "MyDisk"]
-    d.update_settings({"folder": str(disk / "Teleflix")})
+    d.update_settings({"folder": str(disk / "ShaysTime")})
     add(d, "1:1")
     run(d, "1:1")
-    assert d.path("1:1") == disk / "Teleflix" / "Movies" / "t" / "t.mp4"
+    assert d.path("1:1") == disk / "ShaysTime" / "Movies" / "t" / "t.mp4"
     # Unplugged: nothing is created in its place, and the download waits.
     import shutil
     shutil.rmtree(disk)
