@@ -62,7 +62,8 @@ class State:
 state = State(DATA / "state.json")
 meta = Metadata(DATA / "metadata.json", os.environ.get("TMDB_API_KEY"))
 telegram: Telegram | None = None
-downloads = Downloads(DATA / "downloads", state, lambda: telegram)
+downloads = Downloads(DATA / "downloads", state, lambda: telegram,
+                      volumes_root=Path(os.environ.get("TELEFLIX_VOLUMES", "/Volumes")))
 
 
 @asynccontextmanager
@@ -168,6 +169,15 @@ async def add_downloads(request: Request):
     return {"items": [downloads.add(item) for item in items if item.get("id")]}
 
 
+@app.post("/api/download-settings")
+async def download_settings(request: Request):
+    try:
+        downloads.update_settings(await request.json())
+    except (ValueError, TypeError):
+        raise HTTPException(400)
+    return downloads.summary()
+
+
 @app.delete("/api/downloads/{vid}")
 async def delete_download(vid: str):
     downloads.remove(vid)
@@ -176,10 +186,7 @@ async def delete_download(vid: str):
 
 @app.post("/api/downloads/retry")
 async def retry_downloads():
-    for item in downloads.items.values():
-        if item["status"] in ("error", "waiting"):
-            item["status"] = "queued"
-    downloads.wake.set()
+    downloads.requeue(("error", "waiting", "no_space", "no_disk"))
     return {"ok": True}
 
 
@@ -205,6 +212,9 @@ async def save_progress(request: Request):
         "query": str(body.get("query") or "")[:200],
         "updated": time.time(),
     }
+    entry = state.data["progress"][vid]
+    if entry["duration"] and entry["position"] >= entry["duration"] * 0.95:
+        downloads.mark_watched(vid)  # Starts the clock for deleting it automatically.
     if len(state.data["progress"]) > 500:
         oldest = sorted(state.data["progress"].values(), key=lambda p: p["updated"])[:100]
         for item in oldest:

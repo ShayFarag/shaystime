@@ -134,6 +134,7 @@ const myList = new Set();
 
 let dl = {}; // id -> download item from the server
 let dlFree = 0;
+let dlSummary = null; // settings, places to save, space used
 const dlInfo = {}; // id -> what to send when the download is asked for
 let dlTimer = null;
 
@@ -141,11 +142,13 @@ async function refreshDownloads() {
   const data = await api("/api/downloads");
   dl = Object.fromEntries(data.items.map((i) => [i.id, i]));
   dlFree = data.free;
+  dlSummary = data;
   document.querySelectorAll("[data-dl]").forEach((b) => (b.innerHTML = dlLabel(b.dataset.dl)));
   const active = data.items.filter((i) => ["queued", "downloading"].includes(i.status)).length;
   $("#dlCount").textContent = active;
   $("#dlCount").hidden = !active;
-  if (location.hash === "#/downloads") renderDownloads();
+  // Not while a setting is being chosen, so the open list does not close under the finger.
+  if (location.hash === "#/downloads" && !document.activeElement?.matches("[data-setting]")) renderDownloads();
   clearTimeout(dlTimer);
   if (active) dlTimer = setTimeout(() => refreshDownloads().catch(() => {}), 2000);
 }
@@ -157,6 +160,8 @@ function dlLabel(id) {
   if (item.status === "downloading") return item.size ? `${Math.floor((item.done_bytes / item.size) * 100)}%` : "מוריד…";
   if (item.status === "queued") return "⏳ בתור";
   if (item.status === "waiting") return "⏸ ממתין לחיבור";
+  if (item.status === "no_space") return "⛔ אין מספיק מקום";
+  if (item.status === "no_disk") return "🔌 הדיסק לא מחובר";
   return "⚠ נסו שוב";
 }
 
@@ -183,15 +188,13 @@ function downloadPicture(item) {
 function renderDownloads() {
   const items = Object.values(dl).sort((a, b) => a.added - b.added);
   document.title = "הורדות · טלפליקס";
-  if (!items.length) {
-    main.innerHTML = `<div class="empty"><h2>אין הורדות עדיין</h2>
-      <p>בדף של סדרה או סרט לוחצים ⬇ הורדה. הקובץ נשמר במק, ומתנגן גם בלי אינטרנט.</p></div>`;
-    return;
-  }
-  const stuck = items.some((i) => ["error", "waiting"].includes(i.status));
+  const stuck = items.some((i) => ["error", "waiting", "no_space", "no_disk"].includes(i.status));
   main.innerHTML = `<section class="section">
-    <div class="season-bar"><h2>הורדות</h2><span class="small">נשאר מקום פנוי במק: ${size(dlFree)}</span></div>
+    <div class="season-bar"><h2>הורדות</h2></div>
+    ${settingsPanel()}
     ${stuck ? `<button class="btn" data-dl-retry>נסו שוב את ההורדות שנעצרו</button>` : ""}
+    ${items.length ? "" : `<div class="empty" style="padding:8vh 0"><h2>אין הורדות עדיין</h2>
+      <p>בדף של סדרה או סרט לוחצים ⬇ הורדה. הקובץ נשמר, ומתנגן גם בלי אינטרנט.</p></div>`}
     <ul class="downloads">${items
       .map((i) => {
         const pct = i.size ? Math.floor((i.done_bytes / i.size) * 100) : 0;
@@ -200,7 +203,7 @@ function renderDownloads() {
           <div class="thumb"><img src="${esc(downloadPicture(i))}" alt="" loading="lazy" onerror="this.remove()"></div>
           <div class="download-text">
             <h4>${esc(i.title)}</h4>
-            <div class="small">${esc([i.subtitle, size(i.size)].filter(Boolean).join(" · "))}</div>
+            <div class="small">${esc([i.subtitle, size(i.size), done && !i.available ? "🔌 על דיסק שלא מחובר" : "", watchedText(i)].filter(Boolean).join(" · "))}</div>
             ${done ? "" : `<div class="bar"><span style="width:${pct}%"></span></div><div class="small">${esc(dlLabel(i.id))}${i.status === "error" && i.error ? ` · ${esc(i.error)}` : ""}</div>`}
           </div>
           <div class="download-actions">
@@ -211,6 +214,61 @@ function renderDownloads() {
       })
       .join("")}</ul></section>`;
 }
+
+function watchedText(item) {
+  if (!item.watched_at) return "";
+  if (!item.delete_at) return "✓ נצפה";
+  const hours = (item.delete_at * 1000 - Date.now()) / 3600000;
+  if (hours <= 0.1) return "✓ נצפה · יימחק בקרוב";
+  return `✓ נצפה · יימחק בעוד ${hours >= 36 ? `${Math.round(hours / 24)} ימים` : `${Math.max(1, Math.round(hours))} שעות`}`;
+}
+
+const AUTO_DELETE_NAMES = { off: "אף פעם", 0: "מיד אחרי הצפייה", 6: "6 שעות אחרי הצפייה", 24: "יום אחרי הצפייה", 72: "3 ימים אחרי הצפייה", 168: "שבוע אחרי הצפייה" };
+
+function settingsPanel() {
+  if (!dlSummary) return "";
+  const st = dlSummary.settings;
+  const auto = st.auto_delete_hours === null ? "off" : String(st.auto_delete_hours);
+  const autoOptions = dlSummary.choices.auto_delete_hours
+    .map((h) => (h === null ? "off" : String(h)))
+    .map((v) => `<option value="${v}" ${v === auto ? "selected" : ""}>${AUTO_DELETE_NAMES[v]}</option>`)
+    .join("");
+  const limitOptions = dlSummary.choices.limit_gb
+    .map((g) => `<option value="${g}" ${g === st.limit_gb ? "selected" : ""}>${g ? `עד \u2066${g} GB\u2069` : "ללא מגבלה"}</option>`)
+    .join("");
+  const places = dlSummary.locations
+    .map((l) => `<option value="${esc(l.folder)}" ${l.folder === st.folder ? "selected" : ""}>${esc(
+      l.missing ? `${l.name} (לא מחובר)` : `${l.name}${l.free != null ? ` · ${size(l.free)} פנויים` : ""}`
+    )}</option>`)
+    .join("");
+  const usedText = `ההורדות תופסות ${size(dlSummary.used) || "0 MB"}${st.limit_gb ? ` מתוך \u2066${st.limit_gb} GB\u2069` : ""}`;
+  const freeText = dlSummary.free == null ? "🔌 הדיסק שנבחר לא מחובר" : `פנוי בדיסק: ${size(dlSummary.free)}`;
+  const pct = st.limit_gb ? Math.min(100, (dlSummary.used / (st.limit_gb * 1024 ** 3)) * 100) : 0;
+  return `<div class="settings">
+    <label><span>מחיקה אוטומטית</span><select data-setting="auto_delete_hours">${autoOptions}</select>
+      <small>רק פרקים וסרטים שראיתם עד הסוף</small></label>
+    <label><span>מגבלת מקום</span><select data-setting="limit_gb">${limitOptions}</select>
+      <small>כשמגיעים אליה, נמחקים קודם מה שנצפה הכי מזמן</small></label>
+    <label><span>איפה לשמור</span><select data-setting="folder">${places}</select>
+      <small>דיסק חיצוני מופיע כאן כשהוא מחובר למק</small></label>
+    <div class="usage">${st.limit_gb ? `<div class="bar"><span style="width:${pct.toFixed(1)}%"></span></div>` : ""}
+      <span class="small">${esc(usedText)} · ${esc(freeText)}</span></div>
+  </div>`;
+}
+
+document.addEventListener("change", async (event) => {
+  const select = event.target.closest("[data-setting]");
+  if (!select) return;
+  const value = select.value;
+  const name = select.dataset.setting;
+  try {
+    dlSummary = await api("/api/download-settings", { method: "POST", body: JSON.stringify({ [name]: name === "limit_gb" ? Number(value) : value }) });
+    toast("ההגדרה נשמרה");
+  } catch (_) {
+    toast("לא הצלחתי לשמור. אם בחרתם דיסק חיצוני, בדקו שהוא מחובר");
+  }
+  refreshDownloads().catch(() => {});
+});
 
 function nextDownloaded(item) {
   if (!item || item.episode == null) return null;

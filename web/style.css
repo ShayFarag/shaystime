@@ -275,3 +275,15 @@ select {
   .download { grid-template-columns: 110px 1fr; }
   .download-actions { grid-column: 1 / -1; justify-content: flex-start; }
 }
+
+.settings {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 18px;
+  background: var(--panel); border: 1px solid #262630; border-radius: 12px; padding: 16px 18px; margin: 6px 0 16px;
+}
+.settings label { display: flex; flex-direction: column; gap: 6px; }
+.settings label > span { font-weight: 700; }
+.settings small { color: var(--muted); font-size: 13px; }
+.settings select { width: 100%; }
+.settings .usage { grid-column: 1 / -1; }
+.settings .usage .bar { max-width: none; margin-top: 0; }
+@media (max-width: 760px) { .settings { grid-template-columns: 1fr; } }
