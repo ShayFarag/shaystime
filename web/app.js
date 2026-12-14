@@ -86,14 +86,21 @@ function heroHtml(top) {
         ${top.meta?.overview ? `<p>${esc(top.meta.overview)}</p>` : ""}
         <div class="row-buttons">
           <button class="btn primary" data-play-title="${esc(top.key)}">▶ נגן</button>
+          ${listButton(top.key)}
           <button class="btn" data-open="${esc(top.key)}">ⓘ פרטים</button>
         </div>
       </div>
     </section>`;
 }
 
+function listButton(key) {
+  return `<button class="btn" data-mylist="${esc(key)}">${myList.has(key) ? "✓ ברשימה שלי" : "＋ הרשימה שלי"}</button>`;
+}
+
 function titleCard(t) {
+  const inList = myList.has(t.key);
   return cardHtml({
+    actions: `<span class="card-actions"><span class="card-action${inList ? " on" : ""}" role="button" tabindex="0" data-mylist="${esc(t.key)}" title="${inList ? "הסר מהרשימה שלי" : "הוסף לרשימה שלי"}" aria-label="${inList ? "הסר מהרשימה שלי" : "הוסף לרשימה שלי"}">${inList ? "✓" : "＋"}</span></span>`,
     poster: posterOf(t),
     title: t.meta?.name || t.title,
     sub: t.kind === "series" ? `${t.count} פרקים` : t.year || t.meta?.year || "",
@@ -113,8 +120,7 @@ async function showHome() {
   const browse = shelf || { titles: [], rows: [], hero: null, scanning: false };
   const byKey = Object.fromEntries(browse.titles.map((t) => [t.key, t]));
   current = { query: "", titles: browse.titles };
-  myList.clear();
-  home.mylist.forEach((m) => myList.add(m.key));
+  setMyList(home.mylist);
   dl = Object.fromEntries(home.downloads.map((i) => [i.id, i]));
   let html = home.online
     ? ""
@@ -152,14 +158,8 @@ async function showHome() {
       .join("")}</div></section>`;
   }
   if (home.mylist.length) {
-    html += `<section class="section"><h2>הרשימה שלי</h2><div class="row">${home.mylist
-      .map((m) =>
-        cardHtml({
-          poster: m.poster || (m.thumb_id ? `/thumb/${encodeURIComponent(m.thumb_id)}` : null),
-          title: m.title,
-          attrs: byKey[m.key] ? `data-open="${esc(m.key)}"` : `data-search="${esc(m.query)}" data-open="${esc(m.key)}"`,
-        })
-      )
+    html += `<section class="section"><h2><a href="#/mylist">הרשימה שלי ›</a></h2><div class="row">${home.mylist
+      .map((m) => listCard(m, byKey))
       .join("")}</div></section>`;
   }
   for (const row of browse.rows) {
@@ -189,6 +189,50 @@ async function showHome() {
   }
 }
 const resumeIndex = {};
+
+function setMyList(items) {
+  myListItems = items;
+  myList.clear();
+  items.forEach((m) => myList.add(m.key));
+}
+
+function listCard(m, byKey) {
+  return cardHtml({
+    poster: m.poster || (m.thumb_id ? `/thumb/${encodeURIComponent(m.thumb_id)}` : null),
+    title: m.title,
+    attrs: byKey[m.key] ? `data-open="${esc(m.key)}"` : `data-search="${esc(m.query)}" data-open="${esc(m.key)}"`,
+    actions: `<span class="card-actions"><span class="card-action on" role="button" tabindex="0" data-mylist="${esc(m.key)}" title="הסר מהרשימה שלי" aria-label="הסר מהרשימה שלי">✓</span></span>`,
+  });
+}
+
+/* Pages from the menu: My List, Series, Movies. */
+async function showMyList() {
+  document.title = "הרשימה שלי · Shay's Time";
+  $("#searchInput").value = "";
+  const [home, shelf] = await Promise.all([api("/api/home"), api("/api/browse").catch(() => null)]);
+  if (location.hash !== "#/mylist") return;
+  setMyList(home.mylist);
+  const titles = shelf ? shelf.titles : [];
+  current = { query: "", titles };
+  const byKey = Object.fromEntries(titles.map((t) => [t.key, t]));
+  main.innerHTML = home.mylist.length
+    ? `<section class="section page"><h2>הרשימה שלי</h2><div class="grid">${home.mylist.map((m) => listCard(m, byKey)).join("")}</div></section>`
+    : `<div class="empty"><h2>הרשימה שלך ריקה</h2><p>לחצו על <b>＋</b> בפינת כל סרט או סדרה, או על <b>הרשימה שלי</b> בדף שלהם, והם יחכו לכם כאן.</p></div>`;
+}
+
+async function showKind(kind) {
+  const name = kind === "series" ? "סדרות" : "סרטים";
+  document.title = `${name} · Shay's Time`;
+  $("#searchInput").value = "";
+  main.innerHTML = `<div class="spinner"></div>`;
+  const browse = await api("/api/browse");
+  if (location.hash !== `#/${kind === "series" ? "series" : "movies"}`) return;
+  const titles = browse.titles.filter((t) => t.kind === kind);
+  current = { query: "", titles: browse.titles };
+  main.innerHTML = titles.length
+    ? `${heroHtml(titles[0])}<section class="section page"><h2>${name} (${titles.length})</h2><div class="grid">${titles.map(titleCard).join("")}</div></section>`
+    : `<div class="empty"><h2>אין עדיין ${name}</h2><p>${browse.scanning ? "הספרייה עוד נבנית מהערוצים שלך, נסו שוב בעוד כמה דקות." : "חפשו למעלה כדי למצוא עוד."}</p></div>`;
+}
 const myList = new Set();
 
 /* ---------- downloads ---------- */
@@ -495,7 +539,7 @@ function openTitle(key, season) {
       <div class="facts">${esc(factsText(t))}${t.kind === "movie" && t.versions[0]?.low ? ` <span class="low">⚠ זמין רק באיכות ירודה (${qualityName(t.versions[0].quality)})</span>` : ""}</div>
       <div class="row-buttons">
         <button class="btn primary" data-play-title="${esc(t.key)}">▶ נגן</button>
-        <button class="btn" data-mylist="${esc(t.key)}">${myList.has(t.key) ? "✓ ברשימה שלי" : "＋ הרשימה שלי"}</button>
+        ${listButton(t.key)}
         ${t.kind === "movie" ? dlButton(t.versions[0], titleInfo(t)).replace('class="dl"', 'class="btn dl"') : ""}
       </div>
       ${t.meta?.overview ? `<p class="overview">${esc(t.meta.overview)}</p>` : ""}
@@ -821,18 +865,25 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+let myListItems = [];
 async function toggleMyList(key) {
   const t = findTitle(key);
-  if (!t) return;
-  const result = await api("/api/mylist", {
-    method: "POST",
-    body: JSON.stringify({ key, title: t.meta?.name || t.title, poster: t.meta?.poster || null, thumb_id: t.thumb_id, query: current.query || t.meta?.name || t.title }),
-  });
+  if (!t && !myList.has(key)) return;
+  const body = t
+    ? { key, title: t.meta?.name || t.title, poster: t.meta?.poster || null, thumb_id: t.thumb_id, query: current.query || t.meta?.name || t.title }
+    : { key };
+  const result = await api("/api/mylist", { method: "POST", body: JSON.stringify(body) });
   if (result.added) myList.add(key);
   else myList.delete(key);
-  const button = document.querySelector(`[data-mylist="${CSS.escape(key)}"]`);
-  if (button) button.textContent = result.added ? "✓ ברשימה שלי" : "＋ הרשימה שלי";
+  document.querySelectorAll(`[data-mylist="${CSS.escape(key)}"]`).forEach((button) => {
+    if (button.classList.contains("card-action")) {
+      button.textContent = result.added ? "✓" : "＋";
+      button.classList.toggle("on", result.added);
+      button.title = button.ariaLabel = result.added ? "הסר מהרשימה שלי" : "הוסף לרשימה שלי";
+    } else button.textContent = result.added ? "✓ ברשימה שלי" : "＋ הרשימה שלי";
+  });
   toast(result.added ? "נוסף לרשימה שלי" : "הוסר מהרשימה שלי");
+  if (location.hash === "#/mylist" && !result.added) showMyList();
 }
 
 $("#searchForm").addEventListener("submit", (event) => {
@@ -869,7 +920,11 @@ let pendingOpen = null;
 function route() {
   closeTitle();
   const hash = location.hash;
-  if (hash === "#/downloads") {
+  document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === (hash || "#/") || (a.getAttribute("href") === "#/" && hash === "")));
+  if (hash === "#/mylist") showMyList().catch(() => {});
+  else if (hash === "#/series") showKind("series").catch(() => {});
+  else if (hash === "#/movies") showKind("movie").catch(() => {});
+  else if (hash === "#/downloads") {
     main.innerHTML = `<div class="spinner"></div>`;
     $("#searchInput").value = "";
     refreshDownloads().catch(() => {});
@@ -892,7 +947,7 @@ async function start() {
       return; // Starts once a profile is chosen.
     }
     renderProfileButton();
-    (await api("/api/home")).mylist.forEach((m) => myList.add(m.key));
+    setMyList((await api("/api/home")).mylist);
     refreshDownloads().catch(() => {});
   } catch (_) {
     return;

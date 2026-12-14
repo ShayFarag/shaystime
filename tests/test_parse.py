@@ -108,3 +108,10 @@ def test_relevant_only_when_the_name_matches():
     hebrew = {**video("1:3", "video_1.mp4"), "caption": "ספיידר-מן: רחוק מהבית\nתקציר"}
     assert relevant("spiderman", spider) and relevant("ספיידרמן", hebrew)
     assert not relevant("ספיידרמן", odyssey)
+
+
+def test_short_hebrew_episode_marks_and_leading_quality():
+    for name, season, episode in [("480p ספיידרמן ע5 פ7 מדובב", 5, 7), ("ספיידרמן ע'4 פ'13", 4, 13), ("ספיידרמן ע5פ10", 5, 10)]:
+        parsed = parse_name(name)
+        assert (parsed["title"], parsed["season"], parsed["episode"], parsed["kind"]) == ("ספיידרמן", season, episode, "series")
+    assert parse_name("עוצמה 1080p")["kind"] == "movie"

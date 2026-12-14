@@ -16,11 +16,14 @@ NOISE = re.compile(
     re.IGNORECASE,
 )
 
+LEADING_NOISE = re.compile(r"^(?:[\s\[\(\-_.|]*(?:" + NOISE.pattern + r")[\s\]\)\-_.|]*)+", re.IGNORECASE)
+
 EPISODE_PATTERNS = [
     re.compile(r"\bS(?P<s>\d{1,2})[ ._-]*E(?P<e>\d{1,3})\b", re.IGNORECASE),
     re.compile(r"\b(?P<s>\d{1,2})x(?P<e>\d{2,3})\b", re.IGNORECASE),
     re.compile(r"\bSeason[ ._-]*(?P<s>\d{1,2})[ ._-]*Episode[ ._-]*(?P<e>\d{1,3})\b", re.IGNORECASE),
-    re.compile(r"עונה[ ._-]*(?P<s>\d{1,2})[ ,._-]*פרק[ ._-]*(?P<e>\d{1,3})"),
+    # "עונה 5 פרק 7", "ע5 פ7", "ע'5 פ'7", "ע5פ7".
+    re.compile(r"(?<![^\W\d_])(?:עונה|ע)['׳\"]?[ ._-]*(?P<s>\d{1,2})[ ,._-]*(?:פרק|פ)['׳\"]?[ ._-]*(?P<e>\d{1,3})(?!\d)"),
     re.compile(r"\bEP?(?P<e>\d{1,3})\b(?P<s>)", re.IGNORECASE),
     re.compile(r"פרק[ ._-]*(?P<e>\d{1,3})(?P<s>)"),
 ]
@@ -78,6 +81,9 @@ def parse_name(file_name: str | None, caption: str | None = None) -> dict:
         if stripped == source:
             break
         source = stripped
+
+    # Quality words before the title ("480p ספיידרמן ...") are dropped, not cut at.
+    source = LEADING_NOISE.sub("", source)
 
     season = episode = None
     cut = len(source)
