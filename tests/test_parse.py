@@ -146,3 +146,9 @@ def test_episodes_told_apart_by_the_only_changing_number():
     assert groups["הבורר"]["kind"] == "series" and [e["episode"] for e in groups["הבורר"]["seasons"][0]["episodes"]] == [1, 2, 3, 10]
     assert groups["Some Show"]["seasons"][0]["season"] == 2 and groups["Some Show"]["count"] == 3
     assert all(g["kind"] == "movie" for t, g in groups.items() if t.startswith("Saw"))
+
+
+def test_names_with_a_different_count_of_numbers_do_not_break_grouping():
+    names = ["Show 1 2", "Show #1", "Show 12", "Show-3", "Show 4 5 6", "show.7"]
+    groups = group_results([_video(n, i) for i, n in enumerate(names)])
+    assert groups

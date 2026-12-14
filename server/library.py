@@ -27,8 +27,8 @@ def infer_episodes(videos: list[dict]) -> None:
         numbers = list(NUMBER.finditer(name))
         if not numbers:
             continue
-        skeleton = NUMBER.sub("#", name.lower())
-        skeleton = re.sub(r"[\W_]+", " ", skeleton).strip()
+        # Each number becomes "0", so names that differ only in their numbers look the same.
+        skeleton = re.sub(r"[\W_]+", " ", NUMBER.sub("0", name.lower())).strip()
         families.setdefault(skeleton, []).append((video, numbers, name))
     for members in families.values():
         if len(members) < 3:
@@ -36,6 +36,8 @@ def infer_episodes(videos: list[dict]) -> None:
         if any((v.get("duration") or 0) > EPISODE_MAX_SECONDS for v, _, _ in members):
             continue
         count = len(members[0][1])
+        if any(len(numbers) != count for _, numbers, _ in members):
+            continue
         values = [[int(m.group()) for m in numbers] for _, numbers, _ in members]
         varying = [i for i in range(count) if len({row[i] for row in values}) > 1]
         if not varying or len(varying) > 2:
@@ -60,7 +62,10 @@ def infer_episodes(videos: list[dict]) -> None:
 
 
 def group_results(videos: list[dict]) -> list[dict]:
-    infer_episodes(videos)
+    try:
+        infer_episodes(videos)
+    except Exception as error:  # A guess about episodes must never break search or the home page.
+        print(f"Could not tell episodes apart by their numbers: {error!r}")
     # Episodes and movies of the same name ("ספיידרמן" the show and "ספיידרמן" the movie) are two titles.
     both = {v["key"] for v in videos if v["episode"] is not None} & {v["key"] for v in videos if v["episode"] is None}
     groups: dict[str, dict] = {}
