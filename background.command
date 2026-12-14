@@ -72,6 +72,12 @@ for _ in $(seq 1 120); do
     echo "Shay's Time is running in the background. You can close this window."
     echo "  On this Mac:            http://localhost:$PORT"
     [ -n "$IP" ] && echo "  On an iPhone at home:   http://$IP:$PORT"
+    TS=$(command -v tailscale 2>/dev/null || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)
+    if [ -x "$TS" ]; then
+      TS_NAME=$("$TS" status --json 2>/dev/null | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null)
+      TS_IP=$("$TS" ip -4 2>/dev/null | head -n 1)
+      [ -n "${TS_NAME:-$TS_IP}" ] && echo "  Anywhere (Tailscale):   http://${TS_NAME:-$TS_IP}:$PORT"
+    fi
     echo "It starts by itself whenever you log in to this Mac."
     exit 0
   fi

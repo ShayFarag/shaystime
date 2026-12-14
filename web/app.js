@@ -407,7 +407,10 @@ async function showSearch(query, openKey) {
   }
   const titles = current.titles;
   if (!titles.length) {
-    main.innerHTML = `<div class="empty"><h2>לא נמצאו סרטונים</h2><p>נסו שם אחר, באנגלית או בעברית.</p></div>`;
+    main.innerHTML = current.more
+      ? `<div class="spinner"></div><p class="empty" style="padding-top:0">לא נמצא בערוצים. מחפש בבוטים…</p>`
+      : `<div class="empty"><h2>לא נמצאו סרטונים</h2><p>נסו שם אחר, באנגלית או בעברית.</p></div>`;
+    if (current.more) addBotResults(query);
     return;
   }
   main.innerHTML = `${heroHtml(titles[0])}
@@ -415,6 +418,32 @@ async function showSearch(query, openKey) {
       <div class="grid">${titles.map(titleCard).join("")}</div>
     </section>`;
   if (openKey) openTitle(openKey);
+  if (current.more) addBotResults(query);
+}
+
+// The search bots answer slowly: their results are added when they arrive.
+async function addBotResults(query) {
+  const note = document.createElement("div");
+  note.className = "scanning";
+  note.innerHTML = `<span class="dot"></span>מחפש גם בבוטים…`;
+  const hero = main.querySelector(".hero");
+  if (hero) hero.after(note);
+  else main.prepend(note);
+  let answer;
+  try {
+    answer = await api(`/api/search?q=${encodeURIComponent(query)}&bots=1`);
+  } catch (_) {
+    note.remove();
+    return;
+  }
+  if (current.query !== query || location.hash !== `#/search/${encodeURIComponent(query)}`) return;
+  const before = current.titles.length;
+  const openKey = $("#titleModal").hidden ? null : $("#titleModal").dataset.key;
+  current = { ...answer, more: false };
+  if (!$("#player").hidden) return; // Playing: the new results are there when the player closes.
+  await showSearch(query);
+  if (openKey) openTitle(openKey);
+  if (current.titles.length > before) toast(`נוספו ${current.titles.length - before} תוצאות מהבוטים`);
 }
 
 function factsText(t) {

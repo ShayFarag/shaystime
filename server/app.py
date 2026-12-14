@@ -152,24 +152,35 @@ async def enrich(groups: list[dict], limit: int = 40):
     meta.save()
 
 
+search_cache: dict[str, tuple[float, list]] = {}  # query -> (when, videos from the chats)
+
+
 @app.get("/api/search")
-async def search(q: str):
+async def search(q: str, bots: int = 0):
+    """Search the account's chats. With bots=1 the search bots are asked too; that is slower,
+    so the page first asks without them and then again with them."""
     query = q.strip()
     if not query:
         return {"query": "", "titles": []}
     if not telegram.connected():
         return JSONResponse({"error": "offline"}, status_code=503)
-    if telegram.bots:
-        found, from_bots = await asyncio.gather(telegram.search(query), telegram.bots.search(query))
-        videos = found + from_bots
+    cached = search_cache.get(query.lower())
+    if cached and time.time() - cached[0] < 600:
+        videos = cached[1]
     else:
         videos = await telegram.search(query)
-    groups = group_results(videos)
+        search_cache[query.lower()] = (time.time(), videos)
+        for old in [k for k, (when, _) in search_cache.items() if time.time() - when > 600]:
+            del search_cache[old]
+    if bots and telegram.bots:
+        videos = videos + await telegram.bots.search(query)
+    groups = group_results([dict(v) for v in videos])
     await enrich(groups)
-    recent = [r for r in state.data["recent"] if r.lower() != query.lower()]
-    state.data["recent"] = [query] + recent[:19]
-    state.save()
-    return {"query": query, "titles": groups}
+    if not bots:
+        recent = [r for r in state.data["recent"] if r.lower() != query.lower()]
+        state.data["recent"] = [query] + recent[:19]
+        state.save()
+    return {"query": query, "titles": groups, "more": bool(telegram.bots) and not bots}
 
 
 async def keep_catalog_fresh():
