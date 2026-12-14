@@ -181,12 +181,13 @@ async function showHome() {
       <p>חפשו כמו בטלגרם. כל הסרטונים מהערוצים והקבוצות שלכם יופיעו כאן כספרייה.</p></div>`;
   }
   main.innerHTML = html;
-  $("#searchInput").value = "";
+  if (document.activeElement !== $("#searchInput")) $("#searchInput").value = ""; // Not while typing.
   home.continue.forEach((p) => (resumeIndex[p.id] = p));
   // While the channels are still being read, add what has arrived (only if nothing is open).
   if (browse.scanning || browse.busy) {
     homeTimer = setTimeout(() => {
-      if ((!location.hash || location.hash === "#/") && $("#titleModal").hidden && $("#player").hidden) showHome().catch(() => {});
+      const typing = document.activeElement === $("#searchInput");
+      if ((!location.hash || location.hash === "#/") && $("#titleModal").hidden && $("#player").hidden && !typing) showHome().catch(() => {});
     }, browse.titles.length < 20 || !browse.scanning ? 6000 : 60000);
   }
 }
@@ -925,8 +926,55 @@ async function toggleMyList(key) {
   if (location.hash === "#/mylist" && !result.added) showMyList();
 }
 
+/* Suggestions while typing: titles already in the library, instantly. Enter searches Telegram. */
+let library = null;
+let libraryAt = 0;
+let suggestTimer = null;
+function compactText(text) {
+  return (text || "").normalize("NFKD").replace(/[\u0300-\u036f\u0591-\u05c7]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+async function suggest() {
+  const q = $("#searchInput").value.trim();
+  const box = $("#suggest");
+  if (q.length < 2) return (box.hidden = true);
+  if (!library || Date.now() - libraryAt > 120000) {
+    library = (await api("/api/browse").catch(() => ({ titles: [] }))).titles;
+    libraryAt = Date.now();
+  }
+  if ($("#searchInput").value.trim() !== q) return;
+  const want = compactText(q);
+  const found = library
+    .filter((t) => [t.title, t.meta?.name].some((n) => compactText(n).includes(want)))
+    .slice(0, 8);
+  box.innerHTML =
+    found
+      .map(
+        (t) => `<button type="button" class="suggestion" role="option" data-suggest="${esc(t.key)}">
+          <span>${esc(t.meta?.name || t.title)}</span><small>${t.kind === "series" ? `סדרה · ${t.count} פרקים` : esc(String(t.meta?.year || t.year || "סרט"))}</small></button>`
+      )
+      .join("") + `<button type="button" class="suggestion more" data-suggest-search>🔎 חיפוש "${esc(q)}" בכל טלגרם</button>`;
+  box.hidden = false;
+}
+$("#searchInput").addEventListener("input", () => {
+  clearTimeout(suggestTimer);
+  suggestTimer = setTimeout(() => suggest().catch(() => {}), 150);
+});
+$("#searchInput").addEventListener("blur", () => setTimeout(() => ($("#suggest").hidden = true), 200));
+$("#suggest").addEventListener("mousedown", (event) => event.preventDefault()); // Keep the box open for the click.
+$("#suggest").addEventListener("click", (event) => {
+  const item = event.target.closest(".suggestion");
+  if (!item) return;
+  $("#suggest").hidden = true;
+  if (item.dataset.suggestSearch !== undefined) return $("#searchForm").requestSubmit();
+  const title = library.find((t) => t.key === item.dataset.suggest);
+  current = { query: "", titles: library };
+  $("#searchInput").blur();
+  if (title) openTitle(title.key);
+});
+
 $("#searchForm").addEventListener("submit", (event) => {
   event.preventDefault();
+  $("#suggest").hidden = true;
   const q = $("#searchInput").value.trim();
   if (q) location.hash = `#/search/${encodeURIComponent(q)}`;
   $("#searchInput").blur();
