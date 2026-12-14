@@ -38,7 +38,7 @@ def load_env(path: Path):
 load_env(ROOT / ".env")
 DATA.mkdir(exist_ok=True)
 
-PIN = (os.environ.get("SHAYSTIME_PIN") or os.environ.get("TELEFLIX_PIN", "")).strip()
+PIN = os.environ.get("SHAYSTIME_PIN", "").strip()
 PIN_TOKEN = hashlib.sha256(f"shaystime:{PIN}".encode()).hexdigest()[:32] if PIN else ""
 
 
@@ -75,10 +75,8 @@ async def lifespan(app: FastAPI):
     api_hash = os.environ.get("TELEGRAM_API_HASH", "").strip()
     if not api_id.isdigit() or not api_hash:
         raise SystemExit("Fill TELEGRAM_API_ID and TELEGRAM_API_HASH in the .env file (see README).")
-    # A login saved under the old name (Teleflix) keeps working.
-    name = "teleflix" if (DATA / "teleflix.session").exists() else "shaystime"
-    telegram = Telegram(str(DATA / name), int(api_id), api_hash)
-    if not (DATA / f"{name}.session").exists():
+    telegram = Telegram(str(DATA / "shaystime"), int(api_id), api_hash)
+    if not (DATA / "shaystime.session").exists():
         await telegram.login()
     connector = asyncio.create_task(telegram.keep_connected(downloads.retry_waiting))
     downloads.start()

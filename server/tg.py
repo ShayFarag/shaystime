@@ -89,7 +89,7 @@ class Telegram:
                         print("Connected to Telegram.")
                         on_connect()
                     else:
-                        print("The Telegram login ended. Delete the .session file in data/ and start Shay's Time again.")
+                        print("The Telegram login ended. Delete data/shaystime.session and start Shay's Time again.")
                 except (OSError, ConnectionError, asyncio.TimeoutError):
                     print("No connection to Telegram; downloaded videos still play. Trying again shortly.")
             elif self.authorized:
