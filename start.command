@@ -27,10 +27,24 @@ PORT=$(grep -E '^PORT=' .env | cut -d= -f2 | tr -d '[:space:]')
 PORT=${PORT:-8080}
 IP=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null)
 
+# Tailscale (optional): a private network between your own devices, for watching away from home.
+TS=$(command -v tailscale 2>/dev/null || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)
+TS_IP=""; TS_NAME=""
+if [ -x "$TS" ]; then
+  TS_IP=$("$TS" ip -4 2>/dev/null | head -n 1)
+  TS_NAME=$("$TS" status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null)
+fi
+
 echo
 echo "Teleflix is starting."
 echo "  On this Mac:              http://localhost:$PORT"
 [ -n "$IP" ] && echo "  On a phone or TV at home: http://$IP:$PORT"
+if [ -n "$TS_IP" ]; then
+  echo "  Anywhere (Tailscale):     http://${TS_NAME:-$TS_IP}:$PORT"
+  [ -n "$TS_NAME" ] && echo "                            or http://$TS_IP:$PORT"
+elif [ -x "$TS" ]; then
+  echo "  Tailscale is installed but not connected: open it from the menu bar and log in."
+fi
 echo "Keep this window open while watching. Close it to stop Teleflix."
 echo
 
