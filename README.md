@@ -31,12 +31,19 @@ Shay's Time רצה על המק שלכם. הטלפון, הטאבלט והטלוו
 אם עוד לא מותקן: מורידים את Python 3 ל-macOS מ-[python.org/downloads/macos](https://www.python.org/downloads/macos/) ומתקינים.
 
 ### 3. הורדת Shay's Time
-1. במאגר הזה ב-GitHub: [github.com/ShayFarag/shaystime](https://github.com/ShayFarag/shaystime) לוחצים **Code** ואז **Download ZIP**.
-2. פותחים את ה-ZIP, משנים את שם התיקייה שנוצרה ל-`shaystime` ומעבירים אותה למקום קבוע, למשל לתיקיית הבית.
+פותחים את **Terminal** (⌘ ורווח, מקלידים Terminal) ומריצים:
+```
+cd ~ && git clone https://github.com/ShayFarag/shaystime.git
+```
+אם macOS מציע להתקין "כלי שורת פקודה" (Command Line Tools), מאשרים ומריצים שוב.
+
+**עדכונים מגיעים לבד:** בכל הפעלה Shay's Time בודקת אם יש גרסה חדשה ומתעדכנת. ההגדרות, החיבור לטלגרם וההורדות נשמרים.
 
 ### 4. הפעלה ראשונה
-1. ב-Finder לוחצים לחיצה ימנית על `start.command` ובוחרים **פתח** (Open). בפעם הראשונה macOS שואל אם לפתוח קובץ שהורד מהאינטרנט; עונים **פתח**.
-   אם macOS חוסם לגמרי: [הוראות של אפל לפתיחת אפליקציה ממפתח לא מזוהה](https://support.apple.com/he-il/guide/mac-help/mh40616/mac).
+1. בטרמינל מריצים:
+   ```
+   cd ~/shaystime && bash start.command
+   ```
 2. בהפעלה הראשונה נפתח קובץ `.env` בעורך הטקסט. ממלאים:
    ```
    TELEGRAM_API_ID=12345678

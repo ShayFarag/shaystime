@@ -2,6 +2,17 @@
 # Double-click this file in Finder to start Shay's Time.
 cd "$(dirname "$0")" || exit 1
 
+# Updates: a folder made with "git clone" fetches the newest version on every start.
+# Anything that goes wrong here (no internet, no git) just skips the update.
+if [ -d .git ] && [ -z "$SHAYSTIME_UPDATED" ] && xcode-select -p >/dev/null 2>&1; then
+  BEFORE=$(git rev-parse HEAD 2>/dev/null)
+  if git pull --ff-only -q >/dev/null 2>&1 && [ "$(git rev-parse HEAD 2>/dev/null)" != "$BEFORE" ]; then
+    echo "Updated Shay's Time to the newest version."
+    # Start again with the new version of this file.
+    SHAYSTIME_UPDATED=1 exec bash ./start.command
+  fi
+fi
+
 if ! command -v python3 >/dev/null 2>&1; then
   echo "Python 3 is not installed. Install it from https://www.python.org/downloads/macos/ and run this again."
   read -r -p "Press Enter to close."
