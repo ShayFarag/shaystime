@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from .downloads import Downloads
 from .library import group_results
 from .meta import Metadata
 from .tg import Telegram
@@ -61,6 +62,7 @@ class State:
 state = State(DATA / "state.json")
 meta = Metadata(DATA / "metadata.json", os.environ.get("TMDB_API_KEY"))
 telegram: Telegram | None = None
+downloads = Downloads(DATA / "downloads", state, lambda: telegram)
 
 
 @asynccontextmanager
@@ -71,8 +73,13 @@ async def lifespan(app: FastAPI):
     if not api_id.isdigit() or not api_hash:
         raise SystemExit("Fill TELEGRAM_API_ID and TELEGRAM_API_HASH in the .env file (see README).")
     telegram = Telegram(str(DATA / "teleflix"), int(api_id), api_hash)
-    await telegram.start()
+    if not (DATA / "teleflix.session").exists():
+        await telegram.login()
+    connector = asyncio.create_task(telegram.keep_connected(downloads.retry_waiting))
+    downloads.start()
     yield
+    connector.cancel()
+    await downloads.stop()
     meta.save()
     await meta.close()
     await telegram.stop()
@@ -84,7 +91,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 @app.middleware("http")
 async def require_pin(request: Request, call_next):
     path = request.url.path
-    if PIN and (path.startswith("/api/") or path.startswith("/stream/") or path.startswith("/thumb/")):
+    if PIN and (path.startswith("/api/") or path.startswith(("/stream/", "/thumb/", "/poster/"))):
         token = request.cookies.get("tf") or request.query_params.get("t")
         if path != "/api/pin" and not (token and secrets.compare_digest(token, PIN_TOKEN)):
             return JSONResponse({"error": "pin"}, status_code=401)
@@ -125,6 +132,8 @@ async def search(q: str):
     query = q.strip()
     if not query:
         return {"query": "", "titles": []}
+    if not telegram.connected():
+        return JSONResponse({"error": "offline"}, status_code=503)
     videos = await telegram.search(query)
     groups = group_results(videos)
     await enrich(groups)
@@ -138,7 +147,48 @@ async def search(q: str):
 async def home():
     progress = sorted(state.data["progress"].values(), key=lambda p: p["updated"], reverse=True)
     watching = [p for p in progress if p["duration"] and p["position"] < p["duration"] * 0.95][:20]
-    return {"continue": watching, "mylist": state.data["mylist"], "recent": state.data["recent"][:12]}
+    return {
+        "continue": watching,
+        "mylist": state.data["mylist"],
+        "recent": state.data["recent"][:12],
+        "downloads": downloads.summary()["items"],
+        "online": telegram.connected(),
+    }
+
+
+@app.get("/api/downloads")
+async def list_downloads():
+    return downloads.summary()
+
+
+@app.post("/api/downloads")
+async def add_downloads(request: Request):
+    body = await request.json()
+    items = body if isinstance(body, list) else [body]
+    return {"items": [downloads.add(item) for item in items if item.get("id")]}
+
+
+@app.delete("/api/downloads/{vid}")
+async def delete_download(vid: str):
+    downloads.remove(vid)
+    return {"ok": True}
+
+
+@app.post("/api/downloads/retry")
+async def retry_downloads():
+    for item in downloads.items.values():
+        if item["status"] in ("error", "waiting"):
+            item["status"] = "queued"
+    downloads.wake.set()
+    return {"ok": True}
+
+
+@app.get("/poster/{vid}")
+async def poster(vid: str):
+    path = downloads.poster_path(vid)
+    if not path:
+        raise HTTPException(404)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
 
 
 @app.post("/api/progress")
@@ -194,6 +244,11 @@ async def toggle_mylist(request: Request):
 
 @app.get("/thumb/{vid}")
 async def thumb(vid: str):
+    local = downloads.thumb_path(vid)
+    if local:
+        return FileResponse(local, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
+    if not telegram.connected():
+        raise HTTPException(404)
     try:
         data = await telegram.thumbnail(vid)
     except (KeyError, ValueError):
@@ -208,15 +263,31 @@ MIME_BY_EXT = {".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m4v": "video/m
                ".mov": "video/quicktime", ".avi": "video/x-msvideo", ".ts": "video/mp2t"}
 
 
+def mime_for(name: str, fallback: str = "video/mp4") -> str:
+    return MIME_BY_EXT.get(Path(name).suffix.lower(), fallback)
+
+
 @app.api_route("/stream/{vid}", methods=["GET", "HEAD"])
-async def stream(vid: str, request: Request):
+async def stream(vid: str, request: Request, save: int = 0):
+    local = downloads.path(vid)
+    if local:  # Downloaded: played from the Mac's disk, no internet needed.
+        item = downloads.items[vid]
+        headers = {"Accept-Ranges": "bytes"}
+        filename = None
+        if save:
+            filename = re.sub(r'[\\/:*?"<>|]+', " ", " ".join(filter(None, [item["title"], item["subtitle"]])) or "video")
+            filename = filename.replace("·", "-").strip() + local.suffix
+        return FileResponse(local, media_type=mime_for(local.name), headers=headers, filename=filename,
+                            content_disposition_type="attachment" if save else "inline")
+    if not telegram.connected():
+        raise HTTPException(503, "offline")
     try:
         message = await telegram.message(vid)
     except (KeyError, ValueError):
         raise HTTPException(404)
     size = message.document.size
     name = message.file.name or "video.mp4"
-    mime = MIME_BY_EXT.get(Path(name).suffix.lower(), message.document.mime_type or "video/mp4")
+    mime = mime_for(name, message.document.mime_type or "video/mp4")
 
     start, end = 0, size - 1
     status = 200
@@ -237,6 +308,10 @@ async def stream(vid: str, request: Request):
         "Content-Length": str(end - start + 1),
         "Content-Disposition": "inline",
     }
+    if save:
+        ascii_name = re.sub(r"[^A-Za-z0-9._ -]+", "_", name)
+        headers["Content-Disposition"] = f'attachment; filename="{ascii_name}"'
+
     if status == 206:
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     if request.method == "HEAD":

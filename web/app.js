@@ -37,7 +37,8 @@ function toast(text) {
 function size(bytes) {
   if (!bytes) return "";
   const gb = bytes / 1024 ** 3;
-  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`;
+  // Isolated left-to-right, so "1.4 GB" is not flipped inside Hebrew text.
+  return `\u2066${gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`}\u2069`;
 }
 
 function duration(seconds) {
@@ -76,7 +77,11 @@ async function showHome() {
   const home = await api("/api/home");
   myList.clear();
   home.mylist.forEach((m) => myList.add(m.key));
-  let html = "";
+  dl = Object.fromEntries(home.downloads.map((i) => [i.id, i]));
+  let html = home.online
+    ? ""
+    : `<div class="offline">אין כרגע חיבור לטלגרם. ההורדות שלכם זמינות לצפייה.</div>`;
+  const ready = home.downloads.filter((i) => i.status === "done").reverse();
   if (home.continue.length) {
     html += `<section class="section"><h2>המשך צפייה</h2><div class="row wide">${home.continue
       .map((p) =>
@@ -88,6 +93,13 @@ async function showHome() {
           progress: p.duration ? p.position / p.duration : 0,
           attrs: `data-resume="${esc(p.id)}"`,
         })
+      )
+      .join("")}</div></section>`;
+  }
+  if (ready.length) {
+    html += `<section class="section"><h2><a href="#/downloads">ההורדות שלי ›</a></h2><div class="row wide">${ready
+      .map((i) =>
+        cardHtml({ wide: true, poster: downloadPicture(i), title: i.title, sub: i.subtitle, badge: "אופליין", attrs: `data-resume="${esc(i.id)}"` })
       )
       .join("")}</div></section>`;
   }
@@ -107,8 +119,8 @@ async function showHome() {
       .map((q) => `<button class="chip" data-search="${esc(q)}">${esc(q)}</button>`)
       .join("")}</div></section>`;
   }
-  if (!html) {
-    html = `<div class="empty"><h2>ברוכים הבאים לטלפליקס</h2>
+  if (!html.includes("<section")) {
+    html += `<div class="empty"><h2>ברוכים הבאים לטלפליקס</h2>
       <p>חפשו כמו בטלגרם. כל הסרטונים מהערוצים והקבוצות שלכם יופיעו כאן כספרייה.</p></div>`;
   }
   main.innerHTML = html;
@@ -118,6 +130,97 @@ async function showHome() {
 const resumeIndex = {};
 const myList = new Set();
 
+/* ---------- downloads ---------- */
+
+let dl = {}; // id -> download item from the server
+let dlFree = 0;
+const dlInfo = {}; // id -> what to send when the download is asked for
+let dlTimer = null;
+
+async function refreshDownloads() {
+  const data = await api("/api/downloads");
+  dl = Object.fromEntries(data.items.map((i) => [i.id, i]));
+  dlFree = data.free;
+  document.querySelectorAll("[data-dl]").forEach((b) => (b.innerHTML = dlLabel(b.dataset.dl)));
+  const active = data.items.filter((i) => ["queued", "downloading"].includes(i.status)).length;
+  $("#dlCount").textContent = active;
+  $("#dlCount").hidden = !active;
+  if (location.hash === "#/downloads") renderDownloads();
+  clearTimeout(dlTimer);
+  if (active) dlTimer = setTimeout(() => refreshDownloads().catch(() => {}), 2000);
+}
+
+function dlLabel(id) {
+  const item = dl[id];
+  if (!item) return "⬇ הורדה";
+  if (item.status === "done") return "✓ הורד";
+  if (item.status === "downloading") return item.size ? `${Math.floor((item.done_bytes / item.size) * 100)}%` : "מוריד…";
+  if (item.status === "queued") return "⏳ בתור";
+  if (item.status === "waiting") return "⏸ ממתין לחיבור";
+  return "⚠ נסו שוב";
+}
+
+function dlButton(video, info) {
+  dlInfo[video.id] = { id: video.id, file_name: video.file_name, size: video.size, ...info };
+  return `<button class="dl" data-dl="${esc(video.id)}" aria-label="הורדה לצפייה אופליין">${dlLabel(video.id)}</button>`;
+}
+
+async function startDownloads(items) {
+  const fresh = items.filter((i) => !dl[i.id] || dl[i.id].status === "error");
+  if (!fresh.length) {
+    toast("כבר הורד או בתור להורדה");
+    return;
+  }
+  await api("/api/downloads", { method: "POST", body: JSON.stringify(fresh) });
+  toast(fresh.length > 1 ? `${fresh.length} פרקים נוספו להורדות` : "נוסף להורדות");
+  await refreshDownloads();
+}
+
+function downloadPicture(item) {
+  return item.picture || `/thumb/${encodeURIComponent(item.id)}`;
+}
+
+function renderDownloads() {
+  const items = Object.values(dl).sort((a, b) => a.added - b.added);
+  document.title = "הורדות · טלפליקס";
+  if (!items.length) {
+    main.innerHTML = `<div class="empty"><h2>אין הורדות עדיין</h2>
+      <p>בדף של סדרה או סרט לוחצים ⬇ הורדה. הקובץ נשמר במק, ומתנגן גם בלי אינטרנט.</p></div>`;
+    return;
+  }
+  const stuck = items.some((i) => ["error", "waiting"].includes(i.status));
+  main.innerHTML = `<section class="section">
+    <div class="season-bar"><h2>הורדות</h2><span class="small">נשאר מקום פנוי במק: ${size(dlFree)}</span></div>
+    ${stuck ? `<button class="btn" data-dl-retry>נסו שוב את ההורדות שנעצרו</button>` : ""}
+    <ul class="downloads">${items
+      .map((i) => {
+        const pct = i.size ? Math.floor((i.done_bytes / i.size) * 100) : 0;
+        const done = i.status === "done";
+        return `<li class="download">
+          <div class="thumb"><img src="${esc(downloadPicture(i))}" alt="" loading="lazy" onerror="this.remove()"></div>
+          <div class="download-text">
+            <h4>${esc(i.title)}</h4>
+            <div class="small">${esc([i.subtitle, size(i.size)].filter(Boolean).join(" · "))}</div>
+            ${done ? "" : `<div class="bar"><span style="width:${pct}%"></span></div><div class="small">${esc(dlLabel(i.id))}${i.status === "error" && i.error ? ` · ${esc(i.error)}` : ""}</div>`}
+          </div>
+          <div class="download-actions">
+            ${done ? `<button class="btn primary" data-resume="${esc(i.id)}">▶ נגן</button>
+              <a class="btn" href="${esc(streamUrl(i.id) + (token ? "&" : "?") + "save=1")}" download>📱 שמור למכשיר</a>` : ""}
+            <button class="btn" data-dl-delete="${esc(i.id)}" aria-label="מחיקה">🗑</button>
+          </div></li>`;
+      })
+      .join("")}</ul></section>`;
+}
+
+function nextDownloaded(item) {
+  if (!item || item.episode == null) return null;
+  const same = Object.values(dl)
+    .filter((i) => i.status === "done" && i.key === item.key && i.episode != null)
+    .sort((a, b) => (a.season ?? 1) - (b.season ?? 1) || a.episode - b.episode);
+  const index = same.findIndex((i) => i.id === item.id);
+  return index >= 0 ? same[index + 1]?.id || null : null;
+}
+
 async function showSearch(query, openKey) {
   document.title = `${query} · טלפליקס`;
   $("#searchInput").value = query;
@@ -126,7 +229,11 @@ async function showSearch(query, openKey) {
     try {
       current = await api(`/api/search?q=${encodeURIComponent(query)}`);
     } catch (error) {
-      if (error.message !== "pin") main.innerHTML = `<div class="empty"><h2>החיפוש נכשל</h2><p>בדקו שהמחשב מחובר ונסו שוב.</p></div>`;
+      if (error.message === "HTTP 503") {
+        main.innerHTML = `<div class="empty"><h2>אין חיבור לטלגרם</h2><p>החיפוש יחזור כשהאינטרנט יחזור. בינתיים אפשר לצפות ב<a href="#/downloads"><u>הורדות</u></a>.</p></div>`;
+      } else if (error.message !== "pin") {
+        main.innerHTML = `<div class="empty"><h2>החיפוש נכשל</h2><p>בדקו שהמחשב מחובר ונסו שוב.</p></div>`;
+      }
       return;
     }
   }
@@ -206,6 +313,7 @@ function openTitle(key, season) {
       <div class="row-buttons">
         <button class="btn primary" data-play-title="${esc(t.key)}">▶ נגן</button>
         <button class="btn" data-mylist="${esc(t.key)}">${myList.has(t.key) ? "✓ ברשימה שלי" : "＋ הרשימה שלי"}</button>
+        ${t.kind === "movie" ? dlButton(t.versions[0], titleInfo(t)).replace('class="dl"', 'class="btn dl"') : ""}
       </div>
       ${t.meta?.overview ? `<p class="overview">${esc(t.meta.overview)}</p>` : ""}
       ${t.sources.length ? `<div class="sources">מקורות: ${esc(t.sources.slice(0, 5).join(", "))}${t.sources.length > 5 ? "…" : ""}</div>` : ""}`;
@@ -218,13 +326,14 @@ function openTitle(key, season) {
             .map((s) => `<option value="${s.season}" ${s === chosen ? "selected" : ""}>עונה ${s.season}</option>`)
             .join("")}</select>`
         : `<span class="small">עונה ${chosen.season}</span>`
-    }</div><ul class="episodes">${chosen.episodes
+    }</div><button class="btn small-btn" data-dl-season="${chosen.season}">⬇ הורדת כל העונה (${chosen.episodes.length} פרקים)</button>
+    <ul class="episodes">${chosen.episodes
       .map((e) => {
         const v = e.versions[0];
         return `<li class="episode" tabindex="0" data-play="${esc(v.id)}">
           <div class="num">${e.episode}</div>
           <div class="thumb">${v.has_thumb ? `<img src="/thumb/${encodeURIComponent(v.id)}" alt="" loading="lazy" onerror="this.remove()">` : ""}</div>
-          <div><h4>פרק ${e.episode}</h4>
+          <div><div class="episode-head"><h4>פרק ${e.episode}</h4>${dlButton(v, episodeInfo(t, chosen.season, e.episode))}</div>
             <div class="small">${esc([duration(v.duration), v.quality, size(v.size), v.chat].filter(Boolean).join(" · "))}</div>
             ${versionButtons(e.versions)}
           </div></li>`;
@@ -243,6 +352,14 @@ function openTitle(key, season) {
   document.body.style.overflow = "hidden";
   const select = $("#seasonSelect");
   if (select) select.onchange = () => openTitle(key, Number(select.value));
+}
+
+function titleInfo(t) {
+  return { key: t.key, title: t.meta?.name || t.title, subtitle: String(t.meta?.year || t.year || ""), poster: t.meta?.poster || null };
+}
+
+function episodeInfo(t, season, episode) {
+  return { ...titleInfo(t), subtitle: `עונה ${season} · פרק ${episode}`, season, episode };
 }
 
 function closeTitle() {
@@ -284,6 +401,8 @@ function describe(id) {
       return { title: name, subtitle: t.meta?.year || t.year || "", poster: t.meta?.poster || null, next: null };
     }
   }
+  const item = dl[id];
+  if (item) return { title: item.title, subtitle: item.subtitle, poster: item.picture, next: nextDownloaded(item) };
   const saved = resumeIndex[id];
   if (saved) return { title: saved.title, subtitle: saved.subtitle, poster: saved.poster, next: null };
   return { title: "", subtitle: "", poster: null, next: null };
@@ -346,7 +465,8 @@ function closePlayer() {
   $("#player").hidden = true;
   document.body.style.overflow = "";
   playing = null;
-  if (!location.hash.startsWith("#/search/")) showHome();
+  if (location.hash === "#/downloads") refreshDownloads().catch(() => {});
+  else if (!location.hash.startsWith("#/search/")) showHome();
 }
 
 function showExternal(failed) {
@@ -394,14 +514,24 @@ $("#pinForm").addEventListener("submit", async (event) => {
 /* ---------- events ---------- */
 
 document.addEventListener("click", (event) => {
-  const el = event.target.closest("[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close]");
+  const el = event.target.closest(
+    "[data-dl],[data-dl-season],[data-dl-delete],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close]"
+  );
   if (!el) {
     if (event.target === $("#titleModal")) closeTitle();
     return;
   }
   event.stopPropagation();
   const d = el.dataset;
-  if (d.play) playVideo(d.play);
+  if (d.dl) startDownloads([dlInfo[d.dl]]);
+  else if (d.dlSeason) {
+    const t = findTitle($("#titleModal").dataset.key);
+    const season = t.seasons.find((s) => s.season === Number(d.dlSeason));
+    startDownloads(season.episodes.map((e) => ({ ...dlInfo[e.versions[0].id] })));
+  } else if (d.dlDelete) {
+    if (confirm("למחוק את ההורדה מהמק?")) api(`/api/downloads/${encodeURIComponent(d.dlDelete)}`, { method: "DELETE" }).then(refreshDownloads);
+  } else if (d.dlRetry !== undefined) api("/api/downloads/retry", { method: "POST" }).then(refreshDownloads);
+  else if (d.play) playVideo(d.play);
   else if (d.playTitle) playTitle(d.playTitle);
   else if (d.resume) playVideo(d.resume);
   else if (d.mylist) toggleMyList(d.mylist);
@@ -470,7 +600,11 @@ let pendingOpen = null;
 function route() {
   closeTitle();
   const hash = location.hash;
-  if (hash.startsWith("#/search/")) {
+  if (hash === "#/downloads") {
+    main.innerHTML = `<div class="spinner"></div>`;
+    $("#searchInput").value = "";
+    refreshDownloads().catch(() => {});
+  } else if (hash.startsWith("#/search/")) {
     const open = pendingOpen;
     pendingOpen = null;
     showSearch(decodeURIComponent(hash.slice(9)), open).catch(() => {});
@@ -483,6 +617,7 @@ async function start() {
   try {
     token = (await api("/api/config")).token || "";
     (await api("/api/home")).mylist.forEach((m) => myList.add(m.key));
+    refreshDownloads().catch(() => {});
   } catch (_) {
     return;
   }

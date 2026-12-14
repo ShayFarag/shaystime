@@ -47,13 +47,36 @@ def _file_info(message: Message) -> dict | None:
 
 class Telegram:
     def __init__(self, session_path: str, api_id: int, api_hash: str):
-        self.client = TelegramClient(session_path, api_id, api_hash)
+        self.client = TelegramClient(session_path, api_id, api_hash, connection_retries=2, retry_delay=2)
         self.messages: dict[str, Message] = {}
+        self.authorized = False
 
-    async def start(self):
-        # On the first run this asks for the phone number, the login code and the
-        # two-step verification password, if any, in the terminal.
+    async def login(self):
+        """First run: asks for the phone number, the login code and the two-step
+        verification password, if any, in the terminal."""
         await self.client.start()
+        self.authorized = True
+
+    async def keep_connected(self, on_connect):
+        """Teleflix also works without internet (downloads only); connect whenever possible."""
+        while True:
+            if not self.client.is_connected():
+                try:
+                    await self.client.connect()
+                    self.authorized = await self.client.is_user_authorized()
+                    if self.authorized:
+                        print("Connected to Telegram.")
+                        on_connect()
+                    else:
+                        print("The Telegram login ended. Delete data/teleflix.session and start Teleflix again.")
+                except (OSError, ConnectionError, asyncio.TimeoutError):
+                    print("No connection to Telegram; downloaded videos still play. Trying again shortly.")
+            elif self.authorized:
+                on_connect()  # Telethon may have reconnected by itself; resume waiting downloads.
+            await asyncio.sleep(15)
+
+    def connected(self) -> bool:
+        return self.client.is_connected() and self.authorized
 
     async def stop(self):
         await self.client.disconnect()
