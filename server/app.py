@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -134,7 +135,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 @app.middleware("http")
 async def require_pin(request: Request, call_next):
     path = request.url.path
-    if PIN and (path.startswith("/api/") or path.startswith(("/stream/", "/thumb/", "/poster/"))):
+    if PIN and (path.startswith("/api/") or path.startswith(("/stream/", "/thumb/", "/poster/", "/avatars/"))):
         token = request.cookies.get("tf") or request.query_params.get("t")
         if path != "/api/pin" and not (token and secrets.compare_digest(token, PIN_TOKEN)):
             return JSONResponse({"error": "pin"}, status_code=401)
@@ -292,7 +293,8 @@ async def library_titles() -> list[dict]:
     the library changed, but not more than every 20 seconds while it is still being read."""
     version = (catalog.version, meta.version)
     stale = library_cache["version"] != version
-    if stale and (not catalog.scanning or time.time() - library_cache["made"] > 20 or not library_cache["titles"]):
+    throttled = catalog.scanning and catalog.reading_back and library_cache["titles"]
+    if stale and (not throttled or time.time() - library_cache["made"] > 20):
         lock = library_cache.setdefault("lock", asyncio.Lock())
         async with lock:
             if library_cache["version"] != version:
@@ -332,8 +334,11 @@ def want_posters(titles: list[dict]):
 def reading_status() -> dict:
     done, total = catalog.progress
     busy = catalog.scanning or (posters_task is not None and not posters_task.done())
+    # The titles shown were made before the last chats were read to the end: not done yet.
+    made_from = (library_cache.get("version") or (None,))[0]
+    reading_back = catalog.reading_back or (1 if made_from != catalog.version else 0)
     return {"scanning": catalog.scanning and not catalog.videos, "busy": busy, "chats_done": done,
-            "chats_total": total, "reading_back": catalog.reading_back, "videos": len(catalog.videos)}
+            "chats_total": total, "reading_back": reading_back, "videos": len(catalog.videos)}
 
 
 @app.get("/api/browse")
@@ -442,13 +447,84 @@ async def add_profile(request: Request):
     return {"profiles": profiles}
 
 
+AVATARS = DATA / "avatars"
+PROFILE_ID = re.compile(r"^p\d{1,6}$")
+COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+MAX_PICTURE = 1_500_000
+
+
+def avatar_path(pid: str) -> Path:
+    return AVATARS / f"{pid}.jpg"
+
+
+@app.post("/api/profiles/{pid}")
+async def edit_profile(request: Request, pid: str):
+    """Changes a profile's name, color, emoji or picture. Only the fields sent change."""
+    body = await request.json()
+    state.person(request)
+    profile = next((p for p in state.data["profiles"] if p["id"] == pid), None)
+    if not profile or not PROFILE_ID.match(pid):
+        raise HTTPException(404)
+    if "name" in body:
+        name = str(body.get("name") or "").strip()[:20]
+        if not name:
+            raise HTTPException(400, "name")
+        profile["name"] = name
+    if "color" in body:
+        color = str(body.get("color") or "")
+        if not COLOR.match(color):
+            raise HTTPException(400, "color")
+        profile["color"] = color
+    if "emoji" in body:
+        emoji = str(body.get("emoji") or "").strip()
+        if len(emoji) > 16 or any(c in emoji for c in "<>&\"'"):
+            raise HTTPException(400, "emoji")
+        if emoji:
+            profile["emoji"] = emoji
+        else:
+            profile.pop("emoji", None)
+    if "picture" in body:
+        picture = body.get("picture")
+        if picture:
+            data = str(picture)
+            prefix = "data:image/jpeg;base64,"
+            if not data.startswith(prefix) or len(data) > MAX_PICTURE * 4 // 3 + 64:
+                raise HTTPException(400, "picture")
+            try:
+                raw = base64.b64decode(data[len(prefix):], validate=True)
+            except ValueError:
+                raise HTTPException(400, "picture")
+            if not raw.startswith(b"\xff\xd8") or len(raw) > MAX_PICTURE:
+                raise HTTPException(400, "picture")
+            AVATARS.mkdir(parents=True, exist_ok=True)
+            tmp = avatar_path(pid).with_suffix(".tmp")
+            tmp.write_bytes(raw)
+            os.replace(tmp, avatar_path(pid))
+            profile["picture"] = f"/avatars/{pid}.jpg?v={int(time.time())}"
+        else:
+            avatar_path(pid).unlink(missing_ok=True)
+            profile.pop("picture", None)
+    state.save()
+    return {"profiles": state.data["profiles"]}
+
+
+@app.get("/avatars/{name}")
+async def avatar_picture(name: str):
+    pid = name[:-4] if name.endswith(".jpg") else ""
+    if not PROFILE_ID.match(pid) or not avatar_path(pid).is_file():
+        raise HTTPException(404)
+    return FileResponse(avatar_path(pid), media_type="image/jpeg", headers={"Cache-Control": "max-age=31536000"})
+
+
 @app.delete("/api/profiles/{pid}")
 async def delete_profile(request: Request, pid: str):
     state.person(request)
     profiles = state.data["profiles"]
-    if len(profiles) > 1:
+    if len(profiles) > 1 and any(p["id"] == pid for p in profiles):
         state.data["profiles"] = [p for p in profiles if p["id"] != pid]
         state.data["people"].pop(pid, None)
+        if PROFILE_ID.match(pid):
+            avatar_path(pid).unlink(missing_ok=True)
         state.save()
     return {"profiles": state.data["profiles"]}
 

@@ -872,7 +872,119 @@ async function forgetProgress(id, watched) {
 let profiles = [];
 
 function avatar(p, size = "") {
+  if (p.picture) return `<span class="avatar ${size} has-picture" style="background:${esc(p.color)}"><img src="${esc(p.picture)}" alt=""></span>`;
+  if (p.emoji) return `<span class="avatar ${size} has-emoji" style="background:${esc(p.color)}">${esc(p.emoji)}</span>`;
   return `<span class="avatar ${size}" style="background:${esc(p.color)}">${esc([...p.name][0] || "?")}</span>`;
+}
+
+const AVATAR_EMOJIS = ["😀", "😎", "🤓", "🥳", "😺", "🐶", "🦊", "🐼", "🦁", "🐵", "🐸", "🦄", "👑", "🚀", "⚽", "🎮", "🎬", "🍿", "🌟", "🔥", "🌈", "👻", "🤖"];
+const AVATAR_COLORS = ["#c49a45", "#b07aa1", "#5b8fb9", "#6aa36f", "#d0785c", "#8a7fd0", "#e0c068", "#4fb3b0", "#e57a9a", "#9aa0a6"];
+let editing = null;
+
+function editProfile(id) {
+  const p = profiles.find((x) => x.id === id);
+  if (!p) return;
+  editing = { id, name: p.name, color: p.color, emoji: p.emoji || "", picture: p.picture || "", newPicture: null };
+  renderEditor();
+}
+
+function renderEditor() {
+  const e = editing;
+  const preview = { name: e.name || "?", color: e.color, emoji: e.emoji, picture: e.newPicture || e.picture };
+  $("#profiles").innerHTML = `<div class="profiles-inner profile-editor">
+    <h1>עריכת פרופיל</h1>
+    <div class="editor-top">
+      ${avatar(preview, "large")}
+      <div class="editor-fields">
+        <label class="field-label" for="profileName">שם</label>
+        <input id="profileName" class="profile-name" maxlength="20" value="${esc(e.name)}" autocomplete="off">
+        <div class="row-buttons">
+          <label class="btn upload-btn">📷 העלאת תמונה<input type="file" accept="image/*" id="avatarFile" hidden></label>
+          ${preview.picture ? `<button class="btn" data-avatar-clear>הסרת תמונה</button>` : ""}
+        </div>
+        <p class="editor-error" id="editorError" hidden></p>
+      </div>
+    </div>
+    <h2 class="editor-h">אווטאר</h2>
+    <div class="emoji-grid">
+      <button class="emoji-choice ${!e.emoji && !preview.picture ? "on" : ""}" data-avatar-emoji="" aria-label="האות הראשונה של השם">${esc([...(e.name || "?")][0])}</button>
+      ${AVATAR_EMOJIS.map((x) => `<button class="emoji-choice ${e.emoji === x ? "on" : ""}" data-avatar-emoji="${x}">${x}</button>`).join("")}
+    </div>
+    <h2 class="editor-h">צבע רקע</h2>
+    <div class="color-grid">
+      ${AVATAR_COLORS.map((c) => `<button class="color-choice ${e.color === c ? "on" : ""}" data-avatar-color="${c}" style="background:${c}" aria-label="צבע ${c}"></button>`).join("")}
+    </div>
+    <div class="row-buttons center editor-actions">
+      <button class="btn primary" data-avatar-save>שמירה</button>
+      <button class="btn" data-avatar-cancel>ביטול</button>
+    </div>
+  </div>`;
+  $("#profileName").oninput = (ev) => {
+    editing.name = ev.target.value;
+    const big = $(".profile-editor .avatar.large");
+    if (!editing.emoji && !(editing.newPicture || editing.picture)) big.textContent = [...(editing.name.trim() || "?")][0];
+  };
+  $("#avatarFile").onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    try {
+      editing.newPicture = await shrinkPicture(file);
+      editing.emoji = "";
+      renderEditor();
+    } catch {
+      editorError("לא הצלחתי לקרוא את התמונה. נסו תמונה אחרת (JPG או PNG).");
+    }
+  };
+}
+
+function editorError(text) {
+  const el = $("#editorError");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+// Crops the picture to a centered square and makes it small, so it uploads quickly from the phone.
+function shrinkPicture(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const side = Math.min(img.naturalWidth, img.naturalHeight);
+      if (!side) return reject(new Error("empty"));
+      const size = Math.min(320, side);
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, size, size);
+      ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, size, size);
+      resolve(canvas.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("bad image"));
+    };
+    img.src = url;
+  });
+}
+
+async function saveProfileEdit() {
+  const e = editing;
+  const name = (e.name || "").trim();
+  if (!name) return editorError("צריך לכתוב שם.");
+  const body = { name, color: e.color, emoji: e.emoji };
+  if (e.newPicture) body.picture = e.newPicture;
+  else if (!e.picture) body.picture = null;
+  try {
+    profiles = (await api(`/api/profiles/${encodeURIComponent(e.id)}`, { method: "POST", body: JSON.stringify(body) })).profiles;
+  } catch {
+    return editorError("השמירה נכשלה. נסו שוב.");
+  }
+  editing = null;
+  renderProfileButton();
+  showProfiles(true);
 }
 
 function renderProfileButton() {
@@ -881,22 +993,24 @@ function renderProfileButton() {
   $("#profileButton").setAttribute("aria-label", p ? `פרופיל: ${p.name}. החלפת פרופיל` : "בחירת פרופיל");
 }
 
-function showProfiles() {
+function showProfiles(managing = false) {
   const box = $("#profiles");
-  box.classList.remove("managing");
+  editing = null;
+  box.classList.toggle("managing", managing === true);
   box.innerHTML = `<div class="profiles-inner">
     <h1>מי צופה?</h1>
     <div class="profile-list">${profiles
       .map(
         (p) => `<div class="profile-item">
-          <button class="profile" data-profile="${esc(p.id)}">${avatar(p, "large")}<span>${esc(p.name)}</span></button>
+          <button class="profile" data-profile="${esc(p.id)}">${avatar(p, "large")}<span class="profile-edit-mark" aria-hidden="true">✎</span><span>${esc(p.name)}</span></button>
           ${profiles.length > 1 ? `<button class="profile-del" data-del-profile="${esc(p.id)}" aria-label="מחיקת ${esc(p.name)}">✕</button>` : ""}
         </div>`
       )
       .join("")}
       <div class="profile-item"><button class="profile" data-add-profile><span class="avatar large add">＋</span><span>פרופיל חדש</span></button></div>
     </div>
-    <div class="row-buttons center"><button class="btn" data-manage-profiles>ניהול פרופילים</button>
+    <p class="manage-hint">לחצו על פרופיל כדי לשנות שם, אווטאר, תמונה או צבע</p>
+    <div class="row-buttons center"><button class="btn" data-manage-profiles>${managing === true ? "סיום" : "ניהול פרופילים"}</button>
     <a class="btn" href="#/settings" data-close-profiles>⚙ הגדרות</a></div>
   </div>`;
   box.hidden = false;
@@ -923,11 +1037,10 @@ async function deleteProfile(id) {
   if (!p || !confirm(`למחוק את הפרופיל של ${p.name}? ההמשך צפייה והרשימה שלו יימחקו. ההורדות נשארות.`)) return;
   profiles = (await api(`/api/profiles/${encodeURIComponent(id)}`, { method: "DELETE" })).profiles;
   if (profileId() === id) localStorage.removeItem("profile");
-  showProfiles();
-  $("#profiles").classList.add("managing");
+  showProfiles(true);
 }
 
-$("#profileButton").onclick = showProfiles;
+$("#profileButton").onclick = () => showProfiles();
 $("#profiles").addEventListener("click", (event) => {
   if (event.target.closest("[data-close-profiles]")) $("#profiles").hidden = true;
 });
@@ -936,7 +1049,7 @@ $("#profiles").addEventListener("click", (event) => {
 
 document.addEventListener("click", (event) => {
   const el = event.target.closest(
-    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close]"
+    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close]"
   );
   if (!el) {
     if (event.target === $("#titleModal")) closeTitle();
@@ -948,9 +1061,28 @@ document.addEventListener("click", (event) => {
     forgetProgress(d.watched || d.forget, Boolean(d.watched));
     return;
   }
-  if (d.profile) return chooseProfile(d.profile);
+  if (d.profile) return $("#profiles").classList.contains("managing") ? editProfile(d.profile) : chooseProfile(d.profile);
+  if (d.avatarEmoji !== undefined && editing) {
+    editing.emoji = d.avatarEmoji;
+    editing.picture = editing.newPicture = "";
+    return renderEditor();
+  }
+  if (d.avatarColor && editing) {
+    editing.color = d.avatarColor;
+    return renderEditor();
+  }
+  if (d.avatarClear !== undefined && editing) {
+    editing.picture = editing.newPicture = "";
+    return renderEditor();
+  }
+  if (d.avatarSave !== undefined) return saveProfileEdit();
+  if (d.avatarCancel !== undefined) return showProfiles(true);
   if (d.addProfile !== undefined) return addProfile();
-  if (d.manageProfiles !== undefined) return $("#profiles").classList.toggle("managing");
+  if (d.manageProfiles !== undefined) {
+    const on = $("#profiles").classList.toggle("managing");
+    $("[data-manage-profiles]").textContent = on ? "סיום" : "ניהול פרופילים";
+    return;
+  }
   if (d.delProfile) return deleteProfile(d.delProfile);
   if (d.dl) startDownloads([dlInfo[d.dl]]);
   else if (d.dlSeason) {
