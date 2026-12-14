@@ -175,3 +175,9 @@ def test_continue_watching_one_card_per_show_and_next_episode():
 def test_emoji_around_the_name_are_dropped():
     assert parse_name("video_1.mp4", "🎬 עוטף עזה עונה 1 פרק 1 🔥")["title"] == "עוטף עזה"
     assert parse_name("⭐️ Dune 2021 1080p.mkv")["title"] == "Dune"
+
+
+def test_more_words_about_the_copy_are_not_the_title():
+    names = ["ספיידרמן 2002 מדובב לעברית", "הסרט ספיידרמן 2002", "ספיידרמן (2002) HD", "סרט: ספיידרמן 2002 מתורגם"]
+    assert {parse_name(n)["key"] for n in names} == {"ספיידרמן"}
+    assert parse_name("סדרת הבורר עונה 1 פרק 2")["title"] == "הבורר"

@@ -261,6 +261,43 @@ async function showKind(kind) {
   }, { rootMargin: "800px" });
   kindObserver.observe($("#kindMore"));
 }
+/* Settings: the TMDB key, pasted here instead of in a file. */
+async function showSettings() {
+  document.title = "הגדרות · Shay's Time";
+  const st = await api("/api/settings");
+  main.innerHTML = `<section class="section page settings-page"><h2>הגדרות</h2>
+    <div class="setting-card">
+      <h3>פוסטרים ותקצירים בעברית ${st.tmdb ? `<span class="ok-mark">✓ מחובר</span>` : ""}</h3>
+      ${st.tmdb
+        ? `<p>המפתח של TMDB שמור. הפוסטרים והתקצירים מתעדכנים ברקע.</p><p class="small">כדי להחליף מפתח, הדביקו מפתח אחר למטה.</p>`
+        : `<ol>
+            <li>נכנסים ל-<a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener"><u>דף המפתחות של TMDB</u></a> (צריך להיות מחובר).</li>
+            <li>מעתיקים את הקוד שכתוב מעליו <b dir="ltr">API Key</b>: 32 אותיות ומספרים.</li>
+            <li>מדביקים אותו כאן ולוחצים "שמירה".</li>
+          </ol>`}
+      <form id="tmdbForm" class="tmdb-form">
+        <input id="tmdbKey" dir="ltr" autocomplete="off" spellcheck="false" placeholder="API Key" aria-label="המפתח של TMDB">
+        <button class="btn primary" type="submit">שמירה</button>
+      </form>
+      <p class="small" id="tmdbNote"></p>
+    </div></section>`;
+  $("#tmdbForm").onsubmit = async (event) => {
+    event.preventDefault();
+    const key = $("#tmdbKey").value.trim();
+    $("#tmdbNote").textContent = "בודק את המפתח מול TMDB…";
+    try {
+      await api("/api/settings", { method: "POST", body: JSON.stringify({ tmdb_key: key }) });
+      toast("המפתח נשמר. הפוסטרים יתעדכנו בדקות הקרובות");
+      showSettings();
+    } catch (error) {
+      $("#tmdbNote").textContent =
+        error.message === "HTTP 400"
+          ? "המפתח לא התקבל. ודאו שהעתקתם את ה-API Key (הקוד הקצר), לא את ה-Read Access Token."
+          : "לא הצלחתי לבדוק את המפתח. ודאו שהמחשב מחובר לאינטרנט ונסו שוב.";
+    }
+  };
+}
+
 const myList = new Set();
 
 /* ---------- downloads ---------- */
@@ -859,7 +896,8 @@ function showProfiles() {
       .join("")}
       <div class="profile-item"><button class="profile" data-add-profile><span class="avatar large add">＋</span><span>פרופיל חדש</span></button></div>
     </div>
-    <button class="btn" data-manage-profiles>ניהול פרופילים</button>
+    <div class="row-buttons center"><button class="btn" data-manage-profiles>ניהול פרופילים</button>
+    <a class="btn" href="#/settings" data-close-profiles>⚙ הגדרות</a></div>
   </div>`;
   box.hidden = false;
 }
@@ -890,6 +928,9 @@ async function deleteProfile(id) {
 }
 
 $("#profileButton").onclick = showProfiles;
+$("#profiles").addEventListener("click", (event) => {
+  if (event.target.closest("[data-close-profiles]")) $("#profiles").hidden = true;
+});
 
 /* ---------- events ---------- */
 
@@ -1029,7 +1070,8 @@ function route() {
   closeTitle();
   const hash = location.hash;
   document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === (hash || "#/") || (a.getAttribute("href") === "#/" && hash === "")));
-  if (hash === "#/mylist") showMyList().catch(() => {});
+  if (hash === "#/settings") showSettings().catch(() => {});
+  else if (hash === "#/mylist") showMyList().catch(() => {});
   else if (hash === "#/series") showKind("series").catch(() => {});
   else if (hash === "#/movies") showKind("movie").catch(() => {});
   else if (hash === "#/downloads") {

@@ -419,3 +419,16 @@ select {
 .suggestion:hover, .suggestion:focus { background: #23232b; outline: none; }
 .suggestion.more { color: var(--accent); border-top: 1px solid #2a2a33; }
 .more-marker { height: 1px; }
+
+/* Settings */
+.settings-page { max-width: 720px; }
+.setting-card { background: var(--panel); border: 1px solid #262630; border-radius: 12px; padding: 18px 20px; }
+.setting-card h3 { margin: 0 0 10px; font-size: 18px; }
+.setting-card ol { padding-inline-start: 20px; line-height: 1.8; margin: 0 0 14px; }
+.ok-mark { color: var(--accent); font-size: 14px; margin-inline-start: 8px; }
+.tmdb-form { display: flex; gap: 10px; flex-wrap: wrap; }
+.tmdb-form input {
+  flex: 1; min-width: 220px; padding: 11px 14px; border-radius: 8px; border: 1px solid #2c2c38;
+  background: #111116; color: var(--text); font-size: 16px; font-family: ui-monospace, monospace;
+}
+.row-buttons.center { justify-content: center; }

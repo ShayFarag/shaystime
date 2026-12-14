@@ -85,7 +85,7 @@ class State:
 
 
 state = State(DATA / "state.json")
-meta = Metadata(DATA / "metadata.json", os.environ.get("TMDB_API_KEY"))
+meta = Metadata(DATA / "metadata.json", os.environ.get("TMDB_API_KEY") or state.data.get("tmdb_key"))
 catalog = Catalog(DATA / "library.db")
 found = Found(DATA / "searches.json")
 telegram: Telegram | None = None
@@ -369,6 +369,34 @@ async def suggest(q: str):
             if len(out) >= 8:
                 break
     return {"titles": out}
+
+
+@app.get("/api/settings")
+async def get_settings():
+    return {"tmdb": bool(meta.tmdb_key)}
+
+
+@app.post("/api/settings")
+async def save_settings(request: Request):
+    """The TMDB key, pasted on the Settings page. Checked with TMDB before it is kept; then
+    every poster and description is looked up again, in Hebrew."""
+    body = await request.json()
+    key = str(body.get("tmdb_key") or "").strip()
+    if not re.fullmatch(r"[0-9a-f]{32}", key):
+        return JSONResponse({"error": "format"}, status_code=400)
+    try:
+        answer = await meta.http.get("https://api.themoviedb.org/3/configuration", params={"api_key": key})
+    except Exception:
+        return JSONResponse({"error": "network"}, status_code=502)
+    if answer.status_code != 200:
+        return JSONResponse({"error": "rejected"}, status_code=400)
+    state.data["tmdb_key"] = key
+    state.save()
+    meta.tmdb_key = key
+    meta.cache = {}
+    meta.dirty = True
+    meta.save()
+    return {"tmdb": True}
 
 
 @app.get("/api/profiles")

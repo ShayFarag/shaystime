@@ -12,7 +12,8 @@ NOISE = re.compile(
     r"10bit|8bit|remux|proper|repack|extended|unrated|imax|multi|dubbed|subbed|hebsub|hebsubs|"
     r"amzn|nf|dsnp|hmax|atvp|yts|rarbg|"
     # Hebrew words about the copy, not the title: dubbed, subtitled, watch online, full movie.
-    r"מדובב|מתורגם|תרגום מובנה|עם תרגום|כתוביות|לצפייה ישירה|לצפייה|צפייה ישירה|סרט מלא|באיכות|איכות)\b",
+    r"מדובבת|מדובב|מתורגמת|מתורגם|לעברית|תרגום מובנה|עם תרגום|כתוביות|לצפייה ישירה|לצפייה|צפייה ישירה|סרט מלא|באיכות|איכות|"
+    r"full ?hd|fhd|hd)\b",
     re.IGNORECASE,
 )
 
@@ -91,8 +92,10 @@ def parse_name(file_name: str | None, caption: str | None = None) -> dict:
             break
         source = stripped
 
-    # Quality words before the title ("480p ספיידרמן ...") are dropped, not cut at.
+    # Quality words before the title ("480p ספיידרמן ...") are dropped, not cut at, and so is
+    # a leading "the movie" or "the series" ("הסרט ספיידרמן", "סדרת הבורר").
     source = LEADING_NOISE.sub("", source)
+    source = re.sub(r"^\s*(?:הסרט|סרט|הסדרה|סדרת|סדרה)\s*[:\-–|]?\s+(?=\S)", "", source)
 
     season = episode = None
     cut = len(source)
