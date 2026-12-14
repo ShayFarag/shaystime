@@ -104,34 +104,56 @@ class Telegram:
     async def stop(self):
         await self.client.disconnect()
 
+    def video(self, message: Message, chat_name: str | None = None) -> dict | None:
+        """A video message as the library sees it, or None for anything else."""
+        info = _file_info(message)
+        if info is None:
+            return None
+        vid = video_id(message)
+        self.messages[vid] = message
+        parsed = parse_name(info["name"], message.message)
+        quality = QUALITY.search(f"{info['name'] or ''} {message.message or ''}")
+        if chat_name is None:
+            chat_name = utils.get_display_name(message.chat) if message.chat else ""
+        return {
+            "id": vid,
+            **parsed,
+            "file_name": info["name"] or (message.message or "").split("\n")[0][:80],
+            "caption": (message.message or "")[:400],
+            "size": info["size"],
+            "duration": info["duration"],
+            "mime": info["mime"],
+            # The name says it; otherwise the picture size Telegram reports.
+            "quality": quality.group(1).lower().replace("4k", "2160p") if quality
+            else quality_from_size(info["width"], info["height"]),
+            "chat": chat_name,
+            "date": message.date.isoformat() if message.date else None,
+            "has_thumb": bool(message.document.thumbs),
+        }
+
+    async def chats(self, limit: int = 300):
+        """The account's channels, groups and chats, most recently active first."""
+        async for dialog in self.client.iter_dialogs(limit=limit):
+            yield dialog
+
+    async def recent_videos(self, entity, chat_name: str, min_id: int, limit: int) -> list[dict]:
+        """The newest videos of one chat, newer than min_id."""
+        found: dict[str, dict] = {}
+        for filter_type in (InputMessagesFilterVideo(), InputMessagesFilterDocument()):
+            async for message in self.client.iter_messages(entity, filter=filter_type, min_id=min_id, limit=limit):
+                video = self.video(message, chat_name)
+                if video:
+                    found[video["id"]] = video
+        return list(found.values())
+
     async def search(self, query: str, limit: int = 300) -> list[dict]:
         found: dict[str, dict] = {}
 
         async def run(filter_type):
             async for message in self.client.iter_messages(None, search=query, filter=filter_type, limit=limit):
-                info = _file_info(message)
-                if info is None:
-                    continue
-                vid = video_id(message)
-                self.messages[vid] = message
-                parsed = parse_name(info["name"], message.message)
-                quality = QUALITY.search(f"{info['name'] or ''} {message.message or ''}")
-                chat = message.chat
-                found[vid] = {
-                    "id": vid,
-                    **parsed,
-                    "file_name": info["name"] or (message.message or "").split("\n")[0][:80],
-                    "caption": (message.message or "")[:400],
-                    "size": info["size"],
-                    "duration": info["duration"],
-                    "mime": info["mime"],
-                    # The name says it; otherwise the picture size Telegram reports.
-                    "quality": quality.group(1).lower().replace("4k", "2160p") if quality
-                    else quality_from_size(info["width"], info["height"]),
-                    "chat": utils.get_display_name(chat) if chat else "",
-                    "date": message.date.isoformat() if message.date else None,
-                    "has_thumb": bool(message.document.thumbs),
-                }
+                video = self.video(message)
+                if video:
+                    found[video["id"]] = video
 
         await asyncio.gather(run(InputMessagesFilterVideo()), run(InputMessagesFilterDocument()))
         return list(found.values())

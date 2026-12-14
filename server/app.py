@@ -16,6 +16,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import catalog as catalog_module
+from .catalog import Catalog
 from .downloads import Downloads
 from .jellyfin import Jellyfin
 from .library import group_results
@@ -64,6 +66,7 @@ class State:
 
 state = State(DATA / "state.json")
 meta = Metadata(DATA / "metadata.json", os.environ.get("TMDB_API_KEY"))
+catalog = Catalog(DATA / "catalog.json")
 telegram: Telegram | None = None
 downloads = Downloads(DATA / "downloads", state, lambda: telegram,
                       volumes_root=Path(os.environ.get("SHAYSTIME_VOLUMES", "/Volumes")),
@@ -88,9 +91,11 @@ async def lifespan(app: FastAPI):
     except (OSError, ConnectionError, asyncio.TimeoutError):
         print("No connection to Telegram right now; downloaded videos still play. Trying again shortly.")
     connector = asyncio.create_task(telegram.keep_connected(downloads.retry_waiting))
+    browser = asyncio.create_task(keep_catalog_fresh())
     downloads.start()
     yield
     connector.cancel()
+    browser.cancel()
     await downloads.stop()
     meta.save()
     await meta.close()
@@ -153,6 +158,44 @@ async def search(q: str):
     state.data["recent"] = [query] + recent[:19]
     state.save()
     return {"query": query, "titles": groups}
+
+
+async def keep_catalog_fresh():
+    """Read the channels for the home page now, then look for new videos every half hour."""
+    while True:
+        if telegram and telegram.connected():
+            try:
+                await catalog.scan(telegram)
+            except Exception as error:  # Never let the home page stop the app; try again later.
+                print(f"The home page could not be updated now: {error!r}")
+            await asyncio.sleep(30 * 60)
+        else:
+            await asyncio.sleep(15)
+
+
+browse_cache: dict = {"version": None, "data": None}
+browse_lock: asyncio.Lock | None = None
+
+
+@app.get("/api/browse")
+async def browse():
+    """The home page rows, made from the account's own channels and groups."""
+    global browse_lock
+    if browse_lock is None:
+        browse_lock = asyncio.Lock()
+    async with browse_lock:
+        if browse_cache["version"] != catalog.version or browse_cache["data"] is None:
+            titles = catalog.titles()
+            rows = catalog_module.rows(titles)
+            shown = {key for row in rows for key in row["keys"]}
+            titles = [t for t in titles if t["key"] in shown]
+            await enrich(titles, limit=150)
+            with_picture = [t for t in titles[:12] if t["meta"] and t["meta"].get("backdrop")]
+            hero = (with_picture or titles or [None])[0]
+            browse_cache["data"] = {"titles": titles, "rows": rows, "hero": hero["key"] if hero else None}
+            browse_cache["version"] = catalog.version
+    done, total = catalog.progress
+    return {**browse_cache["data"], "scanning": catalog.scanning, "chats_done": done, "chats_total": total}
 
 
 @app.get("/api/home")

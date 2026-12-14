@@ -71,10 +71,43 @@ function cardHtml({ poster, title, sub, badge, progress, wide, attrs }) {
 
 /* ---------- pages ---------- */
 
+function heroHtml(top) {
+  const backdrop = top.meta?.backdrop || posterOf(top);
+  return `
+    <section class="hero" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}">
+      <div>
+        <h1>${esc(top.meta?.name || top.title)}</h1>
+        <div class="meta-line">${esc(factsText(top))}</div>
+        ${top.meta?.overview ? `<p>${esc(top.meta.overview)}</p>` : ""}
+        <div class="row-buttons">
+          <button class="btn primary" data-play-title="${esc(top.key)}">▶ נגן</button>
+          <button class="btn" data-open="${esc(top.key)}">ⓘ פרטים</button>
+        </div>
+      </div>
+    </section>`;
+}
+
+function titleCard(t) {
+  return cardHtml({
+    poster: posterOf(t),
+    title: t.meta?.name || t.title,
+    sub: t.kind === "series" ? `${t.count} פרקים` : t.year || t.meta?.year || "",
+    badge: t.kind === "series" ? "סדרה" : "",
+    attrs: `data-open="${esc(t.key)}"`,
+  });
+}
+
+let homeTimer = null;
+
 async function showHome() {
   document.title = "Shay's Time";
-  main.innerHTML = `<div class="spinner"></div>`;
-  const home = await api("/api/home");
+  clearTimeout(homeTimer);
+  if (!main.querySelector(".hero, .section")) main.innerHTML = `<div class="spinner"></div>`;
+  const [home, shelf] = await Promise.all([api("/api/home"), api("/api/browse").catch(() => null)]);
+  if (location.hash && location.hash !== "#/") return; // Moved to another page meanwhile.
+  const browse = shelf || { titles: [], rows: [], hero: null, scanning: false };
+  const byKey = Object.fromEntries(browse.titles.map((t) => [t.key, t]));
+  current = { query: "", titles: browse.titles };
   myList.clear();
   home.mylist.forEach((m) => myList.add(m.key));
   dl = Object.fromEntries(home.downloads.map((i) => [i.id, i]));
@@ -82,6 +115,12 @@ async function showHome() {
     ? ""
     : `<div class="offline">אין כרגע חיבור לטלגרם. ההורדות שלכם זמינות לצפייה.</div>`;
   const ready = home.downloads.filter((i) => i.status === "done").reverse();
+  const hero = byKey[browse.hero];
+  if (hero) html += heroHtml(hero);
+  if (browse.scanning && browse.titles.length < 20) {
+    const progress = browse.chats_total ? ` (${browse.chats_done} מתוך ${browse.chats_total} ערוצים וקבוצות)` : "";
+    html += `<div class="scanning"><span class="dot"></span>מכינים את הספרייה מהערוצים שלך${progress}…</div>`;
+  }
   if (home.continue.length) {
     html += `<section class="section"><h2>המשך צפייה</h2><div class="row wide">${home.continue
       .map((p) =>
@@ -109,10 +148,14 @@ async function showHome() {
         cardHtml({
           poster: m.poster || (m.thumb_id ? `/thumb/${encodeURIComponent(m.thumb_id)}` : null),
           title: m.title,
-          attrs: `data-search="${esc(m.query)}" data-open="${esc(m.key)}"`,
+          attrs: byKey[m.key] ? `data-open="${esc(m.key)}"` : `data-search="${esc(m.query)}" data-open="${esc(m.key)}"`,
         })
       )
       .join("")}</div></section>`;
+  }
+  for (const row of browse.rows) {
+    const titles = row.keys.map((k) => byKey[k]).filter(Boolean);
+    if (titles.length) html += `<section class="section"><h2>${esc(row.name)}</h2><div class="row">${titles.map(titleCard).join("")}</div></section>`;
   }
   if (home.recent.length) {
     html += `<section class="section"><h2>חיפושים אחרונים</h2><div class="chips">${home.recent
@@ -129,6 +172,12 @@ async function showHome() {
   main.innerHTML = html;
   $("#searchInput").value = "";
   home.continue.forEach((p) => (resumeIndex[p.id] = p));
+  // While the channels are still being read, add what has arrived (only if nothing is open).
+  if (browse.scanning) {
+    homeTimer = setTimeout(() => {
+      if ((!location.hash || location.hash === "#/") && $("#titleModal").hidden && $("#player").hidden) showHome().catch(() => {});
+    }, browse.titles.length < 20 ? 6000 : 60000);
+  }
 }
 const resumeIndex = {};
 const myList = new Set();
@@ -361,32 +410,9 @@ async function showSearch(query, openKey) {
     main.innerHTML = `<div class="empty"><h2>לא נמצאו סרטונים</h2><p>נסו שם אחר, באנגלית או בעברית.</p></div>`;
     return;
   }
-  const top = titles[0];
-  const backdrop = top.meta?.backdrop || posterOf(top);
-  main.innerHTML = `
-    <section class="hero" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}">
-      <div>
-        <h1>${esc(top.meta?.name || top.title)}</h1>
-        <div class="meta-line">${esc(factsText(top))}</div>
-        ${top.meta?.overview ? `<p>${esc(top.meta.overview)}</p>` : ""}
-        <div class="row-buttons">
-          <button class="btn primary" data-play-title="${esc(top.key)}">▶ נגן</button>
-          <button class="btn" data-open="${esc(top.key)}">ⓘ פרטים</button>
-        </div>
-      </div>
-    </section>
+  main.innerHTML = `${heroHtml(titles[0])}
     <section class="section"><h2>תוצאות עבור: <bdi>${esc(query)}</bdi> (${titles.length})</h2>
-      <div class="grid">${titles
-        .map((t) =>
-          cardHtml({
-            poster: posterOf(t),
-            title: t.meta?.name || t.title,
-            sub: t.kind === "series" ? `${t.count} פרקים` : t.year || t.meta?.year || "",
-            badge: t.kind === "series" ? "סדרה" : "",
-            attrs: `data-open="${esc(t.key)}"`,
-          })
-        )
-        .join("")}</div>
+      <div class="grid">${titles.map(titleCard).join("")}</div>
     </section>`;
   if (openKey) openTitle(openKey);
 }
@@ -677,7 +703,7 @@ async function toggleMyList(key) {
   if (!t) return;
   const result = await api("/api/mylist", {
     method: "POST",
-    body: JSON.stringify({ key, title: t.meta?.name || t.title, poster: t.meta?.poster || null, thumb_id: t.thumb_id, query: current.query }),
+    body: JSON.stringify({ key, title: t.meta?.name || t.title, poster: t.meta?.poster || null, thumb_id: t.thumb_id, query: current.query || t.meta?.name || t.title }),
   });
   if (result.added) myList.add(key);
   else myList.delete(key);
