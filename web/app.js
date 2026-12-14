@@ -15,7 +15,7 @@ function esc(value) {
 async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
-    headers: options.body ? { "Content-Type": "application/json" } : undefined,
+    headers: { ...(options.body ? { "Content-Type": "application/json" } : {}), "X-Profile": profileId() },
     credentials: "same-origin",
   });
   if (response.status === 401) {
@@ -24,6 +24,10 @@ async function api(path, options = {}) {
   }
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
+}
+
+function profileId() {
+  return localStorage.getItem("profile") || "";
 }
 
 function toast(text) {
@@ -56,7 +60,7 @@ function streamUrl(id, absolute = false) {
   return absolute ? location.origin + path : path;
 }
 
-function cardHtml({ poster, title, sub, badge, progress, wide, attrs }) {
+function cardHtml({ poster, title, sub, badge, progress, wide, attrs, actions }) {
   // Without a picture the title is drawn large in the middle, so the bottom label only adds the subtitle.
   const img = poster
     ? `<img src="${esc(poster)}" alt="" loading="lazy" onerror="this.parentNode.querySelector('.label span')?.remove();this.remove()">`
@@ -66,6 +70,7 @@ function cardHtml({ poster, title, sub, badge, progress, wide, attrs }) {
     ${badge ? `<span class="badge">${esc(badge)}</span>` : ""}
     <div class="label">${poster ? `<span>${esc(title)}</span>` : ""}${sub ? `<small>${esc(sub)}</small>` : ""}</div>
     ${progress ? `<div class="progress"><span style="width:${Math.min(100, progress * 100).toFixed(1)}%"></span></div>` : ""}
+    ${actions || ""}
   </button>`;
 }
 
@@ -131,6 +136,10 @@ async function showHome() {
           sub: p.subtitle,
           progress: p.duration ? p.position / p.duration : 0,
           attrs: `data-resume="${esc(p.id)}"`,
+          actions: `<span class="card-actions">
+            <span class="card-action" role="button" tabindex="0" data-watched="${esc(p.id)}" title="צפיתי" aria-label="סמן כנצפה">✓</span>
+            <span class="card-action" role="button" tabindex="0" data-forget="${esc(p.id)}" title="הסר מהמשך צפייה" aria-label="הסר מהמשך צפייה">✕</span>
+          </span>`,
         })
       )
       .join("")}</div></section>`;
@@ -686,11 +695,88 @@ $("#pinForm").addEventListener("submit", async (event) => {
   }
 });
 
+/* ---------- continue watching ---------- */
+
+async function forgetProgress(id, watched) {
+  if (watched) {
+    // Watched to the end: also starts the clock for deleting the download, if there is one.
+    const p = resumeIndex[id] || {};
+    await api("/api/progress", {
+      method: "POST",
+      body: JSON.stringify({ ...p, id, position: p.duration || 1, duration: p.duration || 1 }),
+    });
+  }
+  await api(`/api/progress/${encodeURIComponent(id)}`, { method: "DELETE" });
+  toast(watched ? "סומן כנצפה" : "הוסר מהמשך צפייה");
+  showHome().catch(() => {});
+}
+
+/* ---------- profiles ---------- */
+
+let profiles = [];
+
+function avatar(p, size = "") {
+  return `<span class="avatar ${size}" style="background:${esc(p.color)}">${esc([...p.name][0] || "?")}</span>`;
+}
+
+function renderProfileButton() {
+  const p = profiles.find((x) => x.id === profileId());
+  $("#profileButton").innerHTML = p ? avatar(p, "small") : "";
+  $("#profileButton").setAttribute("aria-label", p ? `פרופיל: ${p.name}. החלפת פרופיל` : "בחירת פרופיל");
+}
+
+function showProfiles() {
+  const box = $("#profiles");
+  box.classList.remove("managing");
+  box.innerHTML = `<div class="profiles-inner">
+    <h1>מי צופה?</h1>
+    <div class="profile-list">${profiles
+      .map(
+        (p) => `<div class="profile-item">
+          <button class="profile" data-profile="${esc(p.id)}">${avatar(p, "large")}<span>${esc(p.name)}</span></button>
+          ${profiles.length > 1 ? `<button class="profile-del" data-del-profile="${esc(p.id)}" aria-label="מחיקת ${esc(p.name)}">✕</button>` : ""}
+        </div>`
+      )
+      .join("")}
+      <div class="profile-item"><button class="profile" data-add-profile><span class="avatar large add">＋</span><span>פרופיל חדש</span></button></div>
+    </div>
+    <button class="btn" data-manage-profiles>ניהול פרופילים</button>
+  </div>`;
+  box.hidden = false;
+}
+
+function chooseProfile(id) {
+  localStorage.setItem("profile", id);
+  $("#profiles").hidden = true;
+  current = { query: "", titles: [] };
+  myList.clear();
+  if (location.hash.startsWith("#/search/")) location.hash = "#/";
+  start();
+}
+
+async function addProfile() {
+  const name = (prompt("שם הפרופיל החדש:") || "").trim();
+  if (!name) return;
+  profiles = (await api("/api/profiles", { method: "POST", body: JSON.stringify({ name }) })).profiles;
+  showProfiles();
+}
+
+async function deleteProfile(id) {
+  const p = profiles.find((x) => x.id === id);
+  if (!p || !confirm(`למחוק את הפרופיל של ${p.name}? ההמשך צפייה והרשימה שלו יימחקו. ההורדות נשארות.`)) return;
+  profiles = (await api(`/api/profiles/${encodeURIComponent(id)}`, { method: "DELETE" })).profiles;
+  if (profileId() === id) localStorage.removeItem("profile");
+  showProfiles();
+  $("#profiles").classList.add("managing");
+}
+
+$("#profileButton").onclick = showProfiles;
+
 /* ---------- events ---------- */
 
 document.addEventListener("click", (event) => {
   const el = event.target.closest(
-    "[data-dl],[data-dl-season],[data-dl-delete],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close]"
+    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close]"
   );
   if (!el) {
     if (event.target === $("#titleModal")) closeTitle();
@@ -698,6 +784,14 @@ document.addEventListener("click", (event) => {
   }
   event.stopPropagation();
   const d = el.dataset;
+  if (d.watched || d.forget) {
+    forgetProgress(d.watched || d.forget, Boolean(d.watched));
+    return;
+  }
+  if (d.profile) return chooseProfile(d.profile);
+  if (d.addProfile !== undefined) return addProfile();
+  if (d.manageProfiles !== undefined) return $("#profiles").classList.toggle("managing");
+  if (d.delProfile) return deleteProfile(d.delProfile);
   if (d.dl) startDownloads([dlInfo[d.dl]]);
   else if (d.dlSeason) {
     const t = findTitle($("#titleModal").dataset.key);
@@ -791,6 +885,13 @@ function route() {
 async function start() {
   try {
     token = (await api("/api/config")).token || "";
+    profiles = (await api("/api/profiles")).profiles;
+    if (!profiles.some((p) => p.id === profileId())) {
+      renderProfileButton();
+      showProfiles();
+      return; // Starts once a profile is chosen.
+    }
+    renderProfileButton();
     (await api("/api/home")).mylist.forEach((m) => myList.add(m.key));
     refreshDownloads().catch(() => {});
   } catch (_) {

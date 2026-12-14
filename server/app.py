@@ -21,7 +21,7 @@ from .bots import SearchBots
 from .catalog import Catalog
 from .downloads import Downloads
 from .jellyfin import Jellyfin
-from .library import group_results
+from .library import group_results, merge_same_titles, relevant
 from .meta import Metadata
 from .tg import Telegram
 
@@ -58,6 +58,23 @@ class State:
                 self.data.update(json.loads(path.read_text("utf-8")))
             except ValueError:
                 pass
+
+    def person(self, request: Request) -> dict:
+        """The progress, My List and recent searches of the profile the page is using."""
+        if not self.data.get("profiles"):
+            # The first profiles: the watching done so far is Shay's.
+            self.data["profiles"] = [
+                {"id": "p1", "name": "שי", "color": "#c49a45"},
+                {"id": "p2", "name": "ספיר", "color": "#b07aa1"},
+            ]
+            self.data["people"] = {
+                "p1": {k: self.data.get(k, empty) for k, empty in (("progress", {}), ("mylist", []), ("recent", []))},
+                "p2": {"progress": {}, "mylist": [], "recent": []},
+            }
+        wanted = request.headers.get("x-profile") or request.query_params.get("profile")
+        ids = [p["id"] for p in self.data["profiles"]]
+        pid = wanted if wanted in ids else ids[0]
+        return self.data["people"].setdefault(pid, {"progress": {}, "mylist": [], "recent": []})
 
     def save(self):
         tmp = self.path.with_suffix(".tmp")
@@ -156,7 +173,7 @@ search_cache: dict[str, tuple[float, list]] = {}  # query -> (when, videos from 
 
 
 @app.get("/api/search")
-async def search(q: str, bots: int = 0):
+async def search(request: Request, q: str, bots: int = 0):
     """Search the account's chats. With bots=1 the search bots are asked too; that is slower,
     so the page first asks without them and then again with them."""
     query = q.strip()
@@ -174,11 +191,15 @@ async def search(q: str, bots: int = 0):
             del search_cache[old]
     if bots and telegram.bots:
         videos = videos + await telegram.bots.search(query)
-    groups = group_results([dict(v) for v in videos])
+    # Telegram also finds a word anywhere in a long post ("from the makers of Spider-Man").
+    videos = [dict(v) for v in videos if relevant(query, v)]
+    groups = group_results(videos)
     await enrich(groups)
+    groups = merge_same_titles(videos, groups)
     if not bots:
-        recent = [r for r in state.data["recent"] if r.lower() != query.lower()]
-        state.data["recent"] = [query] + recent[:19]
+        me = state.person(request)
+        recent = [r for r in me["recent"] if r.lower() != query.lower()]
+        me["recent"] = [query] + recent[:19]
         state.save()
     return {"query": query, "titles": groups, "more": bool(telegram.bots) and not bots}
 
@@ -213,6 +234,9 @@ async def browse():
     key = (catalog.version, len(meta.cache))
     if browse_cache["key"] != key:
         titles = catalog.titles()
+        for t in titles:
+            t["meta"] = meta.cached(t["title"], t["kind"], t["year"])[1]
+        titles = catalog.merged(titles)
         rows = catalog_module.rows(titles)
         shown = {k for row in rows for k in row["keys"]}
         titles = [t for t in titles if t["key"] in shown]
@@ -233,14 +257,49 @@ async def browse():
             "chats_done": done, "chats_total": total}
 
 
+@app.get("/api/profiles")
+async def list_profiles(request: Request):
+    state.person(request)  # Makes the first profiles.
+    return {"profiles": state.data["profiles"]}
+
+
+PROFILE_COLORS = ["#c49a45", "#b07aa1", "#5b8fb9", "#6aa36f", "#d0785c", "#8a7fd0"]
+
+
+@app.post("/api/profiles")
+async def add_profile(request: Request):
+    name = str((await request.json()).get("name") or "").strip()[:20]
+    if not name:
+        raise HTTPException(400)
+    state.person(request)
+    profiles = state.data["profiles"]
+    pid = "p" + str(max(int(p["id"][1:]) for p in profiles) + 1)
+    profiles.append({"id": pid, "name": name, "color": PROFILE_COLORS[len(profiles) % len(PROFILE_COLORS)]})
+    state.data["people"][pid] = {"progress": {}, "mylist": [], "recent": []}
+    state.save()
+    return {"profiles": profiles}
+
+
+@app.delete("/api/profiles/{pid}")
+async def delete_profile(request: Request, pid: str):
+    state.person(request)
+    profiles = state.data["profiles"]
+    if len(profiles) > 1:
+        state.data["profiles"] = [p for p in profiles if p["id"] != pid]
+        state.data["people"].pop(pid, None)
+        state.save()
+    return {"profiles": state.data["profiles"]}
+
+
 @app.get("/api/home")
-async def home():
-    progress = sorted(state.data["progress"].values(), key=lambda p: p["updated"], reverse=True)
+async def home(request: Request):
+    me = state.person(request)
+    progress = sorted(me["progress"].values(), key=lambda p: p["updated"], reverse=True)
     watching = [p for p in progress if p["duration"] and p["position"] < p["duration"] * 0.95][:20]
     return {
         "continue": watching,
-        "mylist": state.data["mylist"],
-        "recent": state.data["recent"][:12],
+        "mylist": me["mylist"],
+        "recent": me["recent"][:12],
         "downloads": downloads.summary()["items"],
         "online": telegram.connected(),
     }
@@ -290,8 +349,9 @@ async def poster(vid: str):
 @app.post("/api/progress")
 async def save_progress(request: Request):
     body = await request.json()
+    me = state.person(request)
     vid = str(body["id"])
-    state.data["progress"][vid] = {
+    me["progress"][vid] = {
         "id": vid,
         "position": float(body.get("position") or 0),
         "duration": float(body.get("duration") or 0),
@@ -301,32 +361,41 @@ async def save_progress(request: Request):
         "query": str(body.get("query") or "")[:200],
         "updated": time.time(),
     }
-    entry = state.data["progress"][vid]
+    entry = me["progress"][vid]
     if entry["duration"] and entry["position"] >= entry["duration"] * 0.95:
         downloads.mark_watched(vid)  # Starts the clock for deleting it automatically.
-    if len(state.data["progress"]) > 500:
-        oldest = sorted(state.data["progress"].values(), key=lambda p: p["updated"])[:100]
+    if len(me["progress"]) > 500:
+        oldest = sorted(me["progress"].values(), key=lambda p: p["updated"])[:100]
         for item in oldest:
-            state.data["progress"].pop(item["id"], None)
+            me["progress"].pop(item["id"], None)
     state.save()
     return {"ok": True}
 
 
 @app.get("/api/progress/{vid}")
-async def get_progress(vid: str):
-    return state.data["progress"].get(vid) or {}
+async def get_progress(request: Request, vid: str):
+    return state.person(request)["progress"].get(vid) or {}
+
+
+@app.delete("/api/progress/{vid}")
+async def forget_progress(request: Request, vid: str):
+    """Take a video off Continue Watching."""
+    state.person(request)["progress"].pop(vid, None)
+    state.save()
+    return {"ok": True}
 
 
 @app.post("/api/mylist")
 async def toggle_mylist(request: Request):
     body = await request.json()
+    me = state.person(request)
     key = str(body["key"])
-    existing = [m for m in state.data["mylist"] if m["key"] == key]
+    existing = [m for m in me["mylist"] if m["key"] == key]
     if existing:
-        state.data["mylist"] = [m for m in state.data["mylist"] if m["key"] != key]
+        me["mylist"] = [m for m in me["mylist"] if m["key"] != key]
         added = False
     else:
-        state.data["mylist"].insert(
+        me["mylist"].insert(
             0,
             {
                 "key": key,

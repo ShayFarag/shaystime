@@ -330,3 +330,37 @@ select {
 .scanning { margin: 18px 4vw 0; color: var(--muted); display: flex; align-items: center; gap: 10px; }
 .scanning .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .25; } }
+
+/* Continue watching: watched / remove */
+.card-actions { position: absolute; top: 8px; inset-inline-end: 8px; display: flex; gap: 6px; z-index: 2; }
+.card-action {
+  width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.7); border: 1px solid rgba(255,255,255,.25); font-size: 15px; color: var(--text);
+}
+.card-action:hover { background: var(--accent); color: var(--on-accent); }
+
+/* Profiles */
+.profile-button { background: none; border: 0; padding: 0; min-width: 40px; min-height: 40px; display: flex; align-items: center; justify-content: center; }
+.avatar {
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 8px;
+  color: #141414; font-weight: 800; width: 34px; height: 34px; font-size: 17px;
+}
+.avatar.large { width: 120px; height: 120px; font-size: 54px; border-radius: 14px; }
+.avatar.add { background: transparent; border: 2px solid #3a3a48; color: var(--muted); }
+.profiles {
+  position: fixed; inset: 0; z-index: 90; background: var(--bg); display: flex; align-items: center; justify-content: center;
+  padding: 20px; overflow-y: auto;
+}
+.profiles-inner { text-align: center; }
+.profiles h1 { font-weight: 500; font-size: clamp(26px, 5vw, 44px); margin: 0 0 28px; }
+.profile-list { display: flex; flex-wrap: wrap; gap: 22px; justify-content: center; margin-bottom: 34px; }
+.profile-item { position: relative; }
+.profile { background: none; border: 0; display: flex; flex-direction: column; align-items: center; gap: 10px; color: var(--muted); font-size: 18px; }
+.profile:hover, .profile:focus-visible { color: var(--text); outline: none; }
+.profile:hover .avatar, .profile:focus-visible .avatar { outline: 3px solid var(--text); outline-offset: 2px; }
+.profile-del {
+  display: none; position: absolute; top: -8px; inset-inline-end: -8px; width: 32px; height: 32px; border-radius: 50%;
+  border: 0; background: #b3261e; color: #fff;
+}
+.profiles.managing .profile-del { display: block; }
+@media (max-width: 640px) { .avatar.large { width: 92px; height: 92px; font-size: 42px; } }

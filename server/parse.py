@@ -10,7 +10,9 @@ NOISE = re.compile(
     r"\b(2160p|1080p|720p|576p|480p|360p|4k|uhd|hdr10?|dv|web[- ]?dl|web[- ]?rip|webrip|web|bluray|blu[- ]?ray|"
     r"brrip|bdrip|dvdrip|hdtv|hdrip|x264|x265|h\.?264|h\.?265|hevc|avc|aac\d?|ac3|ddp?\d?(\.\d)?|dts|atmos|"
     r"10bit|8bit|remux|proper|repack|extended|unrated|imax|multi|dubbed|subbed|hebsub|hebsubs|"
-    r"amzn|nf|dsnp|hmax|atvp|yts|rarbg)\b",
+    r"amzn|nf|dsnp|hmax|atvp|yts|rarbg|"
+    # Hebrew words about the copy, not the title: dubbed, subtitled, watch online, full movie.
+    r"מדובב|מתורגם|תרגום מובנה|עם תרגום|כתוביות|לצפייה ישירה|לצפייה|צפייה ישירה|סרט מלא|באיכות|איכות)\b",
     re.IGNORECASE,
 )
 
@@ -50,12 +52,19 @@ def clean_title(raw: str) -> str:
     return re.sub(r"\s+", " ", text).strip(" -–—|:,")
 
 
+def compact(text: str) -> str:
+    """Letters and digits only: "Spider-Man", "Spider Man" and "spiderman" are the same."""
+    text = unicodedata.normalize("NFKD", text or "").lower()
+    text = "".join(c for c in text if not unicodedata.combining(c))  # Accents and Hebrew vowel marks.
+    return re.sub(r"[\W_]+", "", text)
+
+
 def title_key(title: str) -> str:
     """A form of the title used to group files of the same show or movie."""
     text = unicodedata.normalize("NFKD", title).lower()
     text = re.sub(r"[^\w֐-׿]+", " ", text)
     text = re.sub(r"^(the|a|an) ", "", text.strip())
-    return re.sub(r"\s+", " ", text).strip()
+    return compact(text)
 
 
 def parse_name(file_name: str | None, caption: str | None = None) -> dict:

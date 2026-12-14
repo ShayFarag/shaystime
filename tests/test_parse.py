@@ -86,3 +86,25 @@ def test_best_standard_quality_first_and_low_flag():
     versions = group_results(videos)[0]["versions"]
     assert [v["id"] for v in versions] == ["1:4", "1:3", "1:2", "1:5", "1:1"]
     assert [v["low"] for v in versions] == [False, False, False, False, True]
+
+
+def test_same_title_written_differently_is_one():
+    from server.library import merge_same_titles
+    from server.parse import title_key
+    assert title_key("Spider-Man") == title_key("Spider Man") == title_key("spiderman")
+    videos = [video("1:1", "Spider-Man.2002.1080p.mkv"), video("1:2", "ספיידרמן 2002 מדובב.mp4", size=7)]
+    groups = group_results([dict(v) for v in videos])
+    assert len(groups) == 2  # Hebrew and English names: only the metadata can tell.
+    for g in groups:
+        g["meta"] = {"name": "Spider-Man", "year": 2002}
+    merged = merge_same_titles(videos, groups)
+    assert len(merged) == 1 and len(merged[0]["versions"]) == 2 and merged[0]["meta"]["name"] == "Spider-Man"
+
+
+def test_relevant_only_when_the_name_matches():
+    from server.library import relevant
+    spider = video("1:1", "Spider-Man.No.Way.Home.mkv")
+    odyssey = {**video("1:2", "The.Odyssey.2026.mkv"), "caption": "The Odyssey\nמהבמאי של...\n\n#ספיידרמן #מארוול"}
+    hebrew = {**video("1:3", "video_1.mp4"), "caption": "ספיידר-מן: רחוק מהבית\nתקציר"}
+    assert relevant("spiderman", spider) and relevant("ספיידרמן", hebrew)
+    assert not relevant("ספיידרמן", odyssey)

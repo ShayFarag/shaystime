@@ -13,7 +13,8 @@ from pathlib import Path
 
 from telethon import errors
 
-from .library import group_results
+from .library import group_results, merge_same_titles
+from .parse import title_key
 
 PER_CHAT_FIRST = 150  # Newest videos read from a chat the first time.
 PER_CHAT_LATER = 60  # New videos read on each later look.
@@ -85,9 +86,19 @@ class Catalog:
         finally:
             self.scanning = False
 
+    def merged(self, titles: list[dict]) -> list[dict]:
+        """titles() again, with differently named files of the same title (by metadata) as one."""
+        keys = {t["key"] for t in titles}
+        videos = [{**v, "key": title_key(v["title"])} for v in self.videos.values()]
+        videos = [v for v in videos if v["key"] in keys]
+        merged = merge_same_titles(videos, titles)
+        merged.sort(key=lambda g: g["latest"], reverse=True)
+        return merged
+
     def titles(self) -> list[dict]:
         """Movies and shows, newest first. Single short videos (clips, trailers) are left out."""
-        groups = group_results([dict(v) for v in self.videos.values()])
+        # The key is made again, so videos saved by an older version group the same way.
+        groups = group_results([{**v, "key": title_key(v["title"])} for v in self.videos.values()])
         keep = []
         for group in groups:
             if group["kind"] == "movie":
