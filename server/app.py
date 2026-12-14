@@ -78,8 +78,15 @@ async def lifespan(app: FastAPI):
     if not api_id.isdigit() or not api_hash:
         raise SystemExit("Fill TELEGRAM_API_ID and TELEGRAM_API_HASH in the .env file (see README).")
     telegram = Telegram(str(DATA / "shaystime"), int(api_id), api_hash)
-    if not (DATA / "shaystime.session").exists():
-        await telegram.login()
+    # Telethon creates the session file before anyone logs in, so ask Telegram itself.
+    try:
+        await telegram.client.connect()
+        if await telegram.client.is_user_authorized():
+            telegram.authorized = True
+        else:
+            await telegram.login()
+    except (OSError, ConnectionError, asyncio.TimeoutError):
+        print("No connection to Telegram right now; downloaded videos still play. Trying again shortly.")
     connector = asyncio.create_task(telegram.keep_connected(downloads.retry_waiting))
     downloads.start()
     yield
