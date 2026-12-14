@@ -177,29 +177,41 @@ async def keep_catalog_fresh():
             await asyncio.sleep(15)
 
 
-browse_cache: dict = {"version": None, "data": None}
-browse_lock: asyncio.Lock | None = None
+browse_cache: dict = {"key": None, "data": None}
+posters_task: asyncio.Task | None = None
+
+
+async def find_posters(titles: list[dict]):
+    """Posters and descriptions for the home page, looked up in the background."""
+    await enrich(titles, limit=len(titles))
 
 
 @app.get("/api/browse")
 async def browse():
-    """The home page rows, made from the account's own channels and groups."""
-    global browse_lock
-    if browse_lock is None:
-        browse_lock = asyncio.Lock()
-    async with browse_lock:
-        if browse_cache["version"] != catalog.version or browse_cache["data"] is None:
-            titles = catalog.titles()
-            rows = catalog_module.rows(titles)
-            shown = {key for row in rows for key in row["keys"]}
-            titles = [t for t in titles if t["key"] in shown]
-            await enrich(titles, limit=150)
-            with_picture = [t for t in titles[:12] if t["meta"] and t["meta"].get("backdrop")]
-            hero = (with_picture or titles or [None])[0]
-            browse_cache["data"] = {"titles": titles, "rows": rows, "hero": hero["key"] if hero else None}
-            browse_cache["version"] = catalog.version
+    """The home page rows, made from the account's own channels and groups.
+    Answers at once with what is known; missing posters arrive on a later call."""
+    global posters_task
+    key = (catalog.version, len(meta.cache))
+    if browse_cache["key"] != key:
+        titles = catalog.titles()
+        rows = catalog_module.rows(titles)
+        shown = {k for row in rows for k in row["keys"]}
+        titles = [t for t in titles if t["key"] in shown]
+        missing = []
+        for t in titles:
+            known, t["meta"] = meta.cached(t["title"], t["kind"], t["year"])
+            if not known:
+                missing.append(t)
+        if missing and (posters_task is None or posters_task.done()):
+            posters_task = asyncio.create_task(find_posters([dict(t) for t in missing[:150]]))
+        with_picture = [t for t in titles[:12] if t["meta"] and t["meta"].get("backdrop")]
+        hero = (with_picture or titles or [None])[0]
+        browse_cache["data"] = {"titles": titles, "rows": rows, "hero": hero["key"] if hero else None}
+        browse_cache["key"] = key
     done, total = catalog.progress
-    return {**browse_cache["data"], "scanning": catalog.scanning, "chats_done": done, "chats_total": total}
+    busy = catalog.scanning or (posters_task is not None and not posters_task.done())
+    return {**browse_cache["data"], "scanning": catalog.scanning, "busy": busy,
+            "chats_done": done, "chats_total": total}
 
 
 @app.get("/api/home")

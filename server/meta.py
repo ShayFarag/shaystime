@@ -42,6 +42,11 @@ class Metadata:
             os.replace(tmp, self.cache_file)
             self.dirty = False
 
+    def cached(self, title: str, kind: str, year: int | None) -> tuple[bool, dict | None]:
+        """What lookup() would return, without asking anyone: (known, result)."""
+        cache_key = f"{kind}|{title.lower()}|{year or ''}"
+        return cache_key in self.cache, self.cache.get(cache_key)
+
     async def lookup(self, title: str, kind: str, year: int | None) -> dict | None:
         cache_key = f"{kind}|{title.lower()}|{year or ''}"
         if cache_key in self.cache:

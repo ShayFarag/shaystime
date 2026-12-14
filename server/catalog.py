@@ -51,6 +51,7 @@ class Catalog:
         self.scanning = True
         try:
             dialogs = [d async for d in telegram.chats() if d.is_channel or d.is_group]
+            print(f"Home page: reading {len(dialogs)} channels and groups for new videos…")
             for done, dialog in enumerate(dialogs, 1):
                 self.progress = (done - 1, len(dialogs))
                 peer = str(dialog.id)
@@ -80,6 +81,7 @@ class Catalog:
                 await asyncio.sleep(0.3)  # Gentle with Telegram.
             self.progress = (len(dialogs), len(dialogs))
             self.save()
+            print(f"Home page: ready, {len(self.videos)} videos from {len(dialogs)} channels and groups.")
         finally:
             self.scanning = False
 

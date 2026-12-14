@@ -173,10 +173,10 @@ async function showHome() {
   $("#searchInput").value = "";
   home.continue.forEach((p) => (resumeIndex[p.id] = p));
   // While the channels are still being read, add what has arrived (only if nothing is open).
-  if (browse.scanning) {
+  if (browse.scanning || browse.busy) {
     homeTimer = setTimeout(() => {
       if ((!location.hash || location.hash === "#/") && $("#titleModal").hidden && $("#player").hidden) showHome().catch(() => {});
-    }, browse.titles.length < 20 ? 6000 : 60000);
+    }, browse.titles.length < 20 || !browse.scanning ? 6000 : 60000);
   }
 }
 const resumeIndex = {};
