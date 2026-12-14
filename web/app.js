@@ -155,7 +155,7 @@ async function refreshDownloads() {
 
 function dlLabel(id) {
   const item = dl[id];
-  if (!item) return "⬇ הורדה";
+  if (!item) return dlSummary?.jellyfin ? "＋ לספרייה" : "⬇ הורדה";
   if (item.status === "done") return "✓ הורד";
   if (item.status === "downloading") return item.size ? `${Math.floor((item.done_bytes / item.size) * 100)}%` : "מוריד…";
   if (item.status === "queued") return "⏳ בתור";
@@ -166,7 +166,7 @@ function dlLabel(id) {
 }
 
 function dlButton(video, info) {
-  dlInfo[video.id] = { id: video.id, file_name: video.file_name, size: video.size, ...info };
+  dlInfo[video.id] = { id: video.id, file_name: video.file_name, size: video.size, quality: video.quality, ...info };
   return `<button class="dl" data-dl="${esc(video.id)}" aria-label="הורדה לצפייה אופליין">${dlLabel(video.id)}</button>`;
 }
 
@@ -177,7 +177,8 @@ async function startDownloads(items) {
     return;
   }
   await api("/api/downloads", { method: "POST", body: JSON.stringify(fresh) });
-  toast(fresh.length > 1 ? `${fresh.length} פרקים נוספו להורדות` : "נוסף להורדות");
+  const what = fresh.length > 1 ? `${fresh.length} פרקים נוספו` : "נוסף";
+  toast(dlSummary?.jellyfin ? `${what} לספרייה. יופיע ב-Streamyfin כשההורדה תסתיים` : `${what} להורדות`);
   await refreshDownloads();
 }
 
@@ -251,8 +252,11 @@ function settingsPanel() {
       <small>כשמגיעים אליה, נמחקים קודם מה שנצפה הכי מזמן</small></label>
     <label><span>איפה לשמור</span><select data-setting="folder">${places}</select>
       <small>דיסק חיצוני מופיע כאן כשהוא מחובר למק</small></label>
-    <div class="usage">${st.limit_gb ? `<div class="bar"><span style="width:${pct.toFixed(1)}%"></span></div>` : ""}
-      <span class="small">${esc(usedText)} · ${esc(freeText)}</span></div>
+    <div class="usage">${!dlSummary.jellyfin ? "" : dlSummary.jellyfin_ok
+      ? `<div class="small">✓ מחובר ל-Jellyfin: הורדות שהסתיימו מופיעות ב-Streamyfin, ומה שנצפה שם נחשב נצפה גם כאן.</div>`
+      : `<div class="small">⚠ Jellyfin לא עונה. בדקו שהוא פועל במק ושמפתח ה-API בקובץ ‎.env נכון.</div>`}${st.limit_gb ? `<div class="bar"><span style="width:${pct.toFixed(1)}%"></span></div>` : ""}
+      <span class="small">${esc(usedText)} · ${esc(freeText)}</span>
+      <div class="small path">תיקיות הספרייה ל-Jellyfin:<br>סדרות: <bdi dir="ltr">${esc(dlSummary.library)}/Shows</bdi><br>סרטים: <bdi dir="ltr">${esc(dlSummary.library)}/Movies</bdi></div></div>
   </div>`;
 }
 
@@ -384,7 +388,7 @@ function openTitle(key, season) {
             .map((s) => `<option value="${s.season}" ${s === chosen ? "selected" : ""}>עונה ${s.season}</option>`)
             .join("")}</select>`
         : `<span class="small">עונה ${chosen.season}</span>`
-    }</div><button class="btn small-btn" data-dl-season="${chosen.season}">⬇ הורדת כל העונה (${chosen.episodes.length} פרקים)</button>
+    }</div><button class="btn small-btn" data-dl-season="${chosen.season}">${dlSummary?.jellyfin ? "＋ כל העונה לספרייה" : "⬇ הורדת כל העונה"} (${chosen.episodes.length} פרקים)</button>
     <ul class="episodes">${chosen.episodes
       .map((e) => {
         const v = e.versions[0];
@@ -413,7 +417,8 @@ function openTitle(key, season) {
 }
 
 function titleInfo(t) {
-  return { key: t.key, title: t.meta?.name || t.title, subtitle: String(t.meta?.year || t.year || ""), poster: t.meta?.poster || null };
+  const year = t.meta?.year || t.year || null;
+  return { key: t.key, title: t.meta?.name || t.title, year, subtitle: String(year || ""), poster: t.meta?.poster || null };
 }
 
 function episodeInfo(t, season, episode) {

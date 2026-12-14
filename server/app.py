@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from .downloads import Downloads
+from .jellyfin import Jellyfin
 from .library import group_results
 from .meta import Metadata
 from .tg import Telegram
@@ -63,7 +64,8 @@ state = State(DATA / "state.json")
 meta = Metadata(DATA / "metadata.json", os.environ.get("TMDB_API_KEY"))
 telegram: Telegram | None = None
 downloads = Downloads(DATA / "downloads", state, lambda: telegram,
-                      volumes_root=Path(os.environ.get("TELEFLIX_VOLUMES", "/Volumes")))
+                      volumes_root=Path(os.environ.get("TELEFLIX_VOLUMES", "/Volumes")),
+                      jellyfin=Jellyfin.from_env())
 
 
 @asynccontextmanager

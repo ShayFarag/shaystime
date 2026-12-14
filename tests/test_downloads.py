@@ -110,11 +110,10 @@ def test_external_disk(env):
     d.update_settings({"folder": str(disk / "Teleflix")})
     add(d, "1:1")
     run(d, "1:1")
-    assert d.path("1:1") == disk / "Teleflix" / "1_1.mp4"
+    assert d.path("1:1") == disk / "Teleflix" / "Movies" / "t" / "t.mp4"
     # Unplugged: nothing is created in its place, and the download waits.
-    (disk / "Teleflix" / "1_1.mp4").unlink()
-    (disk / "Teleflix").rmdir()
-    disk.rmdir()
+    import shutil
+    shutil.rmtree(disk)
     add(d, "1:2")
     run(d, "1:2")
     assert d.items["1:2"]["status"] == "no_disk"
@@ -128,3 +127,53 @@ def test_unknown_folder_refused(env):
         d.update_settings({"folder": "/etc"})
     with pytest.raises(ValueError):
         d.update_settings({"limit_gb": 7})
+
+
+def test_library_layout_and_cleanup(env):
+    d, _, _ = env
+    show = {"title": "The Wave", "year": 2025, "file_name": "x.mkv", "size": len(DATA)}
+    d.add({**show, "id": "1:1", "season": 1, "episode": 1})
+    d.add({**show, "id": "1:2", "season": 1, "episode": 2})
+    d.add({"id": "2:1", "title": "Red Sand", "year": 2024, "quality": "1080p", "file_name": "m.mp4"})
+    d.add({"id": "2:2", "title": "Red Sand", "year": 2024, "quality": "1080p", "file_name": "m.mp4"})
+    for vid in ("1:1", "1:2", "2:1", "2:2"):
+        run(d, vid)
+    root = d.default_folder
+    assert d.path("1:2") == root / "Shows/The Wave (2025)/Season 01/The Wave S01E02.mkv"
+    assert d.path("2:1") == root / "Movies/Red Sand (2024)/Red Sand (2024) - 1080p.mp4"
+    assert d.path("2:2") == root / "Movies/Red Sand (2024)/Red Sand (2024) - 1080p - 2_2.mp4"
+    (root / "Shows/The Wave (2025)/poster.jpg").write_bytes(b"jpg")
+    d.remove("1:1")
+    assert (root / "Shows/The Wave (2025)/poster.jpg").exists()  # Still used by episode 2.
+    d.remove("1:2")
+    assert not (root / "Shows").exists() or not any((root / "Shows").iterdir())
+    assert not (root / "Shows/The Wave (2025)").exists()
+
+
+def test_watched_in_jellyfin(env):
+    d, _, _ = env
+    d.settings["auto_delete_hours"] = 0
+    d.add({"id": "1:1", "title": "t", "file_name": "a.mp4"})
+    d.add({"id": "1:2", "title": "u", "file_name": "a.mp4"})
+    run(d, "1:1")
+    run(d, "1:2")
+
+    class FakeJellyfin:
+        enabled = True
+        refreshed = 0
+
+        async def played_paths(self):
+            import os
+            return {os.path.realpath(d.path("1:1"))}
+
+        async def refresh(self):
+            self.refreshed += 1
+
+        async def ping(self):
+            return True
+
+    d.jellyfin = FakeJellyfin()
+    d.refresh_due = True
+    asyncio.run(d.sync_jellyfin())
+    assert "1:1" not in d.items and "1:2" in d.items
+    assert d.jellyfin.refreshed == 1

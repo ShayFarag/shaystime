@@ -30,13 +30,42 @@ def safe_name(vid: str) -> str:
     return re.sub(r"[^0-9A-Za-z_-]", "_", vid)
 
 
+def clean(text: str) -> str:
+    """A title as a file or folder name on macOS, Windows and Linux."""
+    text = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(text or ""))
+    text = re.sub(r"\s+", " ", text).strip(" .")
+    return text[:120] or "ללא שם"
+
+
+def library_names(info: dict, ext: str) -> tuple[str, str]:
+    """Where a download goes, in the layout Jellyfin and Plex recognise:
+    Shows/<Show> (<year>)/Season 01/<Show> S01E02.mkv and Movies/<Movie> (<year>)/<Movie> (<year>).mkv.
+    Returns (the file, the title's poster), both relative to the downloads folder."""
+    title = clean(info.get("title"))
+    year = info.get("year")
+    year = int(year) if str(year or "").isdigit() else None
+    named = f"{title} ({year})" if year else title
+    episode = info.get("episode")
+    if episode is not None and str(episode).isdigit():
+        season = int(info.get("season") or 1)
+        show = f"Shows/{named}"
+        return f"{show}/Season {season:02d}/{title} S{season:02d}E{int(episode):02d}{ext}", f"{show}/poster.jpg"
+    movie = f"Movies/{named}"
+    quality = clean(info.get("quality") or "") if info.get("quality") else ""
+    return f"{movie}/{named}{f' - {quality}' if quality else ''}{ext}", f"{movie}/poster.jpg"
+
+
 class Downloads:
-    def __init__(self, default_folder: Path, state, telegram_getter, volumes_root: Path = Path("/Volumes")):
+    def __init__(self, default_folder: Path, state, telegram_getter, volumes_root: Path = Path("/Volumes"),
+                 jellyfin=None):
         self.default_folder = default_folder
-        self.default_folder.mkdir(parents=True, exist_ok=True)
+        self._make_library(self.default_folder)
         self.volumes_root = volumes_root
         self.state = state  # app.State; kept in state.data["downloads"] and state.data["download_settings"].
         self.telegram = telegram_getter
+        self.jellyfin = jellyfin  # Optional; see jellyfin.py.
+        self.refresh_due = False
+        self.jellyfin_ok = False
         self.state.data.setdefault("downloads", {})
         settings = self.state.data.setdefault("download_settings", {})
         settings.setdefault("auto_delete_hours", 24)
@@ -78,6 +107,12 @@ class Downloads:
 
     # ---------- where files are ----------
 
+    @staticmethod
+    def _make_library(folder: Path):
+        """Shows and Movies exist from the start, so Jellyfin libraries can point at them right away."""
+        for name in ("Shows", "Movies"):
+            (folder / name).mkdir(parents=True, exist_ok=True)
+
     def new_folder(self) -> Path:
         return Path(self.settings["folder"]) if self.settings["folder"] else self.default_folder
 
@@ -106,14 +141,22 @@ class Downloads:
                 return path
         return None
 
+    @staticmethod
+    def _poster_name(item: dict) -> str:
+        return item.get("poster_file") or f"{safe_name(item['id'])}.poster.jpg"
+
+    @staticmethod
+    def _thumb_name(item: dict) -> str:
+        return item.get("thumb_file") or f"{safe_name(item['id'])}.thumb.jpg"
+
     def poster_path(self, vid: str) -> Path | None:
         item = self.items.get(vid)
-        path = item and self._dir(item) / f"{safe_name(vid)}.poster.jpg"
+        path = item and self._dir(item) / self._poster_name(item)
         return path if path and path.exists() else None
 
     def thumb_path(self, vid: str) -> Path | None:
         item = self.items.get(vid)
-        path = item and self._dir(item) / f"{safe_name(vid)}.thumb.jpg"
+        path = item and self._dir(item) / self._thumb_name(item)
         return path if path and path.exists() else None
 
     def locations(self) -> list[dict]:
@@ -143,6 +186,12 @@ class Downloads:
         if not re.fullmatch(r"\.[a-z0-9]{2,4}", ext):
             ext = ".mp4"
         self.cancelled.discard(vid)
+        folder = str(self.new_folder())
+        file, poster = library_names(info, ext)
+        taken = {i["file"] for i in self.items.values() if i.get("dir") == folder and i["id"] != vid}
+        if file in taken:  # Another copy of the same episode or movie: keep both.
+            stem, suffix = file.rsplit(".", 1)
+            file = f"{stem} - {safe_name(vid)}.{suffix}"
         self.items[vid] = {
             "id": vid,
             "title": str(info.get("title") or "")[:200],
@@ -151,8 +200,12 @@ class Downloads:
             "key": str(info.get("key") or ""),
             "season": info.get("season"),
             "episode": info.get("episode"),
-            "file": safe_name(vid) + ext,
-            "dir": str(self.new_folder()),
+            "year": info.get("year"),
+            "kind": "series" if info.get("episode") is not None else "movie",
+            "file": file,
+            "poster_file": poster,
+            "thumb_file": file.rsplit(".", 1)[0] + "-thumb.jpg",
+            "dir": folder,
             "size": int(info.get("size") or 0),
             "done_bytes": 0,
             "status": "queued",
@@ -168,11 +221,24 @@ class Downloads:
             return
         self.cancelled.add(vid)
         folder = self._dir(item)
-        for name in (item["file"], item["file"] + ".part", f"{safe_name(vid)}.poster.jpg", f"{safe_name(vid)}.thumb.jpg"):
+        names = [item["file"], item["file"] + ".part", self._thumb_name(item)]
+        poster = self._poster_name(item)
+        if not any(self._dir(i) == folder and self._poster_name(i) == poster for i in self.items.values()):
+            names.append(poster)  # The show's poster goes with its last episode.
+        for name in names:
             try:
                 (folder / name).unlink(missing_ok=True)
             except OSError:
                 pass  # The disk is unplugged; the files stay there.
+        # Empty season, show and movie folders go too, up to the downloads folder itself.
+        parent = (folder / item["file"]).parent
+        while parent != folder and folder in parent.parents:
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+        self.refresh_due = True
         self.requeue(("no_space",))  # Freed space may let a waiting download go ahead.
         if save:
             self.state.save()
@@ -214,6 +280,7 @@ class Downloads:
             if folder and not self.folder_available(Path(folder)):
                 raise ValueError("folder")
             self.settings["folder"] = folder
+            self._make_library(self.new_folder())
             # Downloads that have not started yet move to the new place.
             for item in self.items.values():
                 if item["status"] in ("queued",) + WAITING and not item.get("done_bytes"):
@@ -264,10 +331,29 @@ class Downloads:
 
     async def _housekeeping(self):
         while True:
-            await asyncio.sleep(300)
+            await self.sync_jellyfin()
+            # Jellyfin may start after Teleflix: look for it again soon until it answers.
+            waiting_for_jellyfin = self.jellyfin and self.jellyfin.enabled and not self.jellyfin_ok
+            await asyncio.sleep(30 if waiting_for_jellyfin else 300)
             self.cleanup()
             # An external disk that was plugged back in, or space that was freed outside Teleflix.
             self.requeue(("no_disk", "no_space"))
+
+    async def sync_jellyfin(self):
+        """What was watched to the end in a Jellyfin app counts as watched here too."""
+        if not (self.jellyfin and self.jellyfin.enabled):
+            return
+        self.jellyfin_ok = await self.jellyfin.ping()
+        if not self.jellyfin_ok:
+            return
+        played = await self.jellyfin.played_paths()
+        for item in list(self.items.values()):
+            path = self.path(item["id"])
+            if path and os.path.realpath(path) in played:
+                self.mark_watched(item["id"])
+        if self.refresh_due:
+            self.refresh_due = False
+            await self.jellyfin.refresh()
 
     async def _worker(self):
         while True:
@@ -278,6 +364,10 @@ class Downloads:
                 if not queued:
                     break
                 await self._download(queued[0])
+                if self.refresh_due and self.jellyfin and self.jellyfin.enabled:
+                    # New files show up in Jellyfin apps right away, not at its next scan.
+                    self.refresh_due = False
+                    await self.jellyfin.refresh()
 
     async def _download(self, item: dict):
         vid = item["id"]
@@ -293,6 +383,7 @@ class Downloads:
             return
         final = folder / item["file"]
         part = folder / (item["file"] + ".part")
+        final.parent.mkdir(parents=True, exist_ok=True)
         already = part.stat().st_size if part.exists() else 0
         if item["size"] and not self._make_room(item, max(0, item["size"] - already)):
             item["status"] = "no_space"
@@ -324,6 +415,7 @@ class Downloads:
                             self.state.save()
             os.replace(part, final)
             item["status"] = "done"
+            self.refresh_due = True
             item["finished"] = time.time()
         except asyncio.CancelledError:
             raise
@@ -350,7 +442,7 @@ class Downloads:
         vid = item["id"]
         folder = self._dir(item)
         telegram = self.telegram()
-        thumb = folder / f"{safe_name(vid)}.thumb.jpg"
+        thumb = folder / self._thumb_name(item)
         if not thumb.exists():
             try:
                 data = await telegram.thumbnail(vid)
@@ -358,7 +450,7 @@ class Downloads:
                     thumb.write_bytes(data)
             except Exception:
                 pass
-        poster = folder / f"{safe_name(vid)}.poster.jpg"
+        poster = folder / self._poster_name(item)
         url = item.get("poster_url")
         if url and url.startswith("https://") and not poster.exists():
             try:
@@ -397,4 +489,7 @@ class Downloads:
             "settings": self.settings,
             "locations": self.locations(),
             "choices": {"auto_delete_hours": AUTO_DELETE_CHOICES, "limit_gb": LIMIT_CHOICES},
+            "jellyfin": bool(self.jellyfin and self.jellyfin.enabled),
+            "jellyfin_ok": self.jellyfin_ok,
+            "library": str(folder),
         }
