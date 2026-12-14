@@ -115,3 +115,11 @@ def test_short_hebrew_episode_marks_and_leading_quality():
         parsed = parse_name(name)
         assert (parsed["title"], parsed["season"], parsed["episode"], parsed["kind"]) == ("ספיידרמן", season, episode, "series")
     assert parse_name("עוצמה 1080p")["kind"] == "movie"
+
+
+def test_more_episode_forms():
+    for name, season, episode in [("Show S01 EP02", 1, 2), ("שיש פרק 7 עונה 5", 5, 7), ("Show Season 2 Ep 3", 2, 3)]:
+        parsed = parse_name(name)
+        assert (parsed["season"], parsed["episode"]) == (season, episode), name
+    parsed = parse_name("480p.mp4", "ספיידרמן ע2 פ3")
+    assert (parsed["title"], parsed["season"], parsed["episode"]) == ("ספיידרמן", 2, 3)

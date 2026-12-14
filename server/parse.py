@@ -19,11 +19,13 @@ NOISE = re.compile(
 LEADING_NOISE = re.compile(r"^(?:[\s\[\(\-_.|]*(?:" + NOISE.pattern + r")[\s\]\)\-_.|]*)+", re.IGNORECASE)
 
 EPISODE_PATTERNS = [
-    re.compile(r"\bS(?P<s>\d{1,2})[ ._-]*E(?P<e>\d{1,3})\b", re.IGNORECASE),
+    re.compile(r"\bS(?P<s>\d{1,2})[ ._-]*EP?[ ._-]*(?P<e>\d{1,3})\b", re.IGNORECASE),
     re.compile(r"\b(?P<s>\d{1,2})x(?P<e>\d{2,3})\b", re.IGNORECASE),
-    re.compile(r"\bSeason[ ._-]*(?P<s>\d{1,2})[ ._-]*Episode[ ._-]*(?P<e>\d{1,3})\b", re.IGNORECASE),
+    re.compile(r"\bSeason[ ._-]*(?P<s>\d{1,2})[ ,._-]*(?:Episode|Ep)[ ._-]*(?P<e>\d{1,3})\b", re.IGNORECASE),
     # "עונה 5 פרק 7", "ע5 פ7", "ע'5 פ'7", "ע5פ7".
     re.compile(r"(?<![^\W\d_])(?:עונה|ע)['׳\"]?[ ._-]*(?P<s>\d{1,2})[ ,._-]*(?:פרק|פ)['׳\"]?[ ._-]*(?P<e>\d{1,3})(?!\d)"),
+    # "פרק 7 עונה 5", "פ7 ע5": episode first.
+    re.compile(r"(?<![^\W\d_])(?:פרק|פ)['׳\"]?[ ._-]*(?P<e>\d{1,3})[ ,._-]*(?:עונה|ע)['׳\"]?[ ._-]*(?P<s>\d{1,2})(?!\d)"),
     re.compile(r"\bEP?(?P<e>\d{1,3})\b(?P<s>)", re.IGNORECASE),
     re.compile(r"פרק[ ._-]*(?P<e>\d{1,3})(?P<s>)"),
 ]
@@ -73,7 +75,8 @@ def title_key(title: str) -> str:
 def parse_name(file_name: str | None, caption: str | None = None) -> dict:
     """Return {title, key, year, season, episode, kind} for a video message."""
     source = EXTENSION.sub("", (file_name or "").strip())
-    if not source or GENERIC_NAME.fullmatch(source):
+    # A file named only "480p" or "video_123" says nothing: the caption names it.
+    if not source or GENERIC_NAME.fullmatch(source) or not LEADING_NOISE.sub("", source).strip(" -_.|()[]"):
         source = _first_line(caption or "") or source
     source = EXTENSION.sub("", source)
     while True:

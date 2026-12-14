@@ -382,7 +382,7 @@ select {
 .card .card-actions .card-action[data-mylist] { opacity: .9; }
 .section.page { padding-top: 18px; }
 
-@media (max-width: 1100px) and (min-width: 641px) {
+@media (max-width: 860px) and (min-width: 641px) {
   .tabs svg { display: block; }
   .tabs span { display: none; }
 }
