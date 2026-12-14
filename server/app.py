@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from . import catalog as catalog_module
-from .bots import SearchBots
+from .bots import BUILTIN_BOTS, SearchBots
 from .catalog import Catalog
 from .downloads import Downloads
 from .jellyfin import Jellyfin
@@ -99,7 +99,9 @@ async def lifespan(app: FastAPI):
     if not api_id.isdigit() or not api_hash:
         raise SystemExit("Fill TELEGRAM_API_ID and TELEGRAM_API_HASH in the .env file (see README).")
     telegram = Telegram(str(DATA / "shaystime"), int(api_id), api_hash)
-    bots = os.environ.get("SEARCH_BOTS", "Eliamra111bot").replace(",", " ").split()
+    # The search bots, plus any added in .env. SEARCH_BOTS=off searches only the account's chats.
+    extra = os.environ.get("SEARCH_BOTS", "").replace(",", " ").replace("@", "").split()
+    bots = [] if extra == ["off"] else list(dict.fromkeys(BUILTIN_BOTS + extra))
     if bots:
         telegram.bots = SearchBots(telegram, bots, DATA / "bot_files.json")
     # Telethon creates the session file before anyone logs in, so ask Telegram itself.

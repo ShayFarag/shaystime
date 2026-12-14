@@ -112,3 +112,14 @@ def test_playing_a_result_from_an_earlier_page(tmp_path):
     again = SearchBots(FakeTelegram(chat), ["Eliamra111bot"], tmp_path / "bot_files.json")
     assert asyncio.run(again.resolve(first_page["id"])) == real
     assert chat.messages[-1] is sent
+
+
+def test_answers_read_from_buttons_without_length_and_from_links():
+    from server.bots import _links, _results
+    plain = SimpleNamespace(buttons=[[button("🎬 Inception 2010 1080p", b"a")], [button("הבא ➡", b"n")], [button("1/5", b"p")]], message="", entities=None)
+    assert [b.text for b in _results(plain)] == ["🎬 Inception 2010 1080p"]
+    timed = SimpleNamespace(buttons=[[button("🎬 המפגש (116 דק')", b"a")], [button("🔎 חיפוש חדש", b"s")]], message="", entities=None)
+    assert [b.text for b in _results(timed)] == ["🎬 המפגש (116 דק')"]
+    text = "1. Inception 1080p t.me/moviesil/123\n2. Dune https://t.me/somebot?start=abc_1"
+    linked = SimpleNamespace(buttons=None, message=text, entities=None)
+    assert [u for u, _ in _links(linked)] == ["t.me/moviesil/123", "https://t.me/somebot?start=abc_1"]
