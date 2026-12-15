@@ -1496,8 +1496,11 @@ async function playVideo(id) {
   const info = describe(id);
   playing = { id, query: current.query || resumeIndex[id]?.query || "", ...info };
   const video = $("#video");
-  $("#playerTitle").textContent = [info.title, info.subtitle].filter(Boolean).join(" · ");
+  $("#playerTitle").innerHTML = `<b>${esc(info.title || "")}</b>${info.subtitle ? `<small>${esc(info.subtitle)}</small>` : ""}`;
   $("#playerNext").hidden = !info.next;
+  $("#upNext").hidden = true;
+  upNextDismissed = false;
+  $("#playerLoading").hidden = false;
   $("#playerError").hidden = true;
   $("#player").hidden = false;
   document.body.style.overflow = "hidden";
@@ -1573,7 +1576,66 @@ function idle() {
   const player = $("#player");
   player.classList.remove("idle");
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => !$("#video").paused && player.classList.add("idle"), 3000);
+  idleTimer = setTimeout(() => !$("#video").paused && !seeking && player.classList.add("idle"), 3500);
+}
+
+/* ---------- player controls ---------- */
+
+let seeking = false;
+let upNextDismissed = false;
+
+function clock(sec) {
+  if (!isFinite(sec) || sec < 0) sec = 0;
+  sec = Math.floor(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s2 = String(sec % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s2}` : `${m}:${s2}`;
+}
+
+function paintPlayer() {
+  const video = $("#video");
+  const d = video.duration;
+  const player = $("#player");
+  player.classList.toggle("paused", video.paused);
+  if (!isFinite(d) || !d) return;
+  if (!seeking) {
+    $("#playerSeek").value = Math.round((video.currentTime / d) * 1000);
+    $("#playerTime").textContent = clock(video.currentTime);
+  }
+  $("#playerSeek").style.setProperty("--fill", `${(+$("#playerSeek").value / 10).toFixed(2)}%`);
+  $("#playerLeft").textContent = "−" + clock(d - video.currentTime);
+  const b = video.buffered;
+  let end = 0;
+  for (let i = 0; i < b.length; i++) if (b.start(i) <= video.currentTime + 1) end = Math.max(end, b.end(i));
+  $("#playerBuffered").style.width = `${Math.min(100, (end / d) * 100)}%`;
+  // Netflix-style "next episode" card near the end.
+  const left = d - video.currentTime;
+  const card = $("#upNext");
+  if (playing?.next && !upNextDismissed && d > 60 && left <= 20 && left > 0) {
+    if (card.hidden) {
+      $("#upNextName").textContent = playing.nextSubtitle || "הפרק הבא";
+      card.hidden = false;
+    }
+    $("#upNextFill").style.width = `${Math.min(100, ((20 - left) / 20) * 100)}%`;
+  } else if (!card.hidden) card.hidden = true;
+}
+
+function skip(by) {
+  const video = $("#video");
+  if (!isFinite(video.duration)) return;
+  video.currentTime = Math.max(0, Math.min(video.duration - 0.5, video.currentTime + by));
+  const tip = document.createElement("div");
+  tip.className = `skip-tip ${by < 0 ? "back" : "fwd"}`;
+  tip.textContent = `${by < 0 ? "−" : "+"}${Math.abs(by)} שנ׳`;
+  $("#player").append(tip);
+  setTimeout(() => tip.remove(), 700);
+  idle();
+}
+
+function togglePlay() {
+  const video = $("#video");
+  if (video.paused) video.play().catch(() => {});
+  else video.pause();
+  idle();
 }
 
 /* ---------- PIN ---------- */
@@ -1972,6 +2034,85 @@ $("#errCopy").onclick = async () => {
   }
 };
 $("#video").addEventListener("timeupdate", () => saveProgress(false));
+["timeupdate", "play", "pause", "progress", "loadedmetadata", "durationchange"].forEach((e) => $("#video").addEventListener(e, paintPlayer));
+$("#video").addEventListener("waiting", () => ($("#playerLoading").hidden = false));
+["playing", "canplay", "error"].forEach((e) => $("#video").addEventListener(e, () => ($("#playerLoading").hidden = true)));
+$("#video").addEventListener("pause", idle);
+$("#playerPlay").onclick = togglePlay;
+$("#playerRewind").onclick = () => skip(-10);
+$("#playerForward").onclick = () => skip(10);
+$("#playerSeek").addEventListener("input", () => {
+  seeking = true;
+  const video = $("#video");
+  const at = (+$("#playerSeek").value / 1000) * (video.duration || 0);
+  $("#playerTime").textContent = clock(at);
+  $("#playerSeek").style.setProperty("--fill", `${(+$("#playerSeek").value / 10).toFixed(2)}%`);
+  idle();
+});
+$("#playerSeek").addEventListener("change", () => {
+  const video = $("#video");
+  if (isFinite(video.duration)) video.currentTime = (+$("#playerSeek").value / 1000) * video.duration;
+  seeking = false;
+  idle();
+});
+$("#playerFull").onclick = () => {
+  const video = $("#video"), player = $("#player");
+  if (document.fullscreenElement) return document.exitFullscreen().catch(() => {});
+  if (player.requestFullscreen) player.requestFullscreen().catch(() => video.webkitEnterFullscreen?.());
+  else video.webkitEnterFullscreen?.();
+};
+if (document.pictureInPictureEnabled || $("#video").webkitSupportsPresentationMode?.("picture-in-picture")) {
+  $("#playerPip").hidden = false;
+  $("#playerPip").onclick = () => {
+    const video = $("#video");
+    if (document.pictureInPictureElement) return document.exitPictureInPicture().catch(() => {});
+    if (video.requestPictureInPicture) video.requestPictureInPicture().catch(() => {});
+    else video.webkitSetPresentationMode?.("picture-in-picture");
+  };
+}
+if (window.WebKitPlaybackTargetAvailabilityEvent) {
+  $("#video").addEventListener("webkitplaybacktargetavailabilitychanged", (e) => {
+    $("#playerAirplay").hidden = e.availability !== "available";
+  });
+  $("#playerAirplay").onclick = () => $("#video").webkitShowPlaybackTargetPicker();
+}
+$("#upNextGo").onclick = () => playing?.next && playVideo(playing.next);
+$("#upNextClose").onclick = () => {
+  upNextDismissed = true;
+  $("#upNext").hidden = true;
+};
+// Tap on the picture: show or hide the controls. Double tap on a side: skip 10 seconds.
+let lastTap = 0, tapTimer, wasIdle = false, tapByMouse = false;
+$("#player").addEventListener("pointerdown", (e) => {
+  wasIdle = $("#player").classList.contains("idle");
+  tapByMouse = e.pointerType === "mouse";
+}, true);
+$("#playerUi").addEventListener("click", (e) => {
+  if (e.target.closest("button, input, a")) return;
+  const now = Date.now();
+  const rect = $("#player").getBoundingClientRect();
+  const x = (e.clientX - rect.left) / rect.width;
+  if (now - lastTap < 300 && (x < 0.35 || x > 0.65)) {
+    clearTimeout(tapTimer);
+    lastTap = 0;
+    skip(x < 0.35 ? -10 : 10);  // left = back, right = forward (like the timeline, which runs left to right)
+    return;
+  }
+  lastTap = now;
+  const hide = !wasIdle && !$("#video").paused;
+  tapTimer = setTimeout(() => {
+    if (tapByMouse) return togglePlay();  // on a computer a click on the picture plays or pauses
+    if (hide) $("#player").classList.add("idle");
+    else idle();
+  }, 280);
+});
+document.addEventListener("keydown", (e) => {
+  if ($("#player").hidden || e.target.closest?.("input:not([type=range]), textarea")) return;
+  if (e.key === " " || e.key === "k") { e.preventDefault(); togglePlay(); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); skip(-10); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); skip(10); }
+  else if (e.key === "f") $("#playerFull").click();
+});
 $("#video").addEventListener("pause", () => saveProgress(true));
 $("#player").addEventListener("mousemove", idle);
 $("#player").addEventListener("touchstart", idle, { passive: true });
