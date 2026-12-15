@@ -116,6 +116,60 @@ function titleCard(t) {
   });
 }
 
+/* A title another profile recommended: who sent it, and ✕ to put it away. */
+function inboxCard(t, from) {
+  return titleCard(t)
+    .replace(/<span class="badge">[^<]*<\/span>/, `<span class="badge from">💌 מ־${esc(from)}</span>`)
+    .replace('<span class="card-actions">', `<span class="card-actions"><span class="card-action" role="button" tabindex="0" data-dismiss="${esc(t.key)}" title="הסר" aria-label="הסר את ההמלצה">✕</span>`);
+}
+
+/* The top of the home page: big pictures that take turns, with dots to pick one. */
+function carouselHtml(list) {
+  return `<div class="hero-carousel" data-at="0">${list
+    .map((t, i) => heroHtml(t).replace('<section class="hero"', `<section class="hero${i === 0 ? " active" : ""}"`))
+    .join("")}<div class="hero-dots">${list
+    .map((_, i) => `<button type="button" class="hero-dot${i === 0 ? " active" : ""}" data-slide="${i}" aria-label="תמונה ${i + 1}"></button>`)
+    .join("")}</div></div>`;
+}
+
+let carouselTimer = null;
+let carouselAt = 0; // Kept when the home page is drawn again while the library is read.
+function startCarousel() {
+  clearInterval(carouselTimer);
+  const box = main.querySelector(".hero-carousel");
+  if (!box) return;
+  const show = (n) => {
+    const slides = box.querySelectorAll(".hero");
+    const at = (n + slides.length) % slides.length;
+    carouselAt = at;
+    box.dataset.at = at;
+    slides.forEach((s, i) => s.classList.toggle("active", i === at));
+    box.querySelectorAll(".hero-dot").forEach((d, i) => d.classList.toggle("active", i === at));
+  };
+  if (carouselAt) show(carouselAt);
+  const tick = () => box.isConnected ? !document.hidden && show(Number(box.dataset.at) + 1) : clearInterval(carouselTimer);
+  carouselTimer = setInterval(tick, 7000);
+  box.querySelector(".hero-dots").onclick = (event) => {
+    const dot = event.target.closest("[data-slide]");
+    if (!dot) return;
+    show(Number(dot.dataset.slide));
+    clearInterval(carouselTimer);
+    carouselTimer = setInterval(tick, 9000);
+  };
+  // A swipe moves to the next or previous picture.
+  let startX = null;
+  box.addEventListener("touchstart", (e) => (startX = e.touches[0].clientX), { passive: true });
+  box.addEventListener("touchend", (e) => {
+    if (startX === null) return;
+    const dx = e.changedTouches[0].clientX - startX;
+    startX = null;
+    if (Math.abs(dx) < 50) return;
+    show(Number(box.dataset.at) + (dx < 0 ? -1 : 1)); // Right to left: swiping left goes back.
+    clearInterval(carouselTimer);
+    carouselTimer = setInterval(tick, 9000);
+  });
+}
+
 let homeTimer = null;
 
 async function showHome() {
@@ -135,7 +189,9 @@ async function showHome() {
     : `<div class="offline">אין כרגע חיבור לטלגרם. ההורדות שלכם זמינות לצפייה.</div>`;
   const ready = home.downloads.filter((i) => i.status === "done").reverse();
   const hero = byKey[browse.hero];
-  if (hero) html += heroHtml(hero);
+  const heroes = (browse.heroes || []).map((k) => byKey[k]).filter(Boolean);
+  if (heroes.length > 1) html += carouselHtml(heroes);
+  else if (hero) html += heroHtml(hero);
   if (browse.scanning && browse.titles.length < 20) {
     const progress = browse.chats_total ? ` (${browse.chats_done} מתוך ${browse.chats_total} ערוצים וקבוצות)` : "";
     html += `<div class="scanning"><span class="dot"></span>מכינים את הספרייה מהערוצים שלך${progress}…</div>`;
@@ -175,7 +231,8 @@ async function showHome() {
   browse.rows.forEach((row, i) => {
     const titles = row.keys.map((k) => byKey[k]).filter(Boolean);
     const heading = row.more ? `<a href="${row.more}">${esc(row.name)} ›</a>` : esc(row.name);
-    if (titles.length) html += `<section class="section"><h2>${heading}</h2><div class="row">${titles.map(titleCard).join("")}</div></section>`;
+    const cards = row.inbox ? titles.map((t) => inboxCard(t, row.from[t.key])) : titles.map(titleCard);
+    if (titles.length) html += `<section class="section${row.inbox ? " inbox" : ""}"><h2>${heading}</h2><div class="row">${cards.join("")}</div></section>`;
     if (i === 0 && browse.shelves?.length) html += shelvesHtml(browse.shelves);
   });
   if (home.recent.length) {
@@ -191,6 +248,7 @@ async function showHome() {
       <p>חפשו כמו בטלגרם. כל הסרטונים מהערוצים והקבוצות שלכם יופיעו כאן כספרייה.</p></div>`;
   }
   main.innerHTML = html;
+  startCarousel();
   if (document.activeElement !== $("#searchInput")) $("#searchInput").value = ""; // Not while typing.
   home.continue.forEach((p) => (resumeIndex[p.id] = p));
   // While the channels are still being read, add what has arrived (only if nothing is open).
@@ -709,7 +767,7 @@ async function showSearch(query, openKey) {
   if (!titles.length) {
     main.innerHTML = current.more
       ? `<div class="spinner"></div><p class="empty" style="padding-top:0">לא נמצא בערוצים. מחפש בבוטים…</p>`
-      : `<div class="empty"><h2>לא נמצאו סרטונים</h2><p>נסו שם אחר, באנגלית או בעברית.</p></div>`;
+      : `<div class="empty"><h2>לא נמצאו סרטונים</h2>${maybeHtml(current.maybe)}<p>נסו שם אחר, באנגלית או בעברית.</p></div>`;
     if (current.more) addBotResults(query);
     return;
   }
@@ -719,6 +777,10 @@ async function showSearch(query, openKey) {
     </section>`;
   if (openKey) openTitle(openKey);
   if (current.more) addBotResults(query);
+}
+
+function maybeHtml(name) {
+  return name ? `<p class="maybe">אולי התכוונת ל<a href="#/search/${encodeURIComponent(name)}"><bdi>${esc(name)}</bdi></a>?</p>` : "";
 }
 
 // The search bots answer slowly: their results are added when they arrive.
@@ -804,6 +866,7 @@ async function openTitle(key, season) {
       <div class="row-buttons">
         <button class="btn primary" data-play-title="${esc(t.key)}">${esc(resume.label)}</button>
         ${listButton(t.key)}
+        ${profiles.length > 1 ? `<button class="btn" data-recommend="${esc(t.key)}">↗ המלצה</button>` : ""}
         ${t.kind === "movie" ? dlButton(t.versions[0], titleInfo(t)).replace('class="dl"', 'class="btn dl"') : ""}
       </div>
       ${t.meta?.overview ? `<p class="overview">${esc(t.meta.overview)}</p>` : ""}
@@ -846,13 +909,56 @@ async function openTitle(key, season) {
         .map((c) => titleCard(c).replace('class="card', c.key === t.key ? 'class="card is-current' : 'class="card'))
         .join("")}</div>`;
   }
-  body += `</div>`;
+  body += `<div class="like-this" id="likeThis"></div></div>`;
   $("#titleBody").innerHTML = body;
+  loadLikeThis(t.key);
+  if ($("#titleModal").hidden && !titleInHistory) {
+    // The phone's back gesture (and a home-screen app, which has no back button) closes the title.
+    history.pushState({ title: true }, "");
+    titleInHistory = true;
+  }
   $("#titleModal").hidden = false;
   $("#titleModal").dataset.key = key;
   document.body.style.overflow = "hidden";
   const select = $("#seasonSelect");
   if (select) select.onchange = () => openTitle(key, Number(select.value));
+}
+
+/* "More like this" under the title, like on Netflix. */
+async function loadLikeThis(key) {
+  const answer = await api(`/api/like?key=${encodeURIComponent(key)}`).catch(() => null);
+  const box = $("#likeThis");
+  if (!answer?.titles.length || !box || $("#titleModal").dataset.key !== key) return;
+  const known = new Set(current.titles.map((t) => t.key));
+  current.titles = current.titles.concat(answer.titles.filter((t) => !known.has(t.key)));
+  box.innerHTML = `<div class="season-bar"><h3>עוד כמו זה</h3></div><div class="grid like-grid">${answer.titles.map(titleCard).join("")}</div>`;
+}
+
+/* One profile recommends a title to another: it waits on their home page. */
+function recommendPicker(key) {
+  const others = profiles.filter((p) => p.id !== profileId());
+  const old = $("#recommendPicker");
+  if (old) return old.remove();
+  const box = document.createElement("div");
+  box.id = "recommendPicker";
+  box.className = "recommend-picker";
+  box.innerHTML = `<div class="small">למי להמליץ?</div><div class="recommend-people">${others
+    .map((p) => `<button type="button" class="recommend-person" data-to="${esc(p.id)}">${avatar(p, "small")}<span>${esc(p.name)}</span></button>`)
+    .join("")}</div>`;
+  box.addEventListener("click", async (event) => {
+    const person = event.target.closest("[data-to]");
+    if (!person) return;
+    event.stopPropagation();
+    const to = profiles.find((p) => p.id === person.dataset.to);
+    try {
+      await api("/api/recommend", { method: "POST", body: JSON.stringify({ to: to.id, key }) });
+      toast(`ההמלצה נשלחה ל${to.name} 🍿`);
+      box.remove();
+    } catch (_) {
+      toast("לא הצלחתי לשלוח. נסו שוב.");
+    }
+  });
+  $("#titleBody .row-buttons").after(box);
 }
 
 function titleInfo(t) {
@@ -864,10 +970,54 @@ function episodeInfo(t, season, episode) {
   return { ...titleInfo(t), subtitle: `עונה ${season} · פרק ${episode}`, season, episode };
 }
 
+let titleInHistory = false;
 function closeTitle() {
+  if (titleInHistory && !$("#titleModal").hidden) return history.back(); // popstate hides it.
+  hideTitle();
+}
+
+function hideTitle() {
+  titleInHistory = false;
   $("#titleModal").hidden = true;
   document.body.style.overflow = "";
 }
+
+window.addEventListener("popstate", () => {
+  if (titleInHistory) hideTitle();
+});
+
+/* Back: in the app, not only in the browser (a home-screen app has no back button). */
+let pagesVisited = 0;
+$("#backButton").onclick = () => {
+  if (!$("#titleModal").hidden) return closeTitle();
+  const before = location.hash;
+  if (pagesVisited > 0) {
+    pagesVisited -= 2; // The hashchange that follows counts one again.
+    history.back();
+    setTimeout(() => location.hash === before && (location.hash = "#/"), 350); // Nothing to go back to.
+  } else location.hash = "#/";
+};
+
+/* The highlight slides from tab to tab. */
+function moveTabMarker() {
+  const nav = $(".tabs");
+  if (!nav) return;
+  let marker = nav.querySelector(".tab-marker");
+  if (!marker) {
+    marker = document.createElement("span");
+    marker.className = "tab-marker";
+    nav.prepend(marker);
+  }
+  requestAnimationFrame(() => {
+    const active = nav.querySelector("a.active");
+    if (!active) return (marker.style.opacity = "0");
+    marker.style.opacity = "1";
+    marker.style.width = `${active.offsetWidth}px`;
+    marker.style.height = `${active.offsetHeight}px`;
+    marker.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
+  });
+}
+window.addEventListener("resize", () => moveTabMarker());
 
 /* ---------- playing ---------- */
 
@@ -1240,7 +1390,7 @@ $("#profiles").addEventListener("click", (event) => {
 
 document.addEventListener("click", (event) => {
   const el = event.target.closest(
-    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close]"
+    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close],[data-recommend],[data-dismiss]"
   );
   if (!el) {
     if (event.target === $("#titleModal")) closeTitle();
@@ -1287,6 +1437,14 @@ document.addEventListener("click", (event) => {
   else if (d.playTitle) playTitle(d.playTitle);
   else if (d.resume) playVideo(d.resume);
   else if (d.mylist) toggleMyList(d.mylist);
+  else if (d.recommend) recommendPicker(d.recommend);
+  else if (d.dismiss) {
+    api("/api/recommend/dismiss", { method: "POST", body: JSON.stringify({ key: d.dismiss }) }).catch(() => {});
+    const card = el.closest(".card");
+    const row = card?.closest(".section");
+    card?.remove();
+    if (row && !row.querySelector(".card")) row.remove();
+  }
   else if (d.close !== undefined) closeTitle();
   else if (d.search) {
     const target = `#/search/${encodeURIComponent(d.search)}`;
@@ -1331,15 +1489,17 @@ async function suggest() {
   const q = $("#searchInput").value.trim();
   const box = $("#suggest");
   if (q.length < 2) return (box.hidden = true);
-  const found = (await api(`/api/suggest?q=${encodeURIComponent(q)}`).catch(() => ({ titles: [] }))).titles;
+  const answer = await api(`/api/suggest?q=${encodeURIComponent(q)}`).catch(() => ({ titles: [] }));
+  const found = answer.titles;
   if ($("#searchInput").value.trim() !== q) return;
   box.innerHTML =
+    (answer.maybe ? `<button type="button" class="suggestion maybe" data-maybe="${esc(answer.maybe)}">אולי התכוונת ל<bdi>${esc(answer.maybe)}</bdi>?</button>` : "") +
     found
       .map(
         (t) => `<button type="button" class="suggestion" role="option" data-suggest="${esc(t.key)}">
           <span>${esc(t.meta?.name || t.title)}</span><small>${t.kind === "series" ? `סדרה · ${t.count} פרקים` : esc(String(t.meta?.year || t.year || "סרט"))}</small></button>`
       )
-      .join("") + `<button type="button" class="suggestion more" data-suggest-search>🔎 חיפוש "${esc(q)}" בכל טלגרם</button>`;
+      .join("") + `<button type="button" class="suggestion more" data-suggest-search>🔎 לחפש "${esc(q)}" בכל מקום</button>`;
   box.hidden = false;
 }
 $("#searchInput").addEventListener("input", () => {
@@ -1352,6 +1512,10 @@ $("#suggest").addEventListener("click", (event) => {
   const item = event.target.closest(".suggestion");
   if (!item) return;
   $("#suggest").hidden = true;
+  if (item.dataset.maybe) {
+    $("#searchInput").value = item.dataset.maybe;
+    return $("#searchForm").requestSubmit();
+  }
   if (item.dataset.suggestSearch !== undefined) return $("#searchForm").requestSubmit();
   $("#searchInput").blur();
   openTitle(item.dataset.suggest);
@@ -1389,9 +1553,15 @@ window.addEventListener("pagehide", () => saveProgress(true));
 /* ---------- routing ---------- */
 
 let pendingOpen = null;
-function route() {
-  closeTitle();
+function route(event) {
+  hideTitle();
   const hash = location.hash;
+  if (event) pagesVisited = Math.max(0, pagesVisited + 1);
+  $("#backButton").hidden = !hash || hash === "#/";
+  main.classList.remove("page-in");
+  void main.offsetWidth; // Restarts the page's entrance.
+  main.classList.add("page-in");
+  moveTabMarker();
   document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === (hash || "#/") || (a.getAttribute("href") === "#/" && hash === "")));
   if (hash === "#/settings") showSettings().catch(() => {});
   else if (hash === "#/mylist") showMyList().catch(() => {});
@@ -1425,7 +1595,7 @@ function playIntro() {
   const done = () => intro.isConnected && intro.remove();
   intro.addEventListener("click", done);
   intro.addEventListener("animationend", (event) => event.animationName === "intro-out" && done());
-  setTimeout(done, 4200); // Whatever happens, never in the way for long.
+  setTimeout(done, 6000); // Whatever happens, never in the way for long.
 }
 playIntro();
 
@@ -1452,3 +1622,24 @@ async function start() {
 window.addEventListener("hashchange", route);
 start();
 $("#errClose").onclick = () => ($("#playerError").hidden = true);
+
+/* The search box winks: a new line every few seconds while it is empty and not in use. */
+const WINKS = [
+  "מה רואים הערב?",
+  "רק עוד פרק אחד…",
+  "הפופקורן מוכן 🍿",
+  "לא חייבים לאיית נכון 😉",
+  "עניבה? פיג׳מה? מה רואים?",
+  "סדרה, סרט, משהו טוב…",
+];
+let winkIndex = 0;
+setInterval(() => {
+  const input = $("#searchInput");
+  if (input.value || document.activeElement === input || document.hidden) return;
+  winkIndex = (winkIndex + 1) % WINKS.length;
+  input.classList.add("wink-out");
+  setTimeout(() => {
+    input.placeholder = WINKS[winkIndex];
+    input.classList.remove("wink-out");
+  }, 250);
+}, 5000);

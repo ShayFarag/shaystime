@@ -20,6 +20,8 @@ from fastapi.staticfiles import StaticFiles
 from . import catalog as catalog_module
 from . import categories
 from . import tvlibrary
+from . import foryou
+from . import spelling
 from .bots import BUILTIN_BOTS, SearchBots
 from .found import Found
 from .catalog import Catalog
@@ -76,10 +78,14 @@ class State:
                 "p1": {k: self.data.get(k, empty) for k, empty in (("progress", {}), ("mylist", []), ("recent", []))},
                 "p2": {"progress": {}, "mylist": [], "recent": []},
             }
+        return self.data["people"].setdefault(self.profile_id(request), {"progress": {}, "mylist": [], "recent": []})
+
+    def profile_id(self, request: Request) -> str:
+        if not self.data.get("profiles"):
+            self.person(request)
         wanted = request.headers.get("x-profile") or request.query_params.get("profile")
         ids = [p["id"] for p in self.data["profiles"]]
-        pid = wanted if wanted in ids else ids[0]
-        return self.data["people"].setdefault(pid, {"progress": {}, "mylist": [], "recent": []})
+        return wanted if wanted in ids else ids[0]
 
     def save(self):
         tmp = self.path.with_suffix(".tmp")
@@ -221,7 +227,9 @@ async def search(request: Request, q: str, bots: int = 0):
             refreshing.add(query.lower())
             asyncio.create_task(refresh_search(query))
         more = bool(telegram.bots) and not known.get("bots") and telegram.connected()
-        return {"query": query, "titles": await titles_for(query, known["videos"]), "more": more, "remembered": True}
+        titles = await titles_for(query, known["videos"])
+        maybe = None if titles or more else await did_you_mean(query)
+        return {"query": query, "titles": titles, "more": more, "remembered": True, "maybe": maybe}
     if not telegram.connected():
         local = await titles_for(query, [])
         if local:
@@ -235,7 +243,16 @@ async def search(request: Request, q: str, bots: int = 0):
     else:
         videos = await telegram.search(query)
         found.put(query, videos, bots=False)
-    return {"query": query, "titles": await titles_for(query, videos), "more": bool(telegram.bots) and not bots}
+    titles = await titles_for(query, videos)
+    more = bool(telegram.bots) and not bots
+    return {"query": query, "titles": titles, "more": more, "maybe": None if titles or more else await did_you_mean(query)}
+
+
+async def did_you_mean(query: str) -> str | None:
+    """The name in the library, or found before, closest to a search that found nothing."""
+    titles = await library_titles() + (await found_titles())["titles"]
+    names = {n for t in titles for n in (t["title"], (t.get("meta") or {}).get("name"), (t.get("meta") or {}).get("original")) if n}
+    return await asyncio.get_running_loop().run_in_executor(None, spelling.closest, query, names)
 
 
 @app.get("/api/found")
@@ -414,18 +431,49 @@ def reading_status() -> dict:
 
 
 @app.get("/api/browse")
-async def browse():
+async def browse(request: Request):
     """The home page rows. Answers at once with what is known; missing posters arrive later."""
     titles = await library_titles()
     rows = catalog_module.rows(titles)
     rows[1:1] = shelf_rows(titles)
+    rows[0:0] = personal_rows(state.person(request), titles)
     shown = {k for row in rows for k in row["keys"]}
     on_home = [t for t in titles if t["key"] in shown]
     want_posters(on_home)
-    with_picture = [t for t in on_home[:12] if t["meta"] and t["meta"].get("backdrop")]
+    with_picture = [t for t in on_home if t["meta"] and t["meta"].get("backdrop") and t["meta"].get("overview")]
+    with_picture = with_picture or [t for t in on_home[:12] if t["meta"] and t["meta"].get("backdrop")]
     hero = (with_picture or on_home or [None])[0]
-    return {"titles": on_home, "rows": rows, "hero": hero["key"] if hero else None,
+    # The big pictures at the top take turns, like on the Apple TV: a different few every day.
+    day = int(time.time() // 86400)
+    heroes = with_picture[:1] + sorted(with_picture[1:], key=lambda t: hash((t["key"], day)))[:5]
+    return {"titles": on_home, "rows": rows, "hero": hero["key"] if hero else None, "heroes": [t["key"] for t in heroes],
             "shelves": library_cache.get("shelves") or [], **reading_status()}
+
+
+def personal_rows(person: dict, titles: list[dict]) -> list[dict]:
+    """Rows made for the profile: what others recommended to it, what it would like, and more
+    like the last thing it watched."""
+    by_key = library_cache.get("by_key") or {}
+    rows = []
+    started = {p.get("key") for p in (person.get("progress") or {}).values()}
+    inbox = [r for r in person.get("inbox") or [] if r["key"] in by_key and r["key"] not in started]
+    if inbox:
+        rows.append({"name": "המלצות בשבילך", "keys": [r["key"] for r in inbox], "inbox": True,
+                     "from": {r["key"]: r["from"] for r in inbox}})
+    try:
+        picks = foryou.for_you(person, titles)
+        if len(picks) >= 4:
+            rows.append({"name": "מומלץ בשבילך", "keys": picks})
+        last = foryou.last_watched(person, by_key)
+        if last:
+            seen_keys = {p.get("key") for p in (person.get("progress") or {}).values()}
+            similar = foryou.like(by_key[last], titles, skip=seen_keys)
+            if len(similar) >= 4:
+                name = (by_key[last].get("meta") or {}).get("name") or by_key[last]["title"]
+                rows.append({"name": f"כי צפית ב{name}", "keys": similar})
+    except Exception as error:  # Never let a guess break the home page.
+        print(f"Could not make the personal rows: {error!r}")
+    return rows
 
 
 # Shelves that get a row of their own on the home page: two always, two more that change daily.
@@ -519,7 +567,7 @@ async def suggest(q: str):
             out.append(card(t))
             if len(out) >= 8:
                 break
-    return {"titles": out}
+    return {"titles": out, "maybe": None if out else await did_you_mean(q)}
 
 
 @app.get("/api/settings")
@@ -805,6 +853,45 @@ async def forget_progress(request: Request, vid: str, key: str = ""):
             p["hidden"] = True
     state.save()
     return {"ok": True}
+
+
+@app.post("/api/recommend")
+async def recommend(request: Request):
+    """One profile tells another: "you should watch this". The note waits on the other
+    profile's home page until it is watched or dismissed."""
+    body = await request.json()
+    me_id = state.profile_id(request)
+    to = str(body.get("to") or "")
+    key = str(body.get("key") or "")
+    if to == me_id or not any(p["id"] == to for p in state.data["profiles"]) or not key:
+        raise HTTPException(400)
+    sender = next(p["name"] for p in state.data["profiles"] if p["id"] == me_id)
+    person = state.data["people"].setdefault(to, {"progress": {}, "mylist": [], "recent": []})
+    inbox = [r for r in person.get("inbox") or [] if r["key"] != key]
+    person["inbox"] = [{"key": key, "from": sender, "at": time.time()}] + inbox[:29]
+    state.save()
+    return {"ok": True}
+
+
+@app.post("/api/recommend/dismiss")
+async def dismiss_recommendation(request: Request):
+    key = str((await request.json()).get("key") or "")
+    me = state.person(request)
+    me["inbox"] = [r for r in me.get("inbox") or [] if r["key"] != key]
+    state.save()
+    return {"ok": True}
+
+
+@app.get("/api/like")
+async def more_like(key: str):
+    """'More like this' for the title page."""
+    await library_titles()
+    by_key = library_cache.get("by_key") or {}
+    if key not in by_key:
+        return {"titles": []}
+    titles = [by_key[k] for k in foryou.like(by_key[key], library_cache["titles"])]
+    want_posters(titles)
+    return {"titles": [card(t) for t in titles]}
 
 
 @app.post("/api/mylist")

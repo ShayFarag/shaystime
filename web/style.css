@@ -558,7 +558,7 @@ select {
 /* The opening animation. */
 .intro {
   position: fixed; inset: 0; z-index: 200; background: #050506; display: flex; align-items: center; justify-content: center;
-  overflow: hidden; animation: intro-out .55s ease-in 2.55s forwards; cursor: pointer;
+  overflow: hidden; animation: intro-out .55s ease-in 4.4s forwards; cursor: pointer;
 }
 .intro[hidden] { display: none; }
 .intro-stripes {
@@ -571,8 +571,28 @@ select {
   35% { opacity: .55; transform: translateY(0) skewY(-4deg); }
   100% { opacity: 0; transform: translateY(-6%) skewY(-4deg); }
 }
-.intro-stage { position: relative; text-align: center; animation: intro-zoom .55s ease-in 2.55s forwards; }
-.intro-bow { width: min(46vw, 230px); height: auto; overflow: visible; display: block; margin: 0 auto; }
+.intro-stage { position: relative; text-align: center; animation: intro-zoom .55s ease-in 4.4s forwards; }
+.intro-bow { width: min(46vw, 230px); height: auto; overflow: visible; display: block; margin: 0 auto;
+  transform-origin: 50% 50%; animation: tie-adjust 1.1s cubic-bezier(.4, 0, .2, 1) 1.4s both; }
+/* Someone straightens the tie in the mirror: a tug to one side, to the other, a pull tight, done. */
+@keyframes tie-adjust {
+  0% { transform: none; }
+  18% { transform: rotate(-9deg) translateX(-4px); }
+  38% { transform: rotate(7deg) translateX(3px); }
+  55% { transform: rotate(-3deg) scaleX(.9) scaleY(1.06); }
+  72% { transform: rotate(0) scaleX(1.06) scaleY(.96); }
+  86% { transform: scale(.99); }
+  100% { transform: none; }
+}
+.intro-bow .stud.one, .intro-bow .stud.two { filter: drop-shadow(0 0 0 rgba(196, 154, 69, 0)); }
+.intro-stage::after {
+  /* A glint along the tie once it sits right. */
+  content: ""; position: absolute; left: 50%; top: 0; width: min(46vw, 230px); height: min(21vw, 108px); transform: translateX(-50%);
+  background: linear-gradient(100deg, transparent 35%, rgba(255, 255, 255, .55) 50%, transparent 65%) no-repeat;
+  background-size: 250% 100%; background-position: 120% 0; mix-blend-mode: overlay; pointer-events: none;
+  animation: glint .9s ease-in-out 2.5s both;
+}
+@keyframes glint { from { background-position: 120% 0; } to { background-position: -20% 0; } }
 .intro-bow .wing { transform-box: fill-box; }
 .intro-bow .left { transform-origin: right center; animation: wing-left .7s cubic-bezier(.2, .9, .3, 1.25) .25s both; }
 .intro-bow .right { transform-origin: left center; animation: wing-right .7s cubic-bezier(.2, .9, .3, 1.25) .25s both; }
@@ -587,15 +607,15 @@ select {
   display: flex; justify-content: center; gap: .55em; margin-top: 18px;
 }
 .intro-name span { display: inline-block; animation: name-out .65s cubic-bezier(.2, .8, .2, 1) both; }
-.intro-name .w1 { animation-delay: 1.2s; --from: 60%; }
-.intro-name .w2 { animation-delay: 1.2s; --from: -60%; }
+.intro-name .w1 { animation-delay: 2.2s; --from: 60%; }
+.intro-name .w2 { animation-delay: 2.2s; --from: -60%; }
 @keyframes name-out {
   from { opacity: 0; transform: translateX(var(--from)); letter-spacing: -.1em; filter: blur(6px); }
   to { opacity: 1; transform: none; filter: none; }
 }
 .intro-tag {
   font-family: var(--brand); color: var(--accent-2); font-size: clamp(10px, 2.6vw, 13px); letter-spacing: .5em;
-  margin-top: 14px; animation: tag-in .6s ease-out 1.75s both;
+  margin-top: 14px; animation: tag-in .7s ease-out 2.75s both;
 }
 @keyframes tag-in { from { opacity: 0; transform: translateY(8px); } to { opacity: .85; transform: none; } }
 @keyframes intro-zoom { to { transform: scale(5); opacity: 0; } }
@@ -611,3 +631,127 @@ select {
 .tv-advanced { margin-top: 10px; color: var(--muted); }
 .tv-advanced summary { cursor: pointer; }
 .tv-toggle { display: flex; gap: 8px; align-items: center; margin: 10px 0; color: var(--text); }
+
+/* ---------- Liquid Glass ----------
+   Clear, blurred, a little brighter than what is behind, with a light edge on top. The bars
+   and buttons float above the content; the brand (black, cream, gold) stays. */
+:root {
+  --glass: rgba(38, 38, 46, .42);
+  --glass-strong: rgba(24, 24, 30, .62);
+  --glass-edge: rgba(255, 255, 255, .14);
+  --glass-shine: inset 0 1px 0 rgba(255, 255, 255, .22), inset 0 -1px 0 rgba(255, 255, 255, .04);
+  --glass-blur: blur(22px) saturate(170%);
+}
+.top { background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; isolation: isolate; }
+.top::before {
+  /* The header's glass is its own layer: blur on the header itself would trap the phone's tab bar inside it. */
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(to bottom, rgba(11, 11, 13, .78), rgba(11, 11, 13, .45));
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border-bottom: 1px solid rgba(255, 255, 255, .06);
+}
+.search input {
+  background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+}
+.btn:not(.primary) {
+  background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); border-radius: 999px;
+}
+.btn.primary { border-radius: 999px; box-shadow: 0 6px 18px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .6); }
+.btn { transition: transform .15s, background .2s; }
+.btn:active, .chip:active, .card-action:active { transform: scale(.96); }
+.chip, .tag-chip {
+  background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+}
+.card-action, .close {
+  background: rgba(20, 20, 26, .45); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine);
+  backdrop-filter: blur(14px) saturate(160%); -webkit-backdrop-filter: blur(14px) saturate(160%);
+}
+.modal { background: rgba(0, 0, 0, .45); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.sheet {
+  background: rgba(22, 22, 26, .82); border: 1px solid rgba(255, 255, 255, .08); border-radius: 22px;
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, .7), var(--glass-shine);
+}
+.setting-card, .suggest {
+  background: var(--glass-strong); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+}
+.card { border-radius: 12px; }
+
+/* The back button, on every page but home. */
+.back-button {
+  order: -1; flex: none; width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  color: var(--text); background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine);
+}
+.back-button[hidden] { display: none; }
+
+/* The menu: a glass lens slides to the tab that is open. */
+@media (min-width: 641px) { .tabs { position: relative; } }
+.tab-marker {
+  position: absolute; left: 0; top: 0; border-radius: 999px; pointer-events: none; opacity: 0;
+  background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .16);
+  box-shadow: var(--glass-shine), 0 4px 16px rgba(0, 0, 0, .25);
+  transition: transform .42s cubic-bezier(.3, 1.35, .45, 1), width .42s cubic-bezier(.3, 1.35, .45, 1), opacity .2s;
+}
+.tabs a { z-index: 1; transition: color .25s; }
+.tabs a.active svg { animation: tab-pop .45s cubic-bezier(.3, 1.6, .5, 1); }
+@keyframes tab-pop { 40% { transform: scale(1.25) translateY(-2px); } }
+
+/* Each page comes in: a short rise out of a soft blur. */
+main.page-in > * { animation: page-in .45s cubic-bezier(.2, .8, .2, 1) both; }
+main.page-in > *:nth-child(2) { animation-delay: .04s; }
+main.page-in > *:nth-child(3) { animation-delay: .08s; }
+main.page-in > *:nth-child(n+4) { animation-delay: .12s; }
+@keyframes page-in { from { opacity: 0; transform: translateY(14px); filter: blur(6px); } to { opacity: 1; transform: none; filter: none; } }
+
+@media (max-width: 640px) {
+  /* The tab bar floats above the page like a glass capsule. */
+  .tabs {
+    inset: auto 10px calc(8px + env(safe-area-inset-bottom)) 10px; padding: 6px; border-radius: 999px;
+    background: rgba(28, 28, 34, .5); border: 1px solid var(--glass-edge); border-top: 1px solid rgba(255, 255, 255, .2);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, .55), var(--glass-shine);
+    backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  }
+  .tabs a { border-radius: 999px; padding: 6px 4px; flex: 1; }
+  main { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .back-button { width: 36px; height: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  main.page-in > * { animation: none; }
+  .tab-marker { transition: none; }
+}
+.search input::placeholder { transition: opacity .25s; }
+.search input.wink-out::placeholder { opacity: 0; }
+.maybe { font-size: 1.05rem; }
+.maybe a { color: var(--accent); text-decoration: underline; }
+.suggestion.maybe { color: var(--accent); font-weight: 600; }
+.recommend-picker {
+  margin: 12px 0; padding: 12px 14px; border-radius: 18px;
+  background: var(--glass-strong); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+}
+.recommend-people { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 10px; }
+.recommend-person { display: flex; flex-direction: column; align-items: center; gap: 6px; background: none; border: 0; color: var(--text); font: inherit; cursor: pointer; }
+.recommend-person .avatar { width: 52px; height: 52px; font-size: 1.3rem; }
+.badge.from { background: var(--accent); color: var(--on-accent); }
+.like-grid { margin-top: 6px; }
+
+/* The home page's big pictures take turns (Apple TV style). */
+.hero-carousel { position: relative; display: grid; margin-bottom: 10px; }
+.hero-carousel > .hero {
+  grid-area: 1 / 1; margin-bottom: 0; opacity: 0; visibility: hidden;
+  transition: opacity .9s ease, visibility 0s linear .9s; overflow: hidden;
+}
+.hero-carousel > .hero.active { opacity: 1; visibility: visible; transition: opacity .9s ease; z-index: 1; }
+.hero-carousel > .hero > div { transition: transform .9s cubic-bezier(.2, .8, .2, 1), opacity .9s; transform: translateY(16px); opacity: 0; }
+.hero-carousel > .hero.active > div { transform: none; opacity: 1; transition-delay: .2s; }
+.hero-dots {
+  position: absolute; z-index: 2; bottom: 14px; left: 4vw; display: flex; gap: 6px; padding: 6px 8px; border-radius: 999px;
+  background: rgba(20, 20, 26, .35); border: 1px solid var(--glass-edge);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+}
+.hero-dot { width: 7px; height: 7px; padding: 0; border: 0; border-radius: 999px; background: rgba(255, 255, 255, .4); cursor: pointer; transition: width .35s, background .35s; }
+.hero-dot.active { width: 22px; background: var(--text); }
