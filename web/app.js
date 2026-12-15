@@ -76,19 +76,26 @@ function cardHtml({ poster, title, sub, badge, progress, wide, attrs, actions })
 
 /* ---------- pages ---------- */
 
+/* The big picture at the top, laid out like the Apple TV app: a label, the name, what kind
+   of title it is, and a play button with a round "add to my list" next to it. */
 function heroHtml(top) {
   const resume = top.seasons || top.versions ? resumePoint(top).label : "▶ נגן";
   const backdrop = top.meta?.backdrop || posterOf(top);
+  const names = Object.fromEntries(shelfCache.map((x) => [x.id, x.name]));
+  const kinds = [top.kind === "series" ? (kindName(top) === "תוכנית" ? "תוכנית טלוויזיה" : "סדרה") : "סרט"]
+    .concat((top.tags || []).map((id) => names[id]).filter(Boolean).slice(0, 2));
+  const fresh = typeof top.latest === "number" && Date.now() / 1000 - top.latest < 7 * 86400;
+  const inList = myList.has(top.key);
   return `
-    <section class="hero" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}">
-      <div>
-        <h1>${esc(top.meta?.name || top.title)}</h1>
+    <section class="hero tv-hero" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}">
+      <div class="tv-hero-text">
+        <span class="tv-pill">${fresh ? "חדש" : esc(kindName(top))}</span>
+        <h1><button type="button" class="tv-title" data-open="${esc(top.key)}">${esc(top.meta?.name || top.title)}</button></h1>
+        <div class="tv-kinds">${esc(kinds.join(" · "))}</div>
         <div class="meta-line">${esc(factsText(top))}</div>
-        ${top.meta?.overview ? `<p>${esc(top.meta.overview)}</p>` : ""}
-        <div class="row-buttons">
-          <button class="btn primary" data-play-title="${esc(top.key)}">${esc(resume)}</button>
-          ${listButton(top.key)}
-          <button class="btn" data-open="${esc(top.key)}">ⓘ פרטים</button>
+        <div class="tv-buttons">
+          <button class="btn primary tv-play" data-play-title="${esc(top.key)}">${esc(resume)}</button>
+          <button class="round-btn${inList ? " on" : ""}" data-mylist="${esc(top.key)}" title="${inList ? "הסר מהרשימה שלי" : "הוסף לרשימה שלי"}" aria-label="${inList ? "הסר מהרשימה שלי" : "הוסף לרשימה שלי"}">${inList ? "✓" : "＋"}</button>
         </div>
       </div>
     </section>`;
@@ -126,7 +133,7 @@ function inboxCard(t, from) {
 /* The top of the home page: big pictures that take turns, with dots to pick one. */
 function carouselHtml(list) {
   return `<div class="hero-carousel" data-at="0">${list
-    .map((t, i) => heroHtml(t).replace('<section class="hero"', `<section class="hero${i === 0 ? " active" : ""}"`))
+    .map((t, i) => heroHtml(t).replace('<section class="hero tv-hero"', `<section class="hero tv-hero${i === 0 ? " active" : ""}"`))
     .join("")}<div class="hero-dots">${list
     .map((_, i) => `<button type="button" class="hero-dot${i === 0 ? " active" : ""}" data-slide="${i}" aria-label="תמונה ${i + 1}"></button>`)
     .join("")}</div></div>`;
@@ -188,6 +195,7 @@ async function showHome() {
     ? ""
     : `<div class="offline">אין כרגע חיבור לטלגרם. ההורדות שלכם זמינות לצפייה.</div>`;
   const ready = home.downloads.filter((i) => i.status === "done").reverse();
+  if (browse.shelves) shelfCache = browse.shelves;
   const hero = byKey[browse.hero];
   const heroes = (browse.heroes || []).map((k) => byKey[k]).filter(Boolean);
   if (heroes.length > 1) html += carouselHtml(heroes);
@@ -553,7 +561,7 @@ async function refreshDownloads() {
   dl = Object.fromEntries(data.items.map((i) => [i.id, i]));
   dlFree = data.free;
   dlSummary = data;
-  document.querySelectorAll("[data-dl]").forEach((b) => (b.innerHTML = dlLabel(b.dataset.dl)));
+  document.querySelectorAll("[data-dl]").forEach((b) => (b.innerHTML = b.classList.contains("ep-dl") ? dlIcon(b.dataset.dl) : dlLabel(b.dataset.dl)));
   const active = data.items.filter((i) => ["queued", "downloading"].includes(i.status)).length;
   $("#dlCount").textContent = active;
   $("#dlCount").hidden = !active;
@@ -847,6 +855,43 @@ async function fullTitle(key) {
   return whole;
 }
 
+const ICONS = {
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m9.5 16.6-4.6-4.6-1.4 1.4 6 6 11-11-1.4-1.4z"/></svg>',
+  send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M21 3 3 10.5l7 2.5m11-10-7.8 18L10 13m11-10L10 13"/></svg>',
+  download: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M11 3h2v10.2l3.6-3.6 1.4 1.4-6 6-6-6 1.4-1.4 3.6 3.6zM4 19h16v2H4z"/></svg>',
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>',
+};
+
+/* "4K" or "HD" for the best copy, like the badges on Netflix. */
+function qualityBadge(t) {
+  const v = t.kind === "movie" ? t.versions[0] : t.seasons?.[0]?.episodes?.[0]?.versions?.[0];
+  const q = parseInt(v?.quality || "", 10);
+  return q >= 2000 ? "4K" : q >= 720 ? "HD" : "";
+}
+
+function titleFacts(t) {
+  const year = t.meta?.year || t.year;
+  const parts = [];
+  if (year) parts.push(`<span>${esc(String(year))}</span>`);
+  if (t.meta?.rating) parts.push(`<span class="box">★ ${esc(String(t.meta.rating))}</span>`);
+  if (t.kind === "series") parts.push(`<span>${t.seasons.length > 1 ? `${t.seasons.length} עונות` : `${t.count} פרקים`}</span>`);
+  else if (t.versions[0]?.duration) parts.push(`<span>${esc(duration(t.versions[0].duration))}</span>`);
+  const q = qualityBadge(t);
+  if (q) parts.push(`<span class="box">${q}</span>`);
+  return parts.join("");
+}
+
+function iconAction(attrs, icon, label) {
+  return `<button type="button" class="icon-action" ${attrs}>${icon}<span>${label}</span></button>`;
+}
+
+function listAction(key) {
+  return iconAction(`data-mylist="${esc(key)}"`, myList.has(key) ? ICONS.check : ICONS.plus, "הרשימה שלי");
+}
+
+/* The title page, laid out like Netflix's: picture, name, two wide buttons, the story, a row
+   of small actions, then tabs for the episodes and for similar titles. */
 async function openTitle(key, season) {
   const page = location.hash;
   const t = await fullTitle(key);
@@ -858,59 +903,88 @@ async function openTitle(key, season) {
   if (season === undefined && t.kind === "series") {
     season = t.seasons.find((s) => s.episodes.some((e) => e.versions.some((v) => v.id === resume.id)))?.season;
   }
+  const chosen = t.kind === "series" ? t.seasons.find((s) => s.season === season) || t.seasons[0] : null;
+  let mainDl = "";
+  if (t.kind === "movie") mainDl = dlButton(t.versions[0], titleInfo(t));
+  else {
+    for (const s of t.seasons) {
+      const e = s.episodes.find((e) => e.versions.some((v) => v.id === resume.id));
+      if (e) mainDl = dlButton(e.versions[0], episodeInfo(t, s.season, e.episode));
+    }
+  }
+  mainDl = mainDl.replace('class="dl"', 'class="btn dl nf-wide"');
+  const tabs = [];
+  if (t.kind === "series") tabs.push(["episodes", "פרקים"]);
+  tabs.push(["like", "כותרים דומים"]);
+  if (t.kind === "movie" && t.versions.length > 1) tabs.push(["versions", "גרסאות"]);
+  const first = tabs[0][0];
+
   let body = `
-    <div class="backdrop" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}"></div>
-    <div class="sheet-content">
+    <div class="backdrop nf-backdrop" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}">
+      <button type="button" class="nf-play" data-play-title="${esc(t.key)}" aria-label="נגן">${ICONS.play}</button>
+    </div>
+    <div class="sheet-content nf">
+      <div class="nf-brand" dir="ltr">SHAY’S TIME</div>
       <h1 id="titleName">${esc(name)}</h1>
-      <div class="facts">${esc(factsText(t))}${t.kind === "movie" && t.versions[0]?.low ? ` <span class="low">⚠ זמין רק באיכות ירודה (${qualityName(t.versions[0].quality)})</span>` : ""}</div>
-      <div class="row-buttons">
-        <button class="btn primary" data-play-title="${esc(t.key)}">${esc(resume.label)}</button>
-        ${listButton(t.key)}
-        ${profiles.length > 1 ? `<button class="btn" data-recommend="${esc(t.key)}">↗ המלצה</button>` : ""}
-        ${t.kind === "movie" ? dlButton(t.versions[0], titleInfo(t)).replace('class="dl"', 'class="btn dl"') : ""}
+      <div class="facts nf-facts">${titleFacts(t)}</div>
+      ${t.kind === "movie" && t.versions[0]?.low ? `<div class="low">⚠ זמין רק באיכות ירודה (${qualityName(t.versions[0].quality)})</div>` : ""}
+      <div class="row-buttons nf-buttons">
+        <button class="btn primary nf-wide" data-play-title="${esc(t.key)}">${esc(resume.label)}</button>
+        ${mainDl}
       </div>
       ${t.meta?.overview ? `<p class="overview">${esc(t.meta.overview)}</p>` : ""}
       ${t.sources.length ? `<div class="sources">מקורות: ${esc(t.sources.slice(0, 5).join(", "))}${t.sources.length > 5 ? "…" : ""}</div>` : ""}
-      ${tagChips(t)}`;
-
-  if (t.kind === "series") {
-    const chosen = t.seasons.find((s) => s.season === season) || t.seasons[0];
-    body += `<div class="season-bar"><h3>פרקים</h3>${
-      t.seasons.length > 1
-        ? `<select id="seasonSelect" aria-label="עונה">${t.seasons
-            .map((s) => `<option value="${s.season}" ${s === chosen ? "selected" : ""}>עונה ${s.season}</option>`)
-            .join("")}</select>`
-        : `<span class="small">עונה ${chosen.season}</span>`
-    }</div><button class="btn small-btn" data-dl-season="${chosen.season}">${dlSummary?.jellyfin ? "＋ כל העונה לספרייה" : "⬇ הורדת כל העונה"} (${chosen.episodes.length} פרקים)</button>
-    <ul class="episodes">${chosen.episodes
-      .map((e) => {
-        const v = e.versions[0];
-        const part = Math.max(0, ...e.versions.map((x) => seen[x.id] || 0));
-        return `<li class="episode${v.id === resume.id ? " is-next" : ""}" tabindex="0" data-play="${esc(v.id)}">
-          <div class="num">${e.episode}</div>
-          <div class="thumb">${v.has_thumb ? `<img src="/thumb/${encodeURIComponent(v.id)}" alt="" loading="lazy" onerror="this.remove()">` : ""}${
-            part > 0 ? `<div class="progress"><span style="width:${(Math.min(1, part) * 100).toFixed(1)}%"></span></div>` : ""
-          }</div>
-          <div><div class="episode-head"><h4>פרק ${e.episode}${part >= 0.95 ? ` <span class="seen-mark" title="נצפה">✓</span>` : ""}</h4>${dlButton(v, episodeInfo(t, chosen.season, e.episode))}</div>
-            <div class="small">${v.low ? `<span class="low">⚠ איכות ירודה</span> ` : ""}${esc([duration(v.duration), v.quality, size(v.size), v.chat].filter(Boolean).join(" · "))}</div>
-            ${versionButtons(e.versions)}
-          </div></li>`;
-      })
-      .join("")}</ul>`;
-    if (t.extras.length) {
-      body += `<div class="season-bar"><h3>קבצים נוספים</h3></div>${versionButtons(t.extras, true)}`;
-    }
-  } else if (t.versions.length > 1) {
-    body += `<div class="season-bar"><h3>גרסאות</h3></div>${versionButtons(t.versions)}`;
-  }
+      ${tagChips(t)}
+      <div class="nf-actions">
+        ${listAction(t.key)}
+        ${profiles.length > 1 ? iconAction(`data-recommend="${esc(t.key)}"`, ICONS.send, "המלצה") : ""}
+        ${chosen ? iconAction(`data-dl-season="${chosen.season}"`, ICONS.download, `${dlSummary?.jellyfin ? "לספרייה" : "הורד"}<br>עונה ${chosen.season}`) : ""}
+      </div>`;
   if (t.collection?.titles?.length > 1) {
     body += `<div class="season-bar"><h3>${esc(t.collection.name || "עוד מהסדרה הזאת")} · לפי הסדר</h3></div>
       <div class="row collection-row">${t.collection.titles
         .map((c) => titleCard(c).replace('class="card', c.key === t.key ? 'class="card is-current' : 'class="card'))
         .join("")}</div>`;
   }
-  body += `<div class="like-this" id="likeThis"></div></div>`;
+  body += `<div class="nf-tabs" role="tablist">${tabs
+    .map(([id, label]) => `<button type="button" role="tab" class="nf-tab${id === first ? " active" : ""}" data-tab="${id}"${id === "like" ? " hidden" : ""}>${label}</button>`)
+    .join("")}</div>`;
+
+  if (chosen) {
+    body += `<div class="nf-panel" data-panel="episodes"><div class="season-bar">${
+      t.seasons.length > 1
+        ? `<select id="seasonSelect" aria-label="עונה">${t.seasons
+            .map((s) => `<option value="${s.season}" ${s === chosen ? "selected" : ""}>עונה ${s.season}</option>`)
+            .join("")}</select>`
+        : `<span class="season-one">עונה ${chosen.season}</span>`
+    }</div>
+    <ul class="episodes">${chosen.episodes
+      .map((e) => {
+        const v = e.versions[0];
+        const part = Math.max(0, ...e.versions.map((x) => seen[x.id] || 0));
+        return `<li class="episode${v.id === resume.id ? " is-next" : ""}" tabindex="0" data-play="${esc(v.id)}">
+          <div class="ep-top">
+            <div class="thumb">${v.has_thumb ? `<img src="/thumb/${encodeURIComponent(v.id)}" alt="" loading="lazy" onerror="this.remove()">` : ""}<span class="ep-play">${ICONS.play}</span>${
+              part > 0 ? `<div class="progress"><span style="width:${(Math.min(1, part) * 100).toFixed(1)}%"></span></div>` : ""
+            }</div>
+            <div class="ep-text"><h4>${e.episode}. פרק ${e.episode}${part >= 0.95 ? ` <span class="seen-mark" title="נצפה">✓</span>` : ""}</h4>
+              <div class="small">${esc(duration(v.duration) || "")}</div></div>
+            ${dlButton(v, episodeInfo(t, chosen.season, e.episode)).replace('class="dl"', 'class="dl ep-dl"')}
+          </div>
+          <div class="small ep-info">${v.low ? `<span class="low">⚠ איכות ירודה</span> ` : ""}${esc([v.quality, size(v.size), v.chat].filter(Boolean).join(" · "))}</div>
+          ${versionButtons(e.versions)}
+        </li>`;
+      })
+      .join("")}</ul>`;
+    if (t.extras.length) body += `<div class="season-bar"><h3>קבצים נוספים</h3></div>${versionButtons(t.extras, true)}`;
+    body += `</div>`;
+  }
+  body += `<div class="nf-panel" data-panel="like" id="likeThis"${first === "like" ? "" : " hidden"}></div>`;
+  if (t.kind === "movie" && t.versions.length > 1) body += `<div class="nf-panel" data-panel="versions" hidden>${versionButtons(t.versions)}</div>`;
+  body += `</div>`;
   $("#titleBody").innerHTML = body;
+  document.querySelectorAll("#titleBody .ep-dl").forEach((b) => (b.innerHTML = dlIcon(b.dataset.dl)));
+  if (first === "like" && tabs.length > 1) showTab("versions"); // A movie opens on its copies until similar titles arrive.
   loadLikeThis(t.key);
   if ($("#titleModal").hidden && !titleInHistory) {
     // The phone's back gesture (and a home-screen app, which has no back button) closes the title.
@@ -924,14 +998,39 @@ async function openTitle(key, season) {
   if (select) select.onchange = () => openTitle(key, Number(select.value));
 }
 
+function showTab(id) {
+  document.querySelectorAll("#titleBody .nf-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === id));
+  document.querySelectorAll("#titleBody .nf-panel").forEach((p) => (p.hidden = p.dataset.panel !== id));
+}
+$("#titleBody").addEventListener("click", (event) => {
+  const tab = event.target.closest(".nf-tab");
+  if (tab) showTab(tab.dataset.tab);
+});
+
+/* An episode's download button is only an icon, as on Netflix, until it starts. */
+function dlIcon(id) {
+  const item = dl[id];
+  if (!item) return ICONS.download;
+  if (item.status === "done") return ICONS.check;
+  return esc(dlLabel(id));
+}
+
 /* "More like this" under the title, like on Netflix. */
 async function loadLikeThis(key) {
   const answer = await api(`/api/like?key=${encodeURIComponent(key)}`).catch(() => null);
   const box = $("#likeThis");
-  if (!answer?.titles.length || !box || $("#titleModal").dataset.key !== key) return;
+  if (!box || $("#titleModal").dataset.key !== key) return;
+  if (!answer?.titles.length) {
+    // Nothing similar: a movie with one copy has no tabs at all.
+    if (!$("#titleBody .nf-tab:not([data-tab=like])")) $("#titleBody .nf-tabs")?.remove();
+    return;
+  }
   const known = new Set(current.titles.map((t) => t.key));
   current.titles = current.titles.concat(answer.titles.filter((t) => !known.has(t.key)));
-  box.innerHTML = `<div class="season-bar"><h3>עוד כמו זה</h3></div><div class="grid like-grid">${answer.titles.map(titleCard).join("")}</div>`;
+  box.innerHTML = `<div class="grid like-grid">${answer.titles.map(titleCard).join("")}</div>`;
+  const tab = $('#titleBody .nf-tab[data-tab="like"]');
+  if (tab) tab.hidden = false;
+  if (!$("#titleBody .nf-tab.active:not([hidden])") || $("#titleBody .nf-tab.active")?.dataset.tab === "like") showTab("like");
 }
 
 /* One profile recommends a title to another: it waits on their home page. */
@@ -958,7 +1057,7 @@ function recommendPicker(key) {
       toast("לא הצלחתי לשלוח. נסו שוב.");
     }
   });
-  $("#titleBody .row-buttons").after(box);
+  $("#titleBody .nf-actions").after(box);
 }
 
 function titleInfo(t) {
@@ -999,6 +1098,16 @@ $("#backButton").onclick = () => {
 };
 
 /* The highlight slides from tab to tab. */
+/* On the home page of a phone the picture runs up behind the header, which turns to glass
+   only once the page is scrolled (as in the Apple TV app). */
+function markHome() {
+  const home = !location.hash || location.hash === "#/";
+  document.body.classList.toggle("home", home);
+  document.documentElement.style.setProperty("--top-h", `${$(".top").offsetHeight}px`);
+}
+window.addEventListener("scroll", () => document.body.classList.toggle("scrolled", scrollY > 30), { passive: true });
+window.addEventListener("resize", markHome);
+
 function moveTabMarker() {
   const nav = $(".tabs");
   if (!nav) return;
@@ -1473,7 +1582,9 @@ async function toggleMyList(key) {
   if (result.added) myList.add(key);
   else myList.delete(key);
   document.querySelectorAll(`[data-mylist="${CSS.escape(key)}"]`).forEach((button) => {
-    if (button.classList.contains("card-action")) {
+    if (button.classList.contains("icon-action")) {
+      button.innerHTML = `${result.added ? ICONS.check : ICONS.plus}<span>הרשימה שלי</span>`;
+    } else if (button.classList.contains("card-action") || button.classList.contains("round-btn")) {
       button.textContent = result.added ? "✓" : "＋";
       button.classList.toggle("on", result.added);
       button.title = button.ariaLabel = result.added ? "הסר מהרשימה שלי" : "הוסף לרשימה שלי";
@@ -1562,6 +1673,7 @@ function route(event) {
   void main.offsetWidth; // Restarts the page's entrance.
   main.classList.add("page-in");
   moveTabMarker();
+  markHome();
   document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === (hash || "#/") || (a.getAttribute("href") === "#/" && hash === "")));
   if (hash === "#/settings") showSettings().catch(() => {});
   else if (hash === "#/mylist") showMyList().catch(() => {});

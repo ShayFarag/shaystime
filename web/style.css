@@ -755,3 +755,105 @@ main.page-in > *:nth-child(n+4) { animation-delay: .12s; }
 }
 .hero-dot { width: 7px; height: 7px; padding: 0; border: 0; border-radius: 999px; background: rgba(255, 255, 255, .4); cursor: pointer; transition: width .35s, background .35s; }
 .hero-dot.active { width: 22px; background: var(--text); }
+
+/* ---------- Home top, Apple TV style ---------- */
+.tv-hero {
+  min-height: 72vh; align-items: flex-end; justify-content: center; text-align: center;
+  padding: 40px 6vw 64px; background-position: center 20%;
+}
+.tv-hero::before {
+  background: linear-gradient(to top, var(--bg) 0%, rgba(11, 11, 13, .82) 26%, rgba(11, 11, 13, .15) 60%, rgba(11, 11, 13, .35) 100%);
+}
+.tv-hero-text { display: flex; flex-direction: column; align-items: center; max-width: 760px; margin: 0 auto; }
+.tv-pill {
+  font-size: 13px; font-weight: 700; padding: 3px 12px; border-radius: 999px; margin-bottom: 12px;
+  border: 1.5px solid rgba(255, 255, 255, .55); background: rgba(0, 0, 0, .25);
+}
+.tv-hero h1 { margin: 0 0 10px; font-size: clamp(36px, 9vw, 64px); font-weight: 900; letter-spacing: -.01em; line-height: 1.02; text-wrap: balance; }
+.tv-title { all: unset; cursor: pointer; }
+.tv-kinds { font-size: 15px; margin-bottom: 6px; color: rgba(244, 239, 230, .92); }
+.tv-hero .meta-line { font-size: 14px; margin-bottom: 18px; }
+.tv-buttons { display: flex; align-items: center; justify-content: center; gap: 14px; }
+.tv-play { min-width: min(58vw, 240px); justify-content: center; font-size: 17px; padding: 12px 28px; }
+.round-btn {
+  flex: none; width: 50px; height: 50px; border-radius: 50%; font-size: 24px; display: flex; align-items: center; justify-content: center;
+  color: var(--text); background: rgba(80, 80, 90, .45); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+}
+.round-btn.on { color: var(--accent-2); }
+.hero-carousel .hero-dots { left: 50%; transform: translateX(-50%); bottom: 20px; background: none; border: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
+@media (min-width: 641px) {
+  .tv-hero { min-height: 70vh; }
+}
+@media (max-width: 640px) {
+  /* The picture runs up behind the header; the header turns to glass once the page scrolls. */
+  body.home main { margin-top: calc(-1 * var(--top-h, 66px)); }
+  body.home main > .hero:first-child { padding-top: calc(var(--top-h, 66px) + 40px); }
+  body.home .hero-carousel:first-child > .hero { padding-top: calc(var(--top-h, 66px) + 40px); }
+  body.home:not(.scrolled) .top::before { opacity: 0; }
+  body.home .top::before { transition: opacity .3s; }
+  body.home:not(.scrolled) .top { background: linear-gradient(to bottom, rgba(0, 0, 0, .55), transparent); }
+  .tv-hero { min-height: 74vh; padding-bottom: 58px; }
+  .section h2 { font-size: 21px; font-weight: 800; }
+  .row.wide { grid-auto-columns: 66vw; }
+  .row.wide .card { border-radius: 16px; }
+}
+
+/* ---------- Title page, Netflix style ---------- */
+#titleModal .sheet { background: #000; }
+.nf-backdrop { aspect-ratio: 16 / 9; background-position: center; display: flex; align-items: center; justify-content: center; }
+.nf-backdrop::after { background: linear-gradient(to top, #000 0%, transparent 22%); }
+.nf-play {
+  position: relative; z-index: 1; width: 64px; height: 64px; border-radius: 50%; border: 2.5px solid #fff;
+  background: rgba(0, 0, 0, .35); color: #fff; display: flex; align-items: center; justify-content: center; padding: 0 0 0 4px;
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.nf-play svg { width: 34px; height: 34px; }
+.sheet-content.nf { margin-top: 0; padding-top: 14px; }
+.nf-brand { font-family: var(--brand); color: var(--accent); font-size: 17px; letter-spacing: .14em; margin-bottom: 2px; }
+.sheet-content.nf h1 { font-size: clamp(26px, 6vw, 38px); margin-bottom: 8px; }
+.nf-facts { gap: 10px; align-items: center; color: #bcbcbc; font-size: 15px; margin-bottom: 12px; }
+.nf-facts .box { border: 1px solid #6b6b6b; border-radius: 4px; padding: 0 6px; font-size: 13px; line-height: 20px; color: #d8d8d8; background: rgba(255, 255, 255, .08); }
+.nf-buttons { flex-direction: column; gap: 10px; align-items: stretch; }
+.nf-wide { width: 100%; justify-content: center; border-radius: 8px !important; font-size: 17px; min-height: 48px; }
+.btn.dl.nf-wide { background: rgba(255, 255, 255, .16); color: var(--text); border: 0; box-shadow: none; }
+.nf .overview { font-size: 15.5px; line-height: 1.5; margin: 16px 0 6px; }
+.nf .sources { color: #9a9a9a; font-size: 13.5px; }
+.nf-actions { display: flex; justify-content: space-around; margin: 24px 0 6px; gap: 6px; }
+.icon-action {
+  flex: 1; max-width: 110px; display: flex; flex-direction: column; align-items: center; gap: 6px;
+  background: none; border: 0; color: var(--text); font: inherit; font-size: 12.5px; line-height: 1.25; cursor: pointer; padding: 6px 0;
+  backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none;
+}
+.icon-action svg { width: 30px; height: 30px; }
+.icon-action:active { transform: scale(.92); }
+.nf-tabs { display: flex; gap: 26px; border-top: 1px solid #262626; margin-top: 18px; }
+.nf-tab {
+  position: relative; background: none; border: 0; color: #9a9a9a; font: inherit; font-size: 17px; font-weight: 700; padding: 16px 0 10px; cursor: pointer;
+}
+.nf-tab[hidden] { display: none; }
+.nf-tab.active { color: var(--text); }
+.nf-tab.active::before { content: ""; position: absolute; top: -1px; inset-inline: 0; height: 4px; background: var(--accent); border-radius: 0 0 2px 2px; }
+#titleModal select, .season-one {
+  background: #2b2b2b; border: 0; border-radius: 6px; padding: 10px 14px; font-size: 16px; font-weight: 600; min-height: 46px; color: var(--text); display: inline-block;
+}
+#titleModal .episode { display: block; padding: 14px 0; border-bottom: 0; border-radius: 0; }
+#titleModal .episode.is-next, #titleModal .episode:hover { background: none; }
+#titleModal .episode.is-next h4 { color: var(--accent-2); }
+#titleModal .episode .num { display: none; }
+.ep-top { display: grid; grid-template-columns: 132px 1fr auto; gap: 12px; align-items: center; }
+#titleModal .episode .thumb { border-radius: 4px; }
+.ep-play {
+  position: absolute; inset: 0; margin: auto; width: 36px; height: 36px; border-radius: 50%; border: 1.5px solid #fff;
+  background: rgba(0, 0, 0, .45); display: flex; align-items: center; justify-content: center; padding-left: 2px;
+}
+.ep-play svg { width: 20px; height: 20px; }
+.ep-text h4 { font-size: 15.5px; font-weight: 600; margin: 0 0 3px; }
+.ep-info { margin-top: 8px; }
+.dl.ep-dl { border: 0; padding: 6px; min-width: 44px; min-height: 44px; display: flex; align-items: center; justify-content: center; font-size: 12px; }
+.dl.ep-dl svg { width: 26px; height: 26px; }
+@media (min-width: 641px) {
+  .nf-buttons { flex-direction: row; }
+  .nf-buttons .nf-wide { width: auto; min-width: 200px; flex: 1; max-width: 320px; }
+  .ep-top { grid-template-columns: 180px 1fr auto; }
+}
