@@ -194,7 +194,10 @@ async function showHome() {
   let html = home.online
     ? ""
     : `<div class="offline">אין כרגע חיבור לטלגרם. ההורדות שלכם זמינות לצפייה.</div>`;
-  const ready = home.downloads.filter((i) => i.status === "done").reverse();
+  // On a phone, what is on the phone comes first (it plays with no connection), then the Mac's.
+  const ready = (ON_PHONE ? Object.values(phone).filter((i) => i.status === "done").reverse().map((i) => ({ ...i, where: "📱 באייפון" })) : [])
+    .concat(home.downloads.filter((i) => i.status === "done" && !(ON_PHONE && phone[i.id]?.status === "done")).reverse()
+      .map((i) => ({ ...i, where: ON_PHONE ? "על המק" : "אופליין" })));
   if (browse.shelves) shelfCache = browse.shelves;
   const hero = byKey[browse.hero];
   const heroes = (browse.heroes || []).map((k) => byKey[k]).filter(Boolean);
@@ -226,7 +229,7 @@ async function showHome() {
   if (ready.length) {
     html += `<section class="section"><h2><a href="#/downloads">ההורדות שלי ›</a></h2><div class="row wide">${ready
       .map((i) =>
-        cardHtml({ wide: true, poster: downloadPicture(i), title: i.title, sub: i.subtitle, badge: "אופליין", attrs: `data-resume="${esc(i.id)}"` })
+        cardHtml({ wide: true, poster: downloadPicture(i), title: i.title, sub: i.subtitle, badge: i.where, attrs: `data-resume="${esc(i.id)}"` })
       )
       .join("")}</div></section>`;
   }
@@ -704,7 +707,7 @@ function phoneSection() {
     return `<div class="empty" style="padding:6vh 0"><h2>אין הורדות באייפון עדיין</h2>
       <p>בדף של סדרה או סרט לוחצים ⬇ הורדה. הקובץ נשמר באייפון ומתנגן גם בלי אינטרנט ובלי המק.</p></div>`;
   }
-  return `<ul class="downloads">${items
+  return `<ul class="downloads phone-list">${items
     .map((i) => {
       const done = i.status === "done";
       const loading = i.status === "downloading";
@@ -900,9 +903,11 @@ let downloadsShape = "";
 let phoneShape = "";
 function renderPhoneDownloads() {
   const items = Object.values(phone);
-  const shape = JSON.stringify([offlineMode, items.map((i) => [i.id, i.status, i.picture])]);
+  const onMac = offlineMode ? [] : Object.values(dl).sort((a, b) => a.added - b.added);
+  const shape = JSON.stringify([offlineMode, items.map((i) => [i.id, i.status, i.picture]), onMac.map((i) => [i.id, i.status, i.watched_at, i.available])]);
   if (shape === phoneShape && main.querySelector(".phone-downloads")) {
-    items.forEach((i) => main.querySelector(`.download[data-id="${CSS.escape(i.id)}"] .bar`)?.style.setProperty("--p", dlPercent(i)));
+    items.forEach((i) => main.querySelector(`.phone-list .download[data-id="${CSS.escape(i.id)}"] .bar`)?.style.setProperty("--p", dlPercent(i)));
+    onMac.forEach((i) => main.querySelector(`.mac-list .download[data-id="${CSS.escape(i.id)}"] .bar`)?.style.setProperty("--p", dlPercent(i)));
     return;
   }
   phoneShape = shape;
@@ -913,6 +918,9 @@ function renderPhoneDownloads() {
     <div class="season-bar"><h2>ההורדות באייפון</h2></div>
     <div class="small phone-space"></div>
     ${phoneSection()}
+    ${onMac.length ? `<div class="season-bar"><h2>על המק</h2></div>
+      <div class="small">אלה מתנגנות מהמק כשיש חיבור. כדי שיהיו באייפון גם בלי חיבור, לוחצים "📱 לאייפון".</div>
+      ${macList(onMac, true)}` : ""}
   </section>`;
   phoneSpaceText().then((text) => main.querySelector(".phone-space") && (main.querySelector(".phone-space").textContent = text));
 }
@@ -922,7 +930,7 @@ function renderDownloads() {
   // Only the progress changed: move the bars, and leave the page (pictures, scroll) as it is.
   const shape = JSON.stringify([items.map((i) => [i.id, i.status, i.watched_at, i.delete_at, i.available, i.error]), dlSummary?.settings]);
   if (shape === downloadsShape && main.querySelector(".downloads")) {
-    items.forEach((i) => main.querySelector(`.download[data-id="${CSS.escape(i.id)}"] .bar`)?.style.setProperty("--p", dlPercent(i)));
+    items.forEach((i) => main.querySelector(`.mac-list .download[data-id="${CSS.escape(i.id)}"] .bar`)?.style.setProperty("--p", dlPercent(i)));
     return;
   }
   downloadsShape = shape;
@@ -934,7 +942,12 @@ function renderDownloads() {
     ${stuck ? `<button class="btn" data-dl-retry>נסו שוב את ההורדות שנעצרו</button>` : ""}
     ${items.length ? "" : `<div class="empty" style="padding:8vh 0"><h2>אין הורדות עדיין</h2>
       <p>בדף של סדרה או סרט לוחצים ⬇ הורדה. הקובץ נשמר, ומתנגן גם בלי אינטרנט.</p></div>`}
-    <ul class="downloads">${items
+    ${macList(items)}</section>`;
+}
+
+/* The downloads kept on the Mac. On a phone each has a button to copy it to the phone. */
+function macList(items, toPhone = false) {
+  return `<ul class="downloads mac-list">${items
       .map((i) => {
         const done = i.status === "done";
         const loading = i.status === "downloading";
@@ -943,16 +956,22 @@ function renderDownloads() {
           <div class="download-text">
             <h4>${esc(i.title)}</h4>
             <div class="small">${esc([i.subtitle, size(i.size), done && !i.available ? "🔌 על דיסק שלא מחובר" : "", watchedText(i)].filter(Boolean).join(" · "))}</div>
-            ${done ? "" : `<div class="bar${loading ? " moving" : ""}" style="--p:${dlPercent(i)}"><span></span><b class="bar-bow" aria-hidden="true"></b></div><div class="small">${esc(dlLabel(i.id))}${i.status === "error" && i.error ? ` · ${esc(i.error)}` : ""}</div>`}
+            ${done ? "" : `<div class="bar${loading ? " moving" : ""}" style="--p:${dlPercent(i)}"><span></span><b class="bar-bow" aria-hidden="true"></b></div><div class="small">${esc(macLabel(i))}${i.status === "error" && i.error ? ` · ${esc(i.error)}` : ""}</div>`}
           </div>
           <div class="download-actions">
-            ${done ? `<button class="btn primary" data-resume="${esc(i.id)}">▶ נגן</button>
-              <a class="btn" href="${esc(streamUrl(i.id) + (token ? "&" : "?") + "save=1")}" download>📱 שמור למכשיר</a>` : ""}
-            ${done ? `<button class="btn" data-dl-delete="${esc(i.id)}" aria-label="מחיקה">🗑</button>`
-              : `<button class="btn" data-dl-stop="${esc(i.id)}">⏹ עצירה</button>`}
+            ${done ? `<button class="btn primary" data-resume="${esc(i.id)}">▶ נגן</button>` : ""}
+            ${done && toPhone && !phone[i.id] ? `<button class="btn" data-to-phone="${esc(i.id)}">📱 לאייפון</button>` : ""}
+            ${done && !toPhone ? `<a class="btn" href="${esc(streamUrl(i.id) + (token ? "&" : "?") + "save=1")}" download>📱 שמור למכשיר</a>` : ""}
+            ${done ? `<button class="btn" data-dl-delete="${esc(i.id)}" data-on-mac aria-label="מחיקה">🗑</button>`
+              : `<button class="btn" data-dl-stop="${esc(i.id)}" data-on-mac>⏹ עצירה</button>`}
           </div></li>`;
       })
-      .join("")}</ul></section>`;
+      .join("")}</ul>`;
+}
+
+/* The words for a download on the Mac, whichever device is looking. */
+function macLabel(item) {
+  return { done: "✓ הורד", downloading: "מוריד…", queued: "⏳ בתור", waiting: "⏸ ממתין לחיבור", no_space: "⛔ אין מספיק מקום", no_disk: "🔌 הדיסק לא מחובר" }[item.status] || "⚠ נסו שוב";
 }
 
 function watchedText(item) {
@@ -1779,7 +1798,7 @@ $("#profiles").addEventListener("click", (event) => {
 
 document.addEventListener("click", (event) => {
   const el = event.target.closest(
-    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-stop],[data-phone-retry],[data-reconnect],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close],[data-recommend],[data-dismiss]"
+    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-stop],[data-phone-retry],[data-reconnect],[data-to-phone],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close],[data-recommend],[data-dismiss]"
   );
   if (!el) {
     if (event.target === $("#titleModal")) closeTitle();
@@ -1815,6 +1834,15 @@ document.addEventListener("click", (event) => {
   }
   if (d.delProfile) return deleteProfile(d.delProfile);
   if (d.reconnect !== undefined) return location.reload();
+  if (d.toPhone) {
+    const i = dl[d.toPhone];
+    if (i) startDownloads([{ id: i.id, title: i.title, subtitle: i.subtitle, key: i.key, season: i.season, episode: i.episode, size: i.size, poster: i.picture }]);
+    return;
+  }
+  if (d.dlStop && d.onMac !== undefined) {
+    if (confirm("לעצור את ההורדה למק?")) api(`/api/downloads/${encodeURIComponent(d.dlStop)}`, { method: "DELETE" }).then(refreshDownloads);
+    return;
+  }
   if (d.phoneRetry) {
     const item = phone[d.phoneRetry];
     if (item) phoneAdd([item]);
@@ -1826,7 +1854,7 @@ document.addEventListener("click", (event) => {
     const season = t.seasons.find((s) => s.season === Number(d.dlSeason));
     startDownloads(season.episodes.map((e) => ({ ...dlInfo[e.versions[0].id] })));
   } else if (d.dlDelete) {
-    if (phone[d.dlDelete]) {
+    if (phone[d.dlDelete] && d.onMac === undefined) {
       if (confirm("למחוק את ההורדה מהאייפון?")) phoneRemove(d.dlDelete);
     } else if (confirm("למחוק את ההורדה מהמק?")) api(`/api/downloads/${encodeURIComponent(d.dlDelete)}`, { method: "DELETE" }).then(refreshDownloads);
   } else if (d.dlRetry !== undefined) api("/api/downloads/retry", { method: "POST" }).then(refreshDownloads);
