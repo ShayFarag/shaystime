@@ -595,9 +595,26 @@ async function phoneAdd(items) {
   phoneNext();
 }
 
+/* An iPhone stops a web app's download when the screen locks. While something downloads, the
+   screen is kept on (the app can still be left on the table, dimmed). */
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && navigator.wakeLock && document.visibilityState === "visible") {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => (wakeLock = null));
+    } else if (!on && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch (_) {}
+}
+document.addEventListener("visibilitychange", () => keepAwake(Object.keys(phoneJobs).length > 0));
+
 async function phoneNext() {
   if (Object.keys(phoneJobs).length) return;
   const next = Object.values(phone).filter((i) => i.status === "queued").sort((a, b) => a.added - b.added)[0];
+  keepAwake(Boolean(next));
   if (!next) return;
   const job = (phoneJobs[next.id] = new AbortController());
   next.status = "downloading";
@@ -691,7 +708,7 @@ function phoneSection() {
     .map((i) => {
       const done = i.status === "done";
       const loading = i.status === "downloading";
-      const state = { queued: "⏳ בתור", downloading: "מוריד… השאירו את האפליקציה פתוחה", stopped: "⏸ נעצר", no_space: "⛔ אין מספיק מקום באייפון", error: "⚠ ההורדה נכשלה" }[i.status] || "";
+      const state = { queued: "⏳ בתור", downloading: "מוריד… המסך יישאר דלוק עד שזה נגמר", stopped: "⏸ נעצר", no_space: "⛔ אין מספיק מקום באייפון", error: "⚠ ההורדה נכשלה" }[i.status] || "";
       return `<li class="download" data-id="${esc(i.id)}">
         <div class="thumb">${i.picture ? `<img src="${esc(i.picture)}" alt="" loading="lazy" onerror="this.remove()">` : ""}</div>
         <div class="download-text">
@@ -808,7 +825,7 @@ async function startDownloads(items) {
     fresh = await askLowQuality(fresh);
     if (!fresh.length) return;
     await phoneAdd(fresh);
-    return toast(`${fresh.length > 1 ? `${fresh.length} פרקים יורדים` : "יורד"} לאייפון. השאירו את האפליקציה פתוחה עד שזה נגמר`);
+    return toast(`${fresh.length > 1 ? `${fresh.length} פרקים יורדים` : "יורד"} לאייפון. המסך יישאר דלוק עד שזה נגמר; לא לסגור את האפליקציה`);
   }
   let fresh = items.filter((i) => !dl[i.id] || dl[i.id].status === "error");
   if (!fresh.length) {
