@@ -47,8 +47,10 @@
 4. **צפייה מחוץ לבית (Tailscale)**
    1. במק: https://tailscale.com/download/mac, ומתחברים.
    2. באייפון: https://apps.apple.com/app/tailscale/id1470499037, ומתחברים עם אותו חשבון.
-   3. במק: `cd ~/shaystime && bash background.command restart`, ומעתיקים את הכתובת שבשורה "Anywhere (Tailscale)".
-   4. באייפון: לפתוח את הכתובת ב-Safari, ואז שיתוף ← "הוסף למסך הבית".
+   3. במק, פעם אחת בטרמינל: `tailscale serve --bg 8080` (אם הוא מבקש לאשר HTTPS, פותחים את הקישור שהוא מראה ומאשרים).
+   4. במק: `cd ~/shaystime && bash background.command restart`, ומעתיקים את הכתובת שמתחילה ב-`https://` (בשורה "Best on the iPhone").
+   5. באייפון: לפתוח את הכתובת ב-Safari, ואז שיתוף ← "הוסף למסך הבית". מוחקים את האייקון הישן.
+   עם הכתובת הזאת ההורדות נשמרות באייפון עצמו, והאפליקציה נפתחת גם בלי אינטרנט ובלי המק.
 
 5. **קוד גישה (רשות)**
    אם Tailscale יהיה גם במכשירים של אחרים: להוסיף ל-`~/shaystime/.env` שורה `SHAYSTIME_PIN=` עם קוד משלך, ולהריץ שוב את פקודת ה-restart.

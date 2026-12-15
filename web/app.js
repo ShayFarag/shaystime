@@ -552,6 +552,180 @@ const myList = new Set();
 
 let dl = {}; // id -> download item from the server
 let dlFree = 0;
+/* ---------- downloads kept on this phone ----------
+   On the iPhone (or any device but the Mac itself) "download" keeps the file on the device,
+   so it plays with no connection at all: on a plane, or when the Mac is off. The files are
+   kept by the browser (Cache Storage) and played through sw.js. This needs the secure
+   (https) address, which Tailscale gives; on the plain home address the browser allows
+   neither, and downloads go to the Mac as before. */
+const ON_MAC = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+const PHONE_OK = window.isSecureContext && "serviceWorker" in navigator && "caches" in window;
+const ON_PHONE = PHONE_OK && !ON_MAC;
+const PHONE_CACHE = "videos-v1";
+let phone = {};
+try { phone = JSON.parse(localStorage.getItem("phoneDownloads") || "{}"); } catch (_) {}
+for (const item of Object.values(phone)) {
+  // A download the app was closed in the middle of starts again from the beginning.
+  if (item.status === "downloading" || item.status === "queued") item.status = "stopped";
+}
+const phoneJobs = {}; // id -> AbortController of the download running now
+let offlineMode = false;
+
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
+
+function savePhone() {
+  localStorage.setItem("phoneDownloads", JSON.stringify(phone));
+}
+
+/* The state of a download, wherever this device keeps them. */
+function dlOf(id) {
+  return ON_PHONE ? phone[id] : dl[id];
+}
+
+async function phoneAdd(items) {
+  if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+  for (const i of items) {
+    phone[i.id] = {
+      id: i.id, title: i.title || "", subtitle: i.subtitle || "", key: i.key || "", season: i.season ?? null, episode: i.episode ?? null,
+      size: i.size || 0, done_bytes: 0, status: "queued", added: Date.now() / 1000, poster: i.poster || null,
+    };
+  }
+  savePhone();
+  phoneUpdated();
+  phoneNext();
+}
+
+async function phoneNext() {
+  if (Object.keys(phoneJobs).length) return;
+  const next = Object.values(phone).filter((i) => i.status === "queued").sort((a, b) => a.added - b.added)[0];
+  if (!next) return;
+  const job = (phoneJobs[next.id] = new AbortController());
+  next.status = "downloading";
+  next.done_bytes = 0;
+  savePhone();
+  phoneUpdated();
+  const key = `/offline/${encodeURIComponent(next.id)}`;
+  try {
+    const cache = await caches.open(PHONE_CACHE);
+    // The picture first, so the downloads list has it with no connection.
+    for (const src of [next.poster, `/thumb/${encodeURIComponent(next.id)}`].filter(Boolean)) {
+      try {
+        const pic = await fetch(src, { signal: job.signal });
+        if (pic.ok) {
+          await cache.put(`${key}/poster`, pic);
+          next.picture = `${key}/poster`;
+          break;
+        }
+      } catch (_) {}
+    }
+    const response = await fetch(streamUrl(next.id), { signal: job.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    next.size = Number(response.headers.get("content-length")) || next.size;
+    const reader = response.body.getReader();
+    let last = 0;
+    const counted = new ReadableStream({
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) return controller.close();
+        next.done_bytes += value.byteLength;
+        if (Date.now() - last > 1000) {
+          last = Date.now();
+          phoneUpdated();
+        }
+        controller.enqueue(value);
+      },
+      cancel(reason) {
+        reader.cancel(reason);
+      },
+    });
+    const headers = { "Content-Type": response.headers.get("content-type") || "video/mp4" };
+    if (next.size) headers["Content-Length"] = String(next.size);
+    await cache.put(key, new Response(counted, { headers }));
+    if (!phone[next.id]) throw new Error("removed");
+    next.status = "done";
+    next.done_bytes = next.size;
+    next.finished = Date.now() / 1000;
+    toast(`"${[next.title, next.subtitle].filter(Boolean).join(" · ")}" ירד לאייפון`);
+  } catch (error) {
+    if (phone[next.id]) {
+      next.status = job.signal.aborted ? "stopped" : "error";
+      next.error = String(error.message || error).slice(0, 120);
+      if (/quota/i.test(next.error)) next.status = "no_space";
+    }
+    caches.open(PHONE_CACHE).then((c) => c.delete(key)).catch(() => {});
+  } finally {
+    delete phoneJobs[next.id];
+    savePhone();
+    phoneUpdated();
+    phoneNext();
+  }
+}
+
+async function phoneRemove(id) {
+  phoneJobs[id]?.abort();
+  delete phone[id];
+  savePhone();
+  const cache = await caches.open(PHONE_CACHE);
+  const key = `/offline/${encodeURIComponent(id)}`;
+  await Promise.all([cache.delete(key), cache.delete(`${key}/poster`)]);
+  phoneUpdated();
+}
+
+/* Buttons, the count on the menu, and the downloads page follow the downloads here. */
+function phoneUpdated() {
+  if (!ON_PHONE) return;
+  document.querySelectorAll("[data-dl]").forEach(updateDlButton);
+  const active = Object.values(phone).filter((i) => ["queued", "downloading"].includes(i.status)).length;
+  $("#dlCount").textContent = active;
+  $("#dlCount").hidden = !active;
+  if (location.hash === "#/downloads" || offlineMode) renderDownloads();
+}
+
+function phoneSection() {
+  const items = Object.values(phone).sort((a, b) => a.added - b.added);
+  if (!items.length) {
+    return `<div class="empty" style="padding:6vh 0"><h2>אין הורדות באייפון עדיין</h2>
+      <p>בדף של סדרה או סרט לוחצים ⬇ הורדה. הקובץ נשמר באייפון ומתנגן גם בלי אינטרנט ובלי המק.</p></div>`;
+  }
+  return `<ul class="downloads">${items
+    .map((i) => {
+      const done = i.status === "done";
+      const loading = i.status === "downloading";
+      const state = { queued: "⏳ בתור", downloading: "מוריד… השאירו את האפליקציה פתוחה", stopped: "⏸ נעצר", no_space: "⛔ אין מספיק מקום באייפון", error: "⚠ ההורדה נכשלה" }[i.status] || "";
+      return `<li class="download" data-id="${esc(i.id)}">
+        <div class="thumb">${i.picture ? `<img src="${esc(i.picture)}" alt="" loading="lazy" onerror="this.remove()">` : ""}</div>
+        <div class="download-text">
+          <h4>${esc(i.title)}</h4>
+          <div class="small">${esc([i.subtitle, size(i.size), done ? "📱 באייפון" : ""].filter(Boolean).join(" · "))}</div>
+          ${done ? "" : `<div class="bar${loading ? " moving" : ""}" style="--p:${dlPercent(i)}"><span></span><b class="bar-bow" aria-hidden="true"></b></div><div class="small">${esc(state)}</div>`}
+        </div>
+        <div class="download-actions">
+          ${done ? `<button class="btn primary" data-resume="${esc(i.id)}">▶ נגן</button>` : ""}
+          ${["stopped", "error", "no_space"].includes(i.status) && !offlineMode ? `<button class="btn" data-phone-retry="${esc(i.id)}">↻ שוב</button>` : ""}
+          ${done || !["queued", "downloading"].includes(i.status)
+            ? `<button class="btn" data-dl-delete="${esc(i.id)}" aria-label="מחיקה">🗑</button>`
+            : `<button class="btn" data-dl-stop="${esc(i.id)}">⏹ עצירה</button>`}
+        </div></li>`;
+    })
+    .join("")}</ul>`;
+}
+
+async function phoneSpaceText() {
+  if (!navigator.storage?.estimate) return "";
+  const { usage, quota } = await navigator.storage.estimate().catch(() => ({}));
+  return usage != null && quota ? `תופס ${size(usage)} באייפון · אפשר עוד בערך ${size(Math.max(0, quota - usage))}` : "";
+}
+
+/* With no connection to the Mac the app still opens, straight to what is on the phone. */
+function enterOffline() {
+  offlineMode = true;
+  document.body.classList.add("offline-mode");
+  if (location.hash !== "#/downloads") history.replaceState(null, "", "#/downloads");
+  document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#/downloads"));
+  moveTabMarker();
+  renderDownloads();
+}
+
 let dlSummary = null; // settings, places to save, space used
 const dlInfo = {}; // id -> what to send when the download is asked for
 let dlTimer = null;
@@ -563,8 +737,10 @@ async function refreshDownloads() {
   dlSummary = data;
   document.querySelectorAll("[data-dl]").forEach(updateDlButton);
   const active = data.items.filter((i) => ["queued", "downloading"].includes(i.status)).length;
-  $("#dlCount").textContent = active;
-  $("#dlCount").hidden = !active;
+  if (!ON_PHONE) {
+    $("#dlCount").textContent = active;
+    $("#dlCount").hidden = !active;
+  }
   // Not while a setting is being chosen, so the open list does not close under the finger.
   if (location.hash === "#/downloads" && !document.activeElement?.matches("[data-setting]")) renderDownloads();
   clearTimeout(dlTimer);
@@ -578,7 +754,7 @@ function dlPercent(item) {
 /* While a file downloads, its button shows a ring that fills slowly, not running numbers.
    The ring is changed in place, so it glides from one step to the next. */
 function updateDlButton(b) {
-  const item = dl[b.dataset.dl];
+  const item = dlOf(b.dataset.dl);
   const ring = b.querySelector(".load-ring");
   if (item?.status === "downloading" && ring) return ring.style.setProperty("--p", dlPercent(item));
   b.innerHTML = b.classList.contains("ep-dl") ? dlIcon(b.dataset.dl) : dlButtonLabel(b.dataset.dl);
@@ -590,16 +766,17 @@ function loadRing(item) {
 }
 
 function dlButtonLabel(id) {
-  const item = dl[id];
+  const item = dlOf(id);
   if (item?.status === "downloading") return `${loadRing(item)}<span>מוריד… · עצירה</span>`;
   if (item?.status === "queued") return `<span class="queue-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>בתור · עצירה</span>`;
   return esc(dlLabel(id));
 }
 
 function dlLabel(id) {
-  const item = dl[id];
-  if (!item) return dlSummary?.jellyfin ? "＋ לספרייה" : "⬇ הורדה";
-  if (item.status === "done") return "✓ הורד";
+  const item = dlOf(id);
+  if (!item) return dlSummary?.jellyfin && !ON_PHONE ? "＋ לספרייה" : "⬇ הורדה";
+  if (item.status === "done") return ON_PHONE ? "✓ באייפון" : "✓ הורד";
+  if (item.status === "stopped") return "⬇ הורדה";
   if (item.status === "downloading") return "מוריד…";
   if (item.status === "queued") return "⏳ בתור";
   if (item.status === "waiting") return "⏸ ממתין לחיבור";
@@ -615,12 +792,24 @@ function dlButton(video, info) {
 
 async function stopDownload(id) {
   if (!confirm("לעצור את ההורדה? החלק שכבר ירד יימחק.")) return;
+  if (ON_PHONE && phone[id]) {
+    await phoneRemove(id);
+    return toast("ההורדה נעצרה");
+  }
   await api(`/api/downloads/${encodeURIComponent(id)}`, { method: "DELETE" });
   toast("ההורדה נעצרה");
   await refreshDownloads();
 }
 
 async function startDownloads(items) {
+  if (ON_PHONE) {
+    let fresh = items.filter((i) => !phone[i.id] || ["error", "stopped", "no_space"].includes(phone[i.id].status));
+    if (!fresh.length) return toast("כבר באייפון או בתור להורדה");
+    fresh = await askLowQuality(fresh);
+    if (!fresh.length) return;
+    await phoneAdd(fresh);
+    return toast(`${fresh.length > 1 ? `${fresh.length} פרקים יורדים` : "יורד"} לאייפון. השאירו את האפליקציה פתוחה עד שזה נגמר`);
+  }
   let fresh = items.filter((i) => !dl[i.id] || dl[i.id].status === "error");
   if (!fresh.length) {
     toast("כבר הורד או בתור להורדה");
@@ -691,7 +880,27 @@ function downloadPicture(item) {
 }
 
 let downloadsShape = "";
+let phoneShape = "";
+function renderPhoneDownloads() {
+  const items = Object.values(phone);
+  const shape = JSON.stringify([offlineMode, items.map((i) => [i.id, i.status, i.picture])]);
+  if (shape === phoneShape && main.querySelector(".phone-downloads")) {
+    items.forEach((i) => main.querySelector(`.download[data-id="${CSS.escape(i.id)}"] .bar`)?.style.setProperty("--p", dlPercent(i)));
+    return;
+  }
+  phoneShape = shape;
+  document.title = "הורדות · Shay's Time";
+  main.innerHTML = `<section class="section phone-downloads">
+    ${offlineMode ? `<div class="offline">אין כרגע חיבור למק. אלה ההורדות שבאייפון הזה, והן מתנגנות גם בלי אינטרנט.
+      <button class="btn small-btn" data-reconnect>נסו להתחבר שוב</button></div>` : ""}
+    <div class="season-bar"><h2>ההורדות באייפון</h2></div>
+    <div class="small phone-space"></div>
+    ${phoneSection()}
+  </section>`;
+  phoneSpaceText().then((text) => main.querySelector(".phone-space") && (main.querySelector(".phone-space").textContent = text));
+}
 function renderDownloads() {
+  if (ON_PHONE || offlineMode) return renderPhoneDownloads();
   const items = Object.values(dl).sort((a, b) => a.added - b.added);
   // Only the progress changed: move the bars, and leave the page (pictures, scroll) as it is.
   const shape = JSON.stringify([items.map((i) => [i.id, i.status, i.watched_at, i.delete_at, i.available, i.error]), dlSummary?.settings]);
@@ -786,6 +995,15 @@ document.addEventListener("change", async (event) => {
   }
   refreshDownloads().catch(() => {});
 });
+
+function nextOnPhone(item) {
+  if (item.episode == null) return null;
+  const same = Object.values(phone)
+    .filter((i) => i.status === "done" && i.key === item.key && i.episode != null)
+    .sort((a, b) => (a.season ?? 1) - (b.season ?? 1) || a.episode - b.episode);
+  const index = same.findIndex((i) => i.id === item.id);
+  return index >= 0 ? same[index + 1]?.id || null : null;
+}
 
 function nextDownloaded(item) {
   if (!item || item.episode == null) return null;
@@ -1050,7 +1268,7 @@ $("#titleBody").addEventListener("click", (event) => {
 
 /* An episode's download button is only an icon, as on Netflix, until it starts. */
 function dlIcon(id) {
-  const item = dl[id];
+  const item = dlOf(id);
   if (!item) return ICONS.download;
   if (item.status === "done") return ICONS.check;
   if (item.status === "downloading") return loadRing(item);
@@ -1230,6 +1448,8 @@ function describe(id) {
   }
   const item = dl[id];
   if (item) return { title: item.title, subtitle: item.subtitle, poster: item.picture, next: nextDownloaded(item) };
+  const mine = phone[id];
+  if (mine) return { title: mine.title, subtitle: mine.subtitle, poster: mine.picture, key: mine.key, next: nextOnPhone(mine) };
   const saved = resumeIndex[id];
   if (saved) return { title: saved.title, subtitle: saved.subtitle, poster: saved.poster, key: saved.key, next: saved.next || null, nextSubtitle: saved.next_subtitle || null };
   return { title: "", subtitle: "", poster: null, next: null };
@@ -1250,7 +1470,7 @@ async function playVideo(id) {
     const saved = await api(`/api/progress/${encodeURIComponent(id)}`);
     if (saved.position && saved.duration && saved.position < saved.duration * 0.95) resumeAt = Math.max(0, saved.position - 5);
   } catch (_) {}
-  video.src = streamUrl(id);
+  video.src = phone[id]?.status === "done" ? `/offline/${encodeURIComponent(id)}` : streamUrl(id);
   video.onloadedmetadata = () => {
     if (resumeAt) video.currentTime = resumeAt;
     video.play().catch(() => {});
@@ -1542,7 +1762,7 @@ $("#profiles").addEventListener("click", (event) => {
 
 document.addEventListener("click", (event) => {
   const el = event.target.closest(
-    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-stop],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close],[data-recommend],[data-dismiss]"
+    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-stop],[data-phone-retry],[data-reconnect],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close],[data-recommend],[data-dismiss]"
   );
   if (!el) {
     if (event.target === $("#titleModal")) closeTitle();
@@ -1577,7 +1797,11 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (d.delProfile) return deleteProfile(d.delProfile);
-  if (d.dl && ["downloading", "queued", "waiting", "no_space", "no_disk"].includes(dl[d.dl]?.status)) stopDownload(d.dl);
+  if (d.reconnect !== undefined) return location.reload();
+  if (d.phoneRetry) {
+    const item = phone[d.phoneRetry];
+    if (item) phoneAdd([item]);
+  } else if (d.dl && ["downloading", "queued", "waiting", "no_space", "no_disk"].includes(dlOf(d.dl)?.status)) stopDownload(d.dl);
   else if (d.dlStop) stopDownload(d.dlStop);
   else if (d.dl) startDownloads([dlInfo[d.dl]]);
   else if (d.dlSeason) {
@@ -1585,7 +1809,9 @@ document.addEventListener("click", (event) => {
     const season = t.seasons.find((s) => s.season === Number(d.dlSeason));
     startDownloads(season.episodes.map((e) => ({ ...dlInfo[e.versions[0].id] })));
   } else if (d.dlDelete) {
-    if (confirm("למחוק את ההורדה מהמק?")) api(`/api/downloads/${encodeURIComponent(d.dlDelete)}`, { method: "DELETE" }).then(refreshDownloads);
+    if (phone[d.dlDelete]) {
+      if (confirm("למחוק את ההורדה מהאייפון?")) phoneRemove(d.dlDelete);
+    } else if (confirm("למחוק את ההורדה מהמק?")) api(`/api/downloads/${encodeURIComponent(d.dlDelete)}`, { method: "DELETE" }).then(refreshDownloads);
   } else if (d.dlRetry !== undefined) api("/api/downloads/retry", { method: "POST" }).then(refreshDownloads);
   else if (d.play) playVideo(d.play);
   else if (d.playTitle) playTitle(d.playTitle);
@@ -1711,6 +1937,10 @@ window.addEventListener("pagehide", () => saveProgress(true));
 let pendingOpen = null;
 function route(event) {
   hideTitle();
+  if (offlineMode && location.hash !== "#/downloads") {
+    history.replaceState(null, "", "#/downloads");
+    toast("אין חיבור למק. אפשר לצפות בהורדות שבאייפון");
+  }
   const hash = location.hash;
   if (event) pagesVisited = Math.max(0, pagesVisited + 1);
   $("#backButton").hidden = !hash || hash === "#/";
@@ -1730,7 +1960,9 @@ function route(event) {
   else if (hash === "#/downloads") {
     main.innerHTML = `<div class="spinner"></div>`;
     $("#searchInput").value = "";
-    refreshDownloads().catch(() => {});
+    phoneShape = "";
+    if (ON_PHONE || offlineMode) renderDownloads();
+    if (!offlineMode) refreshDownloads().catch(() => {});
   } else if (hash.startsWith("#/search/")) {
     const open = pendingOpen;
     pendingOpen = null;
@@ -1770,7 +2002,11 @@ async function start() {
     setMyList(home.mylist);
     seen = home.seen || {};
     refreshDownloads().catch(() => {});
-  } catch (_) {
+    phoneUpdated();
+    phoneNext();
+  } catch (error) {
+    // No answer from the Mac at all (not an error it sent): show what is on this phone.
+    if (error instanceof TypeError) enterOffline();
     return;
   }
   route();

@@ -77,6 +77,14 @@ for _ in $(seq 1 120); do
       TS_NAME=$("$TS" status --json 2>/dev/null | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null)
       TS_IP=$("$TS" ip -4 2>/dev/null | head -n 1)
       [ -n "${TS_NAME:-$TS_IP}" ] && echo "  Anywhere (Tailscale):   http://${TS_NAME:-$TS_IP}:$PORT"
+      # The secure address lets the iPhone keep downloads and open the app with no connection.
+      if [ -n "$TS_NAME" ]; then
+        if "$TS" serve status 2>/dev/null | grep -q "https://$TS_NAME"; then
+          echo "  Best on the iPhone (works anywhere, keeps downloads):  https://$TS_NAME"
+        else
+          echo "  For downloads on the iPhone, run this once:  \"$TS\" serve --bg $PORT"
+        fi
+      fi
     fi
     echo "It starts by itself whenever you log in to this Mac."
     exit 0
