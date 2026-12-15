@@ -561,7 +561,7 @@ async function refreshDownloads() {
   dl = Object.fromEntries(data.items.map((i) => [i.id, i]));
   dlFree = data.free;
   dlSummary = data;
-  document.querySelectorAll("[data-dl]").forEach((b) => (b.innerHTML = b.classList.contains("ep-dl") ? dlIcon(b.dataset.dl) : dlLabel(b.dataset.dl)));
+  document.querySelectorAll("[data-dl]").forEach(updateDlButton);
   const active = data.items.filter((i) => ["queued", "downloading"].includes(i.status)).length;
   $("#dlCount").textContent = active;
   $("#dlCount").hidden = !active;
@@ -571,11 +571,36 @@ async function refreshDownloads() {
   if (active) dlTimer = setTimeout(() => refreshDownloads().catch(() => {}), 2000);
 }
 
+function dlPercent(item) {
+  return item?.size ? Math.min(100, Math.floor((item.done_bytes / item.size) * 100)) : 0;
+}
+
+/* While a file downloads, its button shows a ring that fills slowly, not running numbers.
+   The ring is changed in place, so it glides from one step to the next. */
+function updateDlButton(b) {
+  const item = dl[b.dataset.dl];
+  const ring = b.querySelector(".load-ring");
+  if (item?.status === "downloading" && ring) return ring.style.setProperty("--p", dlPercent(item));
+  b.innerHTML = b.classList.contains("ep-dl") ? dlIcon(b.dataset.dl) : dlButtonLabel(b.dataset.dl);
+  b.classList.toggle("is-loading", item?.status === "downloading" || item?.status === "queued");
+}
+
+function loadRing(item) {
+  return `<span class="load-ring" style="--p:${dlPercent(item)}" aria-hidden="true"></span>`;
+}
+
+function dlButtonLabel(id) {
+  const item = dl[id];
+  if (item?.status === "downloading") return `${loadRing(item)}<span>מוריד… · עצירה</span>`;
+  if (item?.status === "queued") return `<span class="queue-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>בתור · עצירה</span>`;
+  return esc(dlLabel(id));
+}
+
 function dlLabel(id) {
   const item = dl[id];
   if (!item) return dlSummary?.jellyfin ? "＋ לספרייה" : "⬇ הורדה";
   if (item.status === "done") return "✓ הורד";
-  if (item.status === "downloading") return item.size ? `${Math.floor((item.done_bytes / item.size) * 100)}%` : "מוריד…";
+  if (item.status === "downloading") return "מוריד…";
   if (item.status === "queued") return "⏳ בתור";
   if (item.status === "waiting") return "⏸ ממתין לחיבור";
   if (item.status === "no_space") return "⛔ אין מספיק מקום";
@@ -585,7 +610,14 @@ function dlLabel(id) {
 
 function dlButton(video, info) {
   dlInfo[video.id] = { id: video.id, file_name: video.file_name, size: video.size, quality: video.quality, low: !!video.low, ...info };
-  return `<button class="dl" data-dl="${esc(video.id)}" aria-label="הורדה לצפייה אופליין">${dlLabel(video.id)}</button>`;
+  return `<button class="dl" data-dl="${esc(video.id)}" aria-label="הורדה לצפייה אופליין">${dlButtonLabel(video.id)}</button>`;
+}
+
+async function stopDownload(id) {
+  if (!confirm("לעצור את ההורדה? החלק שכבר ירד יימחק.")) return;
+  await api(`/api/downloads/${encodeURIComponent(id)}`, { method: "DELETE" });
+  toast("ההורדה נעצרה");
+  await refreshDownloads();
 }
 
 async function startDownloads(items) {
@@ -658,8 +690,16 @@ function downloadPicture(item) {
   return item.picture || `/thumb/${encodeURIComponent(item.id)}`;
 }
 
+let downloadsShape = "";
 function renderDownloads() {
   const items = Object.values(dl).sort((a, b) => a.added - b.added);
+  // Only the progress changed: move the bars, and leave the page (pictures, scroll) as it is.
+  const shape = JSON.stringify([items.map((i) => [i.id, i.status, i.watched_at, i.delete_at, i.available, i.error]), dlSummary?.settings]);
+  if (shape === downloadsShape && main.querySelector(".downloads")) {
+    items.forEach((i) => main.querySelector(`.download[data-id="${CSS.escape(i.id)}"] .bar`)?.style.setProperty("--p", dlPercent(i)));
+    return;
+  }
+  downloadsShape = shape;
   document.title = "הורדות · Shay's Time";
   const stuck = items.some((i) => ["error", "waiting", "no_space", "no_disk"].includes(i.status));
   main.innerHTML = `<section class="section">
@@ -670,19 +710,20 @@ function renderDownloads() {
       <p>בדף של סדרה או סרט לוחצים ⬇ הורדה. הקובץ נשמר, ומתנגן גם בלי אינטרנט.</p></div>`}
     <ul class="downloads">${items
       .map((i) => {
-        const pct = i.size ? Math.floor((i.done_bytes / i.size) * 100) : 0;
         const done = i.status === "done";
-        return `<li class="download">
+        const loading = i.status === "downloading";
+        return `<li class="download" data-id="${esc(i.id)}">
           <div class="thumb"><img src="${esc(downloadPicture(i))}" alt="" loading="lazy" onerror="this.remove()"></div>
           <div class="download-text">
             <h4>${esc(i.title)}</h4>
             <div class="small">${esc([i.subtitle, size(i.size), done && !i.available ? "🔌 על דיסק שלא מחובר" : "", watchedText(i)].filter(Boolean).join(" · "))}</div>
-            ${done ? "" : `<div class="bar"><span style="width:${pct}%"></span></div><div class="small">${esc(dlLabel(i.id))}${i.status === "error" && i.error ? ` · ${esc(i.error)}` : ""}</div>`}
+            ${done ? "" : `<div class="bar${loading ? " moving" : ""}" style="--p:${dlPercent(i)}"><span></span><b class="bar-bow" aria-hidden="true"></b></div><div class="small">${esc(dlLabel(i.id))}${i.status === "error" && i.error ? ` · ${esc(i.error)}` : ""}</div>`}
           </div>
           <div class="download-actions">
             ${done ? `<button class="btn primary" data-resume="${esc(i.id)}">▶ נגן</button>
               <a class="btn" href="${esc(streamUrl(i.id) + (token ? "&" : "?") + "save=1")}" download>📱 שמור למכשיר</a>` : ""}
-            <button class="btn" data-dl-delete="${esc(i.id)}" aria-label="מחיקה">🗑</button>
+            ${done ? `<button class="btn" data-dl-delete="${esc(i.id)}" aria-label="מחיקה">🗑</button>`
+              : `<button class="btn" data-dl-stop="${esc(i.id)}">⏹ עצירה</button>`}
           </div></li>`;
       })
       .join("")}</ul></section>`;
@@ -1012,6 +1053,8 @@ function dlIcon(id) {
   const item = dl[id];
   if (!item) return ICONS.download;
   if (item.status === "done") return ICONS.check;
+  if (item.status === "downloading") return loadRing(item);
+  if (item.status === "queued") return `<span class="queue-dots" aria-hidden="true"><i></i><i></i><i></i></span>`;
   return esc(dlLabel(id));
 }
 
@@ -1499,7 +1542,7 @@ $("#profiles").addEventListener("click", (event) => {
 
 document.addEventListener("click", (event) => {
   const el = event.target.closest(
-    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close],[data-recommend],[data-dismiss]"
+    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-stop],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close],[data-recommend],[data-dismiss]"
   );
   if (!el) {
     if (event.target === $("#titleModal")) closeTitle();
@@ -1534,7 +1577,9 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (d.delProfile) return deleteProfile(d.delProfile);
-  if (d.dl) startDownloads([dlInfo[d.dl]]);
+  if (d.dl && ["downloading", "queued", "waiting", "no_space", "no_disk"].includes(dl[d.dl]?.status)) stopDownload(d.dl);
+  else if (d.dlStop) stopDownload(d.dlStop);
+  else if (d.dl) startDownloads([dlInfo[d.dl]]);
   else if (d.dlSeason) {
     const t = findTitle($("#titleModal").dataset.key);
     const season = t.seasons.find((s) => s.season === Number(d.dlSeason));
