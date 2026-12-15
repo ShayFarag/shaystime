@@ -406,7 +406,8 @@ async function showSettings() {
         <button class="btn primary" type="submit">שמירה</button>
       </form>
       <p class="small" id="tmdbNote"></p>
-    </div></section>`;
+    </div>
+    ${tvCard(st.tv)}</section>`;
   $("#tmdbForm").onsubmit = async (event) => {
     event.preventDefault();
     const key = $("#tmdbKey").value.trim();
@@ -421,6 +422,61 @@ async function showSettings() {
           ? "המפתח לא התקבל. ודאו שהעתקתם את ה-API Key (הקוד הקצר), לא את ה-Read Access Token."
           : "לא הצלחתי לבדוק את המפתח. ודאו שהמחשב מחובר לאינטרנט ונסו שוב.";
     }
+  };
+  bindTvCard();
+}
+
+/* The library in the Jellyfin apps: Swiftfin on Apple TV, iPhone and iPad. */
+function tvCard(tv) {
+  if (!tv) return "";
+  const status = !tv.enabled
+    ? "כבוי"
+    : tv.error === "folder"
+      ? "⚠ תיקיית ההורדות לא זמינה (דיסק חיצוני מנותק?)"
+      : tv.files
+        ? `✓ ${tv.files.toLocaleString("he-IL")} סרטים ופרקים מוכנים לאפליקציה`
+        : "מכין את הספרייה… (כמה דקות)";
+  return `<div class="setting-card" id="tvCard">
+    <h3>אפליקציה בטלוויזיה (Apple TV) ${tv.jellyfin ? `<span class="ok-mark">✓ Jellyfin מחובר</span>` : ""}</h3>
+    <p>כל הספרייה מופיעה באפליקציית <b>Swiftfin</b> באפל TV, באייפון ובאייפד, עם פוסטרים ועונות. הצפייה עוברת דרך Shay's Time מטלגרם.</p>
+    <p class="tv-status">${esc(status)}</p>
+    <ol class="tv-steps">
+      <li>במק: מתקינים את <a href="https://jellyfin.org/downloads/macos" target="_blank" rel="noopener"><u>Jellyfin</u></a> ופותחים אותו.</li>
+      <li>ב-Jellyfin מוסיפים שתי ספריות (לחיצה על כתובת מעתיקה אותה):
+        <span class="tv-line"><b>סרטים</b> מהתיקייה</span><code dir="ltr" class="copy" data-copy="${esc(tv.folder)}/Movies">${esc(tv.folder)}/Movies</code>
+        <span class="tv-line"><b>סדרות</b> מהתיקייה</span><code dir="ltr" class="copy" data-copy="${esc(tv.folder)}/Shows">${esc(tv.folder)}/Shows</code></li>
+      <li>באפל TV: מתקינים את <a href="https://apps.apple.com/app/swiftfin/id1604098728" target="_blank" rel="noopener"><u>Swiftfin</u></a> מה-App Store ומחברים לשרת:
+        <code dir="ltr" class="copy" data-copy="${esc(tv.jellyfin_address)}">${esc(tv.jellyfin_address)}</code></li>
+    </ol>
+    <details class="tv-advanced"><summary>מתקדם</summary>
+      <label class="tv-toggle"><input type="checkbox" id="tvEnabled" ${tv.enabled ? "checked" : ""}> להכין את הספרייה לאפליקציות</label>
+      <p class="small">הכתובת שממנה האפליקציות מנגנות${tv.auto ? " (זוהתה אוטומטית)" : ""}:</p>
+      <form id="tvForm" class="tmdb-form"><input id="tvBase" dir="ltr" value="${esc(tv.base)}" aria-label="כתובת">
+        <button class="btn" type="submit">שמירה</button></form>
+    </details>
+  </div>`;
+}
+
+function bindTvCard() {
+  const card = $("#tvCard");
+  if (!card) return;
+  card.querySelectorAll("[data-copy]").forEach((el) => {
+    el.onclick = () => navigator.clipboard?.writeText(el.dataset.copy).then(() => toast("הועתק"), () => {});
+  });
+  const save = async (body) => {
+    try {
+      const st = await api("/api/settings/tv", { method: "POST", body: JSON.stringify(body) });
+      card.outerHTML = tvCard(st.tv);
+      bindTvCard();
+      toast("נשמר");
+    } catch {
+      toast("הכתובת לא תקינה. למשל: http://192.168.1.20:8080");
+    }
+  };
+  $("#tvEnabled").onchange = (e) => save({ enabled: e.target.checked });
+  $("#tvForm").onsubmit = (e) => {
+    e.preventDefault();
+    save({ base: $("#tvBase").value.trim() });
   };
 }
 

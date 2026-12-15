@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import catalog as catalog_module
 from . import categories
+from . import tvlibrary
 from .bots import BUILTIN_BOTS, SearchBots
 from .found import Found
 from .catalog import Catalog
@@ -263,10 +264,49 @@ async def keep_catalog_fresh():
                 undescribed = await describe_library()
             except Exception as error:  # Never let the library stop the app; try again later.
                 print(f"The library could not be updated now: {error!r}")
+            try:
+                await export_tv_library()
+            except Exception as error:
+                print(f"Could not update the library for the TV apps: {error!r}")
             more_to_do = catalog.reading_back or undescribed
             await asyncio.sleep(LIBRARY_PASS_SECONDS if more_to_do else 30 * 60)
         else:
             await asyncio.sleep(15)
+
+
+tv_status: dict = {"version": None, "made": 0.0, "files": 0, "error": None}
+
+
+def tv_settings() -> dict:
+    saved = state.data.get("tv") or {}
+    auto = f"http://{tvlibrary.lan_address() or 'localhost'}:{os.environ.get('PORT', '8080')}"
+    return {"enabled": saved.get("enabled", True), "base": saved.get("base") or auto, "auto": not saved.get("base")}
+
+
+async def export_tv_library(force: bool = False):
+    """Keeps the folder Jellyfin reads in step with the library (see tvlibrary.py): when the
+    library changed, at most every 5 minutes, or at once when the settings change."""
+    settings = tv_settings()
+    if not settings["enabled"]:
+        return
+    titles = await library_titles()
+    version = library_cache["version"]
+    if not titles or (not force and (version == tv_status["version"] or time.time() - tv_status["made"] < 300)):
+        return
+    folder = downloads.new_folder()
+    if not downloads.folder_available(folder):
+        tv_status["error"] = "folder"
+        return
+    loop = asyncio.get_running_loop()
+    files = await loop.run_in_executor(
+        None, lambda: tvlibrary.plan(titles, settings["base"], PIN_TOKEN, lambda vid: bool(downloads.path(vid)))
+    )
+    written, removed = await loop.run_in_executor(None, tvlibrary.write, folder, files, DATA / "tv-library.json")
+    tv_status.update(version=version, made=time.time(), files=len(files), error=None, folder=str(folder))
+    if (written or removed) and downloads.jellyfin and downloads.jellyfin.enabled:
+        await downloads.jellyfin.refresh()
+    if written or removed:
+        print(f"TV apps library: {len(files)} movies and episodes ({written} new, {removed} gone).")
 
 
 LIBRARY_PASS_SECONDS = 60  # Between looks while older history is still being read.
@@ -484,7 +524,35 @@ async def suggest(q: str):
 
 @app.get("/api/settings")
 async def get_settings():
-    return {"tmdb": bool(meta.tmdb_key)}
+    jellyfin = downloads.jellyfin
+    return {
+        "tmdb": bool(meta.tmdb_key),
+        "tv": {**tv_settings(), "files": tv_status["files"], "error": tv_status["error"],
+               "folder": str(downloads.new_folder()), "jellyfin": bool(jellyfin and jellyfin.enabled),
+               "jellyfin_address": f"http://{tvlibrary.lan_address() or 'localhost'}:8096"},
+    }
+
+
+@app.post("/api/settings/tv")
+async def save_tv_settings(request: Request):
+    """Turns the library for the TV apps on or off, and the address they play from."""
+    body = await request.json()
+    saved = state.data.setdefault("tv", {})
+    if "enabled" in body:
+        saved["enabled"] = bool(body["enabled"])
+    if "base" in body:
+        base = str(body.get("base") or "").strip().rstrip("/")
+        if base and not re.fullmatch(r"https?://[A-Za-z0-9.\-\[\]:]+", base):
+            return JSONResponse({"error": "address"}, status_code=400)
+        saved["base"] = base
+    state.save()
+    if saved.get("enabled", True):
+        asyncio.create_task(export_tv_library(force=True))
+    else:
+        folder = downloads.new_folder()
+        await asyncio.get_running_loop().run_in_executor(None, tvlibrary.write, folder, {}, DATA / "tv-library.json")
+        tv_status.update(version=None, files=0)
+    return await get_settings()
 
 
 @app.post("/api/settings")

@@ -600,3 +600,14 @@ select {
 @keyframes tag-in { from { opacity: 0; transform: translateY(8px); } to { opacity: .85; transform: none; } }
 @keyframes intro-zoom { to { transform: scale(5); opacity: 0; } }
 @keyframes intro-out { to { opacity: 0; visibility: hidden; } }
+
+.tv-status { font-weight: 600; color: var(--accent-2); }
+.tv-steps li { margin-bottom: 10px; line-height: 1.6; }
+.tv-steps code, .copy {
+  display: block; width: fit-content; max-width: 100%; margin: 4px 0 6px; background: #24242e; padding: 4px 8px;
+  border-radius: 6px; font-size: 13px; cursor: pointer; overflow-wrap: anywhere; text-align: left;
+}
+.tv-line { display: block; margin-top: 6px; }
+.tv-advanced { margin-top: 10px; color: var(--muted); }
+.tv-advanced summary { cursor: pointer; }
+.tv-toggle { display: flex; gap: 8px; align-items: center; margin: 10px 0; color: var(--text); }
