@@ -34,6 +34,9 @@ def make_fake(authorized, online, calls):
         async def keep_connected(self, on_connect):
             await asyncio.sleep(3600)
 
+        def on_owner_message(self, callback):
+            pass
+
         def connected(self):
             return self.client.is_connected() and self.authorized
 

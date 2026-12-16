@@ -24,6 +24,7 @@ from . import foryou
 from . import spelling
 from .bots import BUILTIN_BOTS, SearchBots
 from .found import Found
+from .invites import Invites, TailscaleError as InviteError
 from .catalog import Catalog
 from .downloads import Downloads
 from .jellyfin import Jellyfin
@@ -101,6 +102,7 @@ telegram: Telegram | None = None
 downloads = Downloads(DATA / "downloads", state, lambda: telegram,
                       volumes_root=Path(os.environ.get("SHAYSTIME_VOLUMES", "/Volumes")),
                       jellyfin=Jellyfin.from_env())
+invites = Invites(state, lambda: telegram)
 
 
 @asynccontextmanager
@@ -116,6 +118,7 @@ async def lifespan(app: FastAPI):
     bots = [] if extra == ["off"] else list(dict.fromkeys(BUILTIN_BOTS + extra))
     if bots:
         telegram.bots = SearchBots(telegram, bots, DATA / "bot_files.json")
+    telegram.on_owner_message(invites.on_owner_message)  # The owner's answers to invite requests.
     # Telethon creates the session file before anyone logs in, so ask Telegram itself.
     try:
         await telegram.client.connect()
@@ -624,6 +627,51 @@ async def save_settings(request: Request):
     meta.dirty = True
     meta.save()
     return {"tmdb": True}
+
+
+def profile_name(request: Request) -> str:
+    me_id = state.profile_id(request)
+    return next((p["name"] for p in state.data["profiles"] if p["id"] == me_id), "מישהו")
+
+
+@app.get("/api/invites")
+async def list_invites(request: Request):
+    invites.remember_host(request.headers.get("host", ""))
+    return invites.public()
+
+
+@app.post("/api/invites")
+async def ask_invite(request: Request):
+    """Asks the owner, in Telegram, to let a friend in. Nothing is shared until the owner says yes."""
+    invites.remember_host(request.headers.get("host", ""))
+    body = await request.json()
+    try:
+        await invites.request_invite(str(body.get("email") or ""), profile_name(request))
+    except ValueError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+    except InviteError as error:
+        return JSONResponse({"error": "telegram", "message": str(error)}, status_code=503)
+    return invites.public()
+
+
+@app.post("/api/invites/key")
+async def ask_tailscale_key(request: Request):
+    """The Tailscale key, pasted once. Kept only after the owner approves it in Telegram."""
+    invites.remember_host(request.headers.get("host", ""))
+    body = await request.json()
+    try:
+        await invites.request_key(str(body.get("key") or ""), profile_name(request))
+    except ValueError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+    except InviteError as error:
+        return JSONResponse({"error": "telegram", "message": str(error)}, status_code=503)
+    return invites.public()
+
+
+@app.delete("/api/invites/{item_id}")
+async def cancel_invite(item_id: str):
+    invites.cancel(item_id)
+    return invites.public()
 
 
 @app.get("/api/profiles")

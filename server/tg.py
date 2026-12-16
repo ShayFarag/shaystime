@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 
-from telethon import TelegramClient, errors, utils
+from telethon import TelegramClient, errors, events, utils
 from telethon.tl.types import (
     DocumentAttributeFilename,
     DocumentAttributeVideo,
@@ -101,6 +101,25 @@ class Telegram:
 
     def connected(self) -> bool:
         return self.client.is_connected() and self.authorized
+
+    async def tell_owner(self, text: str, reply_to: int | None = None) -> int:
+        """Writes to the account's own Saved Messages, which only the owner can read or write."""
+        sent = await self.client.send_message("me", text, reply_to=reply_to, link_preview=False)
+        return sent.id
+
+    def on_owner_message(self, callback):
+        """Calls callback(text, reply_to_id) for each message the owner writes in Saved Messages."""
+        async def handler(event):
+            if not event.is_private or not event.message.out:
+                return
+            me = await self.client.get_me(input_peer=True)
+            if event.chat_id != me.user_id:
+                return
+            try:
+                await callback(event.raw_text or "", event.message.reply_to_msg_id)
+            except Exception as error:  # A failed answer must not stop the other updates.
+                print("Answering in Saved Messages failed:", error)
+        self.client.add_event_handler(handler, events.NewMessage(outgoing=True))
 
     async def stop(self):
         await self.client.disconnect()

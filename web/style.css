@@ -551,6 +551,16 @@ select {
 .setting-card { background: var(--panel); border: 1px solid #262630; border-radius: 12px; padding: 18px 20px; }
 .setting-card h3 { margin: 0 0 10px; font-size: 18px; }
 .setting-card ol { padding-inline-start: 20px; line-height: 1.8; margin: 0 0 14px; }
+.invite-page .setting-card + .setting-card { margin-top: 14px; }
+.invite-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.invite-item { padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.04); }
+.invite-row { display: flex; align-items: center; gap: 12px; }
+.invite-mark { font-size: 20px; width: 26px; text-align: center; }
+.invite-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.invite-text b { overflow: hidden; text-overflow: ellipsis; text-align: right; }
+.invite-text small { color: var(--muted, #aaa); font-size: 13px; }
+.invite-item.declined, .invite-item.cancelled { opacity: .55; }
+.invite-share { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; padding-inline-start: 38px; }
 .ok-mark { color: var(--accent); font-size: 14px; margin-inline-start: 8px; }
 .tmdb-form { display: flex; gap: 10px; flex-wrap: wrap; }
 .tmdb-form input {

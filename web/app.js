@@ -495,6 +495,121 @@ async function showSettings() {
   bindTvCard();
 }
 
+/* ---------- invites: anyone asks, only Shay approves (in his Telegram Saved Messages) ---------- */
+
+const INVITE_STATUS = {
+  pending: ["⏳", "מחכה לאישור של שי בטלגרם"],
+  waiting_key: ["⏳", "שי אישר. מחכה לחיבור Tailscale"],
+  approved: ["✅", "אושר. ההזמנה נשלחה במייל"],
+  declined: ["🚫", "שי לא אישר"],
+  failed: ["⚠️", "לא נשלחה"],
+  cancelled: ["↩︎", "בוטל"],
+};
+let invitePoll;
+
+function inviteItem(i) {
+  const [mark, text] = INVITE_STATUS[i.status] || ["", i.status];
+  const share = i.share
+    ? `<div class="invite-share">
+        <a class="btn primary" href="https://wa.me/?text=${encodeURIComponent(i.share)}" target="_blank" rel="noopener">שליחה בוואטסאפ</a>
+        <button class="btn" data-invite-copy="${esc(i.id)}">העתקת ההודעה</button>
+      </div>`
+    : "";
+  return `<li class="invite-item ${esc(i.status)}">
+    <div class="invite-row"><span class="invite-mark">${mark}</span>
+      <div class="invite-text"><b dir="ltr">${esc(i.email)}</b><small>${esc(text)}${i.error ? ` · ${esc(i.error)}` : ""} · ביקש/ה: ${esc(i.by || "")}</small></div>
+      ${i.status === "pending" ? `<button class="p-round small" data-invite-cancel="${esc(i.id)}" aria-label="ביטול">✕</button>` : ""}
+    </div>${share}</li>`;
+}
+
+async function showInvite() {
+  document.title = "הזמנת חבר · Shay's Time";
+  clearTimeout(invitePoll);
+  const st = await api("/api/invites");
+  if (location.hash !== "#/invite") return;
+  const keyCard = st.ready
+    ? ""
+    : st.key_pending
+      ? `<div class="setting-card"><h3>חיבור Tailscale</h3><p>⏳ המפתח מחכה לאישור של שי: בטלגרם, ב"הודעות שמורות", משיבים להודעה במילה <b>כן</b>.</p></div>`
+      : `<div class="setting-card"><h3>חיבור חד־פעמי ל-Tailscale</h3>
+          <p class="small">כדי שהאפליקציה תוכל לשלוח הזמנות. עושים את זה פעם אחת, מהמחשב.</p>
+          <ol>
+            <li>נכנסים ל<a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener"><u>דף המפתחות של Tailscale</u></a>.</li>
+            <li>לוחצים <b dir="ltr">Generate access token…</b>, כותבים בתיאור <b dir="ltr">Shay's Time</b>, ולוחצים <b dir="ltr">Generate</b>.</li>
+            <li>מעתיקים את המפתח (מתחיל ב-<b dir="ltr">tskey-api-</b>), מדביקים כאן ולוחצים "חיבור".</li>
+            <li>בטלגרם, ב"הודעות שמורות", תגיע הודעה. משיבים לה במילה <b>כן</b>.</li>
+          </ol>
+          <form id="tsKeyForm" class="tmdb-form">
+            <input id="tsKey" dir="ltr" autocomplete="off" spellcheck="false" placeholder="tskey-api-…" aria-label="המפתח של Tailscale">
+            <button class="btn primary" type="submit">חיבור</button>
+          </form>
+          <p class="small" id="tsKeyNote"></p>
+        </div>`;
+  main.innerHTML = `<section class="section page settings-page invite-page"><h2>הזמנת חבר</h2>
+    <div class="setting-card">
+      <h3>למי לתת גישה?</h3>
+      <p class="small">הבקשה מגיעה לשי בטלגרם. רק אחרי שהוא מאשר, החבר מקבל הזמנה במייל, וגישה רק למק שמריץ את Shay's Time.</p>
+      <form id="inviteForm" class="tmdb-form">
+        <input id="inviteEmail" type="email" dir="ltr" autocomplete="email" placeholder="name@gmail.com" aria-label="המייל של החבר">
+        <button class="btn primary" type="submit">שליחת בקשה</button>
+      </form>
+      <p class="small" id="inviteNote">${st.telegram ? "" : "טלגרם לא מחובר כרגע, אז אי אפשר לשלוח בקשה."}</p>
+    </div>
+    ${keyCard}
+    ${st.items.length ? `<div class="setting-card"><h3>בקשות</h3><ul class="invite-list">${st.items.map(inviteItem).join("")}</ul></div>` : ""}
+  </section>`;
+  const fail = (id, error, texts) => {
+    $(id).textContent = texts[error.message] || "משהו לא הצליח. נסו שוב עוד מעט.";
+  };
+  $("#inviteForm").onsubmit = async (event) => {
+    event.preventDefault();
+    const email = $("#inviteEmail").value.trim();
+    $("#inviteNote").textContent = "שולח לשי לאישור…";
+    try {
+      await api("/api/invites", { method: "POST", body: JSON.stringify({ email }) });
+      toast("הבקשה נשלחה לשי לאישור");
+      showInvite();
+    } catch (error) {
+      fail("#inviteNote", error, { "HTTP 400": "צריך מייל תקין (או שיש כבר יותר מדי בקשות שמחכות).", "HTTP 503": "טלגרם לא מחובר כרגע. נסו שוב עוד מעט." });
+    }
+  };
+  if ($("#tsKeyForm"))
+    $("#tsKeyForm").onsubmit = async (event) => {
+      event.preventDefault();
+      $("#tsKeyNote").textContent = "בודק את המפתח מול Tailscale…";
+      try {
+        await api("/api/invites/key", { method: "POST", body: JSON.stringify({ key: $("#tsKey").value.trim() }) });
+        toast("נשלח לשי לאישור בטלגרם");
+        showInvite();
+      } catch (error) {
+        fail("#tsKeyNote", error, {
+          "HTTP 400": "המפתח לא התקבל. ודאו שהעתקתם את כל המפתח, זה שמתחיל ב-tskey-api-.",
+          "HTTP 503": "טלגרם לא מחובר כרגע. נסו שוב עוד מעט.",
+        });
+      }
+    };
+  main.querySelectorAll("[data-invite-cancel]").forEach((b) => {
+    b.onclick = async () => {
+      await api(`/api/invites/${encodeURIComponent(b.dataset.inviteCancel)}`, { method: "DELETE" }).catch(() => {});
+      showInvite();
+    };
+  });
+  main.querySelectorAll("[data-invite-copy]").forEach((b) => {
+    b.onclick = async () => {
+      const item = st.items.find((i) => i.id === b.dataset.inviteCopy);
+      try {
+        await navigator.clipboard.writeText(item.share);
+        toast("ההודעה הועתקה");
+      } catch (_) {
+        prompt("העתיקו את ההודעה:", item.share);
+      }
+    };
+  });
+  // While something waits for Shay, refresh quietly so his answer shows up here.
+  if (st.key_pending || st.items.some((i) => i.status === "pending" || i.status === "waiting_key"))
+    invitePoll = setTimeout(() => location.hash === "#/invite" && !document.activeElement?.matches("input") && showInvite().catch(() => {}), 4000);
+}
+
 /* The library in the Jellyfin apps: Swiftfin on Apple TV, iPhone and iPad. */
 function tvCard(tv) {
   if (!tv) return "";
@@ -1838,6 +1953,7 @@ function showProfiles(managing = false) {
     </div>
     <p class="manage-hint">לחצו על פרופיל כדי לשנות שם, אווטאר, תמונה או צבע</p>
     <div class="row-buttons center"><button class="btn" data-manage-profiles>${managing === true ? "סיום" : "ניהול פרופילים"}</button>
+    <a class="btn" href="#/invite" data-close-profiles>✉️ הזמנת חבר</a>
     <a class="btn" href="#/settings" data-close-profiles>⚙ הגדרות</a></div>
   </div>`;
   box.hidden = false;
@@ -2153,6 +2269,7 @@ function route(event) {
   markHome();
   document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === (hash || "#/") || (a.getAttribute("href") === "#/" && hash === "")));
   if (hash === "#/settings") showSettings().catch(() => {});
+  else if (hash === "#/invite") showInvite().catch(() => {});
   else if (hash === "#/mylist") showMyList().catch(() => {});
   else if (hash === "#/series") showKind("series").catch(() => {});
   else if (hash === "#/movies") showKind("movie").catch(() => {});
