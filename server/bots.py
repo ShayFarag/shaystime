@@ -11,6 +11,8 @@ A search sends the name to each bot and reads its answer, whichever way the bot 
 
 from __future__ import annotations
 
+import threading
+
 import asyncio
 import base64
 import json
@@ -127,7 +129,7 @@ class SearchBots:
         return self.locks[username]
 
     def _save(self):
-        tmp = self.store.with_suffix(".tmp")
+        tmp = self.store.with_name(self.store.name + f".{os.getpid()}-{threading.get_ident()}-{time.monotonic_ns()}.tmp")
         tmp.write_text(json.dumps(self.files), "utf-8")
         os.replace(tmp, self.store)
 

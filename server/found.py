@@ -3,6 +3,8 @@ restart or without internet, and is looked for again quietly in the background."
 
 from __future__ import annotations
 
+import threading
+
 import json
 import os
 import time
@@ -58,6 +60,6 @@ class Found:
         return list(seen.values())
 
     def save(self):
-        tmp = self.path.with_suffix(".tmp")
+        tmp = self.path.with_name(self.path.name + f".{os.getpid()}-{threading.get_ident()}-{time.monotonic_ns()}.tmp")
         tmp.write_text(json.dumps(self.searches, ensure_ascii=False), "utf-8")
         os.replace(tmp, self.path)

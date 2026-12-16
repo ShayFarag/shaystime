@@ -271,3 +271,20 @@ def test_episode_number_followed_by_underscore():
     p = parse_name("kitchen-nightmares-israel.S1E1_480P.mp4")
     assert (p["title"], p["season"], p["episode"]) == ("kitchen nightmares israel", 1, 1)
     assert parse_name("Show_S01E02_720p.mkv")["episode"] == 2
+
+
+def test_names_with_numbers_and_years():
+    from server.parse import parse_name
+    want = {
+        ("2012.2009.1080p.mkv", None): ("2012", 2009, None),
+        ("1917.2019.720p.mkv", None): ("1917", 2019, None),
+        ("Blade Runner 2049 (2017).mkv", None): ("Blade Runner 2049", 2017, None),
+        ("2001 A Space Odyssey 1968.mkv", None): ("2001 A Space Odyssey", 1968, None),
+        ("One.Piece.E1000.mkv", None): ("One Piece", None, 1000),
+        ("Episode 5.mp4", "מאסטר שף עונה 9"): ("מאסטר שף", None, 5),
+        ("Ep01.mp4", "בייבי שארק"): ("בייבי שארק", None, 1),
+        ("9-1-1.S06E01.mkv", None): ("9-1-1", None, 1),
+    }
+    for (name, caption), (title, year, episode) in want.items():
+        p = parse_name(name, caption)
+        assert (p["title"], p["year"], p["episode"]) == (title, year, episode), name

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 import asyncio
 import base64
 import hashlib
@@ -93,7 +95,7 @@ class State:
         return wanted if wanted in ids else ids[0]
 
     def save(self):
-        tmp = self.path.with_suffix(".tmp")
+        tmp = self.path.with_name(self.path.name + f".{os.getpid()}-{threading.get_ident()}-{time.monotonic_ns()}.tmp")
         tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=1), "utf-8")
         os.replace(tmp, self.path)
 
@@ -155,6 +157,17 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
+
+
+@app.exception_handler(Exception)
+async def bad_request_or_bug(request: Request, error: Exception):
+    """A request whose body is not what the page sends (a list instead of an object, a missing
+    field) is answered "bad request"; anything else is a bug, written to the log in full."""
+    import traceback
+    traceback.print_exception(type(error), error, error.__traceback__)
+    if request.method in ("POST", "DELETE", "PUT") and isinstance(error, (KeyError, TypeError, AttributeError, ValueError)):
+        return JSONResponse({"error": "bad request"}, status_code=400)
+    return JSONResponse({"error": "internal"}, status_code=500)
 
 
 @app.middleware("http")
@@ -1101,7 +1114,7 @@ async def edit_profile(request: Request, pid: str):
             if not raw.startswith(b"\xff\xd8") or len(raw) > MAX_PICTURE:
                 raise HTTPException(400, "picture")
             AVATARS.mkdir(parents=True, exist_ok=True)
-            tmp = avatar_path(pid).with_suffix(".tmp")
+            tmp = avatar_path(pid).with_name(avatar_path(pid).name + f".{os.getpid()}-{threading.get_ident()}-{time.monotonic_ns()}.tmp")
             tmp.write_bytes(raw)
             os.replace(tmp, avatar_path(pid))
             profile["picture"] = f"/avatars/{pid}.jpg?v={int(time.time())}"
@@ -1615,7 +1628,7 @@ async def play(vid: str, hls: int = 0, force: int = 0):
 
 @app.get("/hls/{vid}/index.m3u8")
 async def hls_index(vid: str):
-    if not transcoder.available:
+    if not transcoder.available or not (VIDEO_ID.fullmatch(vid) or downloads.path(vid)):
         raise HTTPException(404)
     if not downloads.path(vid) and not telegram.connected():
         raise HTTPException(503, "offline")

@@ -10,6 +10,10 @@ Only files this module wrote are ever changed or removed (it keeps a list of the
 
 from __future__ import annotations
 
+import time
+
+import threading
+
 import json
 import os
 import socket
@@ -85,7 +89,7 @@ def write(folder: Path, files: dict[str, str], manifest: Path) -> tuple[int, int
         except OSError:
             continue
     removed = _remove(folder, before - set(files))
-    tmp = manifest.with_suffix(".tmp")
+    tmp = manifest.with_name(manifest.name + f".{os.getpid()}-{threading.get_ident()}-{time.monotonic_ns()}.tmp")
     tmp.write_text(json.dumps({"folder": str(folder), "files": sorted(files)}, ensure_ascii=False), "utf-8")
     os.replace(tmp, manifest)
     return written, removed

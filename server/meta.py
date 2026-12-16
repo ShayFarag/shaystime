@@ -7,6 +7,8 @@ Search API, both of which need no key.
 
 from __future__ import annotations
 
+import threading
+
 import asyncio
 import json
 import os
@@ -55,7 +57,7 @@ class Metadata:
 
     def save(self):
         if self.dirty:
-            tmp = self.cache_file.with_suffix(".tmp")
+            tmp = self.cache_file.with_name(self.cache_file.name + f".{os.getpid()}-{threading.get_ident()}-{time.monotonic_ns()}.tmp")
             tmp.write_text(json.dumps(self.cache, ensure_ascii=False), "utf-8")
             os.replace(tmp, self.cache_file)
             self.dirty = False

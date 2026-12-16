@@ -27,11 +27,12 @@ EPISODE_PATTERNS = [
     re.compile(r"(?<![^\W\d_])(?:עונה|ע)['׳\"]?[ ._-]*(?P<s>\d{1,2})[ ,._-]*(?:פרק|פ)['׳\"]?[ ._-]*(?P<e>\d{1,3})(?!\d)"),
     # "פרק 7 עונה 5", "פ7 ע5": episode first.
     re.compile(r"(?<![^\W\d_])(?:פרק|פ)['׳\"]?[ ._-]*(?P<e>\d{1,3})[ ,._-]*(?:עונה|ע)['׳\"]?[ ._-]*(?P<s>\d{1,2})(?!\d)"),
-    re.compile(r"(?<![A-Za-z0-9])EP?(?P<e>\d{1,3})(?![A-Za-z0-9])(?P<s>)", re.IGNORECASE),
+    re.compile(r"(?<![A-Za-z0-9])(?:Episode|EP?)[ ._-]*(?P<e>\d{1,4})(?![A-Za-z0-9])(?P<s>)", re.IGNORECASE),
     re.compile(r"פרק[ ._-]*(?P<e>\d{1,3})(?P<s>)"),
 ]
 
-YEAR = re.compile(r"[\(\[ ._-]((?:19|20)\d{2})[\)\] ._-]|[\(\[ ._-]((?:19|20)\d{2})$")
+# Lookarounds, so "2012.2009" finds both years ("1917.2019", "2012.2009.1080p").
+YEAR = re.compile(r"(?<=[\(\[ ._-])((?:19|20)\d{2})(?=[\)\] ._-]|$)()")
 HEBREW_LETTER = re.compile(r"[\u05D0-\u05EA]")
 EXTENSION = re.compile(r"\.(mkv|mp4|avi|mov|m4v|webm|ts|wmv|flv)$", re.IGNORECASE)
 CHANNEL_TAG = re.compile(r"^\s*(\[[^\]]*\]|@\w+)\s*|\s*(\[[^\]]*\]|@\w+)\s*$")
@@ -109,7 +110,11 @@ def parse_name(file_name: str | None, caption: str | None = None) -> dict:
             break
 
     year = None
-    year_match = YEAR.search(" " + source[: cut if season is None else len(source)])
+    # "2012.2009.1080p", "Blade Runner 2049 (2017)": the year is the last year-like number that
+    # has a name before it; the ones before it are part of the name.
+    scope = " " + source[: cut if season is None else len(source)]
+    years = [m for m in YEAR.finditer(scope) if clean_title(scope[: m.start()])]
+    year_match = years[-1] if years else None
     if year_match:
         year = int(year_match.group(1) or year_match.group(2))
         if season is None:
@@ -119,9 +124,20 @@ def parse_name(file_name: str | None, caption: str | None = None) -> dict:
     if noise:
         cut = min(cut, noise.start())
 
-    title = clean_title(source[:cut]) or clean_title(source) or "ללא שם"
+    title = clean_title(source[:cut])
+    if not title and file_name and caption and _first_line(caption).strip() != source.strip():
+        # "Ep01.mp4", "@Channel.S01E02.mp4": the file names only the episode; the post names the show.
+        title = parse_name(None, _first_line(caption))["title"]
+        title = "" if title == "ללא שם" else title
+        named_season = re.search(r"\s*(?:עונה|season)\s*(\d{1,2})\s*$", title, re.IGNORECASE)
+        if named_season:  # "מאסטר שף עונה 9" names the season of "Episode 5".
+            title = title[: named_season.start()].strip()
+            if episode is not None:
+                season = int(named_season.group(1))
+    title = title or clean_title(source) or "ללא שם"
     if " " not in title and title.count("-") >= 2:
-        title = title.replace("-", " ")  # "kitchen-nightmares-israel": a name written as a web address.
+        # "kitchen-nightmares-israel": a name written as a web address ("9-1-1" stays).
+        title = re.sub(r"(?<=[^\W\d_])-(?=[^\W\d_])", " ", title)
     # An episode named in English whose post names the show in Hebrew, for the same season
     # ("kitchen-nightmares-israel.S1E1" posted as "מהפכה במטבח עונה 1 פרק 1"): the Hebrew name,
     # so it is one show with the files that are named only in Hebrew.
@@ -130,7 +146,7 @@ def parse_name(file_name: str | None, caption: str | None = None) -> dict:
         if named["episode"] is not None and named["season"] == season and HEBREW_LETTER.search(named["title"]):
             title = named["title"]
     trailing_year = re.search(r"\s\(?((?:19|20)\d{2})\)?$", title)
-    if trailing_year and len(title) > 6:
+    if trailing_year and len(title) > 6 and (year is None or year == int(trailing_year.group(1))):
         year = year or int(trailing_year.group(1))
         title = title[: trailing_year.start()].strip()
     return {
