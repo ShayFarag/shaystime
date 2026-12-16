@@ -551,7 +551,8 @@ select {
 .setting-card { background: var(--panel); border: 1px solid #262630; border-radius: 12px; padding: 18px 20px; }
 .setting-card h3 { margin: 0 0 10px; font-size: 18px; }
 .setting-card ol { padding-inline-start: 20px; line-height: 1.8; margin: 0 0 14px; }
-#channelsCard { margin-top: 14px; }
+#channelsCard, #pushCard { margin-top: 14px; }
+.badge.news { background: var(--accent); color: var(--on-accent); }
 .channel-filter { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid #3a3a48; background: var(--panel-2); color: var(--text); margin-bottom: 10px; }
 .channel-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 70vh; overflow: auto; }
 .channel-row { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,.04); border: 0; color: inherit; text-align: right; }

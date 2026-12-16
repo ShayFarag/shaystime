@@ -37,6 +37,8 @@ fi
 .venv/bin/pip install -q "cryptg>=0.5" >/dev/null 2>&1 || true
 # Optional: ffmpeg, to play AVI and MKV files on the iPhone. Without it they open in another player.
 .venv/bin/pip install -q "imageio-ffmpeg>=0.5" >/dev/null 2>&1 || true
+# Optional: notifications to the phone about new episodes.
+.venv/bin/pip install -q "pywebpush>=1.14" >/dev/null 2>&1 || true
 
 PORT=$(grep -E '^PORT=' .env | cut -d= -f2 | tr -d '[:space:]')
 PORT=${PORT:-8080}

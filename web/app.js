@@ -131,6 +131,13 @@ function titleCard(t) {
   });
 }
 
+/* A show on the list with a new episode. */
+function newsCard(t, label) {
+  return titleCard(t)
+    .replace(/<span class="badge">[^<]*<\/span>/, `<span class="badge news">🔔 חדש</span>`)
+    .replace(/<small>[^<]*<\/small>/, `<small>${esc(label)}</small>`);
+}
+
 /* A title another profile recommended: who sent it, and ✕ to put it away. */
 function inboxCard(t, from) {
   return titleCard(t)
@@ -201,7 +208,7 @@ async function showHome() {
   dl = Object.fromEntries(home.downloads.map((i) => [i.id, i]));
   let html = home.online
     ? ""
-    : `<div class="offline">אין כרגע חיבור לטלגרם. ההורדות שלכם זמינות לצפייה.</div>`;
+    : `<div class="offline">אין כרגע חיבור לספרייה של שי. ההורדות שלכם זמינות לצפייה.</div>`;
   // On a phone, what is on the phone comes first (it plays with no connection), then the Mac's.
   const ready = (ON_PHONE ? Object.values(phone).filter((i) => i.status === "done").reverse().map((i) => ({ ...i, where: "📱 באייפון" })) : [])
     .concat(home.downloads.filter((i) => i.status === "done" && !(ON_PHONE && phone[i.id]?.status === "done")).reverse()
@@ -250,7 +257,11 @@ async function showHome() {
   browse.rows.forEach((row, i) => {
     const titles = row.keys.map((k) => byKey[k]).filter(Boolean);
     const heading = row.more ? `<a href="${row.more}">${esc(row.name)} ›</a>` : esc(row.name);
-    const cards = row.inbox ? titles.map((t) => inboxCard(t, row.from[t.key])) : titles.map(titleCard);
+    const cards = row.inbox
+      ? titles.map((t) => inboxCard(t, row.from[t.key]))
+      : row.news
+        ? titles.map((t) => newsCard(t, row.label[t.key]))
+        : titles.map(titleCard);
     if (titles.length) html += `<section class="section${row.inbox ? " inbox" : ""}"><h2>${heading}</h2><div class="row">${cards.join("")}</div></section>`;
     if (i === 0 && browse.shelves?.length) html += shelvesHtml(browse.shelves);
   });
@@ -264,7 +275,7 @@ async function showHome() {
       <h2 class="wordmark" dir="ltr">SHAY’S TIME</h2>
       <div class="rule" aria-hidden="true"></div>
       <div class="tagline" dir="ltr">BLACK TIE · PYJAMAS WELCOME</div>
-      <p>חפשו כמו בטלגרם. כל הסרטונים מהערוצים והקבוצות שלכם יופיעו כאן כספרייה.</p></div>`;
+      <p>מה בא לכם לראות? כל הספרייה של שי מחכה כאן.</p></div>`;
   }
   main.innerHTML = html;
   startCarousel();
@@ -484,6 +495,7 @@ async function showSettings() {
       </form>
       <p class="small" id="tmdbNote"></p>
     </div>
+    <div class="setting-card" id="pushCard"></div>
     ${tvCard(st.tv)}
     <div class="setting-card" id="channelsCard">
       <h3>ערוצים</h3>
@@ -508,6 +520,73 @@ async function showSettings() {
   };
   bindTvCard();
   bindChannels().catch(() => {});
+  bindPush().catch(() => {});
+}
+
+/* ---------- notifications: a new episode of a show on my list ---------- */
+
+// Each profile turns notifications on for itself, on each of its devices.
+const pushFlag = () => `pushOn:${profileId()}`;
+const STANDALONE = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+
+function keyBytes(b64) {
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+
+async function bindPush() {
+  const card = $("#pushCard");
+  if (!card) return;
+  const pushOn = localStorage.getItem(pushFlag()) === "1";
+  const title = `<h3>התראות על פרקים חדשים ${pushOn ? `<span class="ok-mark">✓ פעיל במכשיר הזה</span>` : ""}</h3>`;
+  const intro = `<p class="small">כשמתווסף פרק חדש לסדרה שברשימה שלכם, תקבלו התראה למכשיר. ההתראות של כל פרופיל נפרדות.</p>`;
+  const supported = window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const st = await api("/api/push").catch(() => ({ available: false }));
+  if (!st.available) {
+    card.innerHTML = title + intro + `<p class="small">צריך לעדכן את Shay's Time במק כדי להפעיל התראות.</p>`;
+    return;
+  }
+  if (!supported) {
+    const iOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+    card.innerHTML = title + intro + `<p class="small">${
+      iOS && !STANDALONE
+        ? "באייפון התראות עובדות רק מהאייקון במסך הבית: פותחים את הכתובת המאובטחת (https://…ts.net) בספארי, לוחצים שיתוף ← <b>הוסף למסך הבית</b>, ונכנסים מהאייקון."
+        : "המכשיר או הכתובת הזאת לא תומכים בהתראות. באייפון: פותחים מהאייקון במסך הבית, בכתובת המאובטחת (https://…ts.net)."
+    }</p>`;
+    return;
+  }
+  card.innerHTML = title + intro + `<div class="row-buttons"><button class="btn primary" id="pushOn">${pushOn ? "שליחת התראת בדיקה" : "🔔 הפעלת התראות"}</button>${pushOn ? `<button class="btn" id="pushOff">כיבוי במכשיר הזה</button>` : ""}</div><p class="small" id="pushNote"></p>`;
+  $("#pushOn").onclick = async () => {
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        $("#pushNote").textContent = "ההתראות חסומות. אפשר לאשר אותן בהגדרות של האייפון ← התראות ← Shay's Time.";
+        return;
+      }
+      const reg = await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(st.key) });
+      await api("/api/push", { method: "POST", body: JSON.stringify({ subscription: sub.toJSON(), test: true }) });
+      localStorage.setItem(pushFlag(), "1");
+      toast("התראות הופעלו. שלחנו התראת בדיקה");
+      bindPush();
+    } catch (error) {
+      $("#pushNote").textContent = "לא הצלחתי להפעיל התראות במכשיר הזה. נסו שוב.";
+    }
+  };
+  if ($("#pushOff"))
+    $("#pushOff").onclick = async () => {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        await api("/api/push", { method: "DELETE", body: JSON.stringify({ endpoint: sub.endpoint }) }).catch(() => {});
+        await sub.unsubscribe().catch(() => {});
+      }
+      localStorage.removeItem(pushFlag());
+      toast("ההתראות כובו במכשיר הזה");
+      bindPush();
+    };
 }
 
 /* ---------- channels: what the library takes from each one, and why not the rest ---------- */
@@ -1252,12 +1331,12 @@ async function showSearch(query, openKey) {
   document.title = `${query} · Shay's Time`;
   $("#searchInput").value = query;
   if (current.query !== query) {
-    main.innerHTML = `<div class="spinner"></div><p class="empty" style="padding-top:0">מחפש בטלגרם…</p>`;
+    main.innerHTML = `<div class="spinner"></div><p class="empty" style="padding-top:0">מחפש בספרייה של שי…</p>`;
     try {
       current = await api(`/api/search?q=${encodeURIComponent(query)}`);
     } catch (error) {
       if (error.message === "HTTP 503") {
-        main.innerHTML = `<div class="empty"><h2>אין חיבור לטלגרם</h2><p>החיפוש יחזור כשהאינטרנט יחזור. בינתיים אפשר לצפות ב<a href="#/downloads"><u>הורדות</u></a>.</p></div>`;
+        main.innerHTML = `<div class="empty"><h2>אין חיבור לספרייה</h2><p>החיפוש יחזור כשהאינטרנט יחזור. בינתיים אפשר לצפות ב<a href="#/downloads"><u>הורדות</u></a>.</p></div>`;
       } else if (error.message !== "pin") {
         main.innerHTML = `<div class="empty"><h2>החיפוש נכשל</h2><p>בדקו שהמחשב מחובר ונסו שוב.</p></div>`;
       }
@@ -1267,7 +1346,7 @@ async function showSearch(query, openKey) {
   const titles = current.titles;
   if (!titles.length) {
     main.innerHTML = current.more
-      ? `<div class="spinner"></div><p class="empty" style="padding-top:0">לא נמצא בערוצים. מחפש בבוטים…</p>`
+      ? `<div class="spinner"></div><p class="empty" style="padding-top:0">עוד מחפש בספרייה של שי…</p>`
       : `<div class="empty"><h2>לא נמצאו סרטונים</h2>${maybeHtml(current.maybe)}<p>נסו שם אחר, באנגלית או בעברית.</p></div>`;
     if (current.more) addBotResults(query);
     return;
@@ -1288,7 +1367,7 @@ function maybeHtml(name) {
 async function addBotResults(query) {
   const note = document.createElement("div");
   note.className = "scanning";
-  note.innerHTML = `<span class="dot"></span>מחפש גם בבוטים…`;
+  note.innerHTML = `<span class="dot"></span>מחפש עוד בספרייה של שי…`;
   const hero = main.querySelector(".hero");
   if (hero) hero.after(note);
   else main.prepend(note);
@@ -1306,7 +1385,7 @@ async function addBotResults(query) {
   if (!$("#player").hidden) return; // Playing: the new results are there when the player closes.
   await showSearch(query);
   if (openKey) openTitle(openKey);
-  if (current.titles.length > before) toast(`נוספו ${current.titles.length - before} תוצאות מהבוטים`);
+  if (current.titles.length > before) toast(`נמצאו עוד ${current.titles.length - before} תוצאות`);
 }
 
 function factsText(t) {
@@ -1385,6 +1464,24 @@ function listAction(key) {
 
 /* The title page, laid out like Netflix's: picture, name, two wide buttons, the story, a row
    of small actions, then tabs for the episodes and for similar titles. */
+/* The library may not have read a show's older episodes yet: look for them when it is opened,
+   and show them as soon as they are found. */
+const moreAsked = new Set();
+async function findMoreEpisodes(t, season) {
+  if (moreAsked.has(t.key) || offlineMode) return;
+  moreAsked.add(t.key);
+  const count = (x) => x.seasons.reduce((n, s) => n + s.episodes.length, 0);
+  const r = await api(`/api/title/more?key=${encodeURIComponent(t.key)}`).catch(() => null);
+  if (!r?.title || count(r.title) <= count(t)) return;
+  current.titles = current.titles.filter((x) => x.key !== t.key).concat([r.title]);
+  if (!$("#titleModal").hidden && $("#titleModal").dataset.key === t.key) {
+    const scroll = $("#titleModal").scrollTop;
+    await openTitle(t.key, season);
+    $("#titleModal").scrollTop = scroll;
+    toast(`נמצאו עוד ${count(r.title) - count(t)} פרקים`);
+  }
+}
+
 async function openTitle(key, season) {
   const page = location.hash;
   const t = await fullTitle(key);
@@ -1479,6 +1576,7 @@ async function openTitle(key, season) {
   document.querySelectorAll("#titleBody .ep-dl").forEach((b) => (b.innerHTML = dlIcon(b.dataset.dl)));
   if (first === "like" && tabs.length > 1) showTab("versions"); // A movie opens on its copies until similar titles arrive.
   loadLikeThis(t.key);
+  if (t.kind === "series") findMoreEpisodes(t, chosen?.season);
   if ($("#titleModal").hidden && !titleInHistory) {
     // The phone's back gesture (and a home-screen app, which has no back button) closes the title.
     history.pushState({ title: true }, "");
@@ -2198,7 +2296,16 @@ async function toggleMyList(key) {
       button.title = button.ariaLabel = result.added ? "הסר מהרשימה שלי" : "הוסף לרשימה שלי";
     } else button.textContent = result.added ? "✓ ברשימה שלי" : "＋ הרשימה שלי";
   });
-  toast(result.added ? "נוסף לרשימה שלי" : "הוסר מהרשימה שלי");
+  const series = (t?.kind || findTitle(key)?.kind) === "series";
+  toast(
+    result.added
+      ? series && localStorage.getItem(pushFlag()) !== "1"
+        ? "נוסף לרשימה שלי. רוצים התראה על פרק חדש? מפעילים בהגדרות"
+        : series
+          ? "נוסף לרשימה שלי. תקבלו התראה על כל פרק חדש 🔔"
+          : "נוסף לרשימה שלי"
+      : "הוסר מהרשימה שלי"
+  );
   if (location.hash === "#/mylist" && !result.added) showMyList();
 }
 
@@ -2373,7 +2480,14 @@ function route(event) {
   else if (hash === "#/movies") showKind("movie").catch(() => {});
   else if (hash === "#/shelves") showShelves().catch(() => {});
   else if (hash === "#/c/marvel-order") showMarvel().catch(() => {});
-  else if (hash.startsWith("#/c/")) showShelf(decodeURIComponent(hash.slice(4))).catch(() => {});
+  else if (hash.startsWith("#/t/")) {
+    // From a notification: the home page with the show open on it.
+    const key = decodeURIComponent(hash.slice(4));
+    history.replaceState(null, "", "#/");
+    showHome()
+      .then(() => openTitle(key))
+      .catch(() => {});
+  } else if (hash.startsWith("#/c/")) showShelf(decodeURIComponent(hash.slice(4))).catch(() => {});
   else if (hash === "#/downloads") {
     main.innerHTML = `<div class="spinner"></div>`;
     $("#searchInput").value = "";

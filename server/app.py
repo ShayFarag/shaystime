@@ -23,6 +23,7 @@ from . import catalog as catalog_module
 from . import categories
 from . import tvlibrary
 from . import foryou
+from . import news
 from . import spelling
 from .bots import BUILTIN_BOTS, SearchBots
 from .found import Found
@@ -107,6 +108,7 @@ downloads = Downloads(DATA / "downloads", state, lambda: telegram,
                       jellyfin=Jellyfin.from_env())
 invites = Invites(state, lambda: telegram)
 transcoder = Transcoder(DATA / "converting")
+push = news.Push(DATA)
 
 
 @asynccontextmanager
@@ -433,6 +435,44 @@ async def _rebuild_titles(wait: float = 0.0):
                 print(f"Could not make the list of titles: {error!r}")
                 if library_cache["version"] is None:
                     library_cache.update(version=(-1, -1), made=time.time())  # Tried again later.
+            else:
+                await announce_new_episodes()
+
+
+async def announce_new_episodes():
+    """New episodes of the shows on each profile's list: kept for its home page, and sent to
+    the phones where it turned notifications on."""
+    if not state.data.get("people"):
+        return
+    try:
+        found = news.check(state.data["people"], library_cache.get("by_key") or {})
+    except Exception as error:
+        print(f"Could not look for new episodes: {error!r}")
+        return
+    state.save()
+    if not found or not push.available:
+        return
+    by_profile: dict[str, list[dict]] = {}
+    for pid, item in found:
+        by_profile.setdefault(pid, []).append(item)
+    loop = asyncio.get_running_loop()
+    for pid, items in by_profile.items():
+        subs = (state.data.get("push") or {}).get(pid) or []
+        if not subs:
+            continue
+        first = items[0]
+        if len(items) == 1:
+            body = f"{first['name']} · עונה {first['season']} פרק {first['episode']}"
+        else:
+            shows = list(dict.fromkeys(i["name"] for i in items))
+            body = f"{len(items)} פרקים חדשים: " + ", ".join(shows[:3])
+        payload = {"title": "פרק חדש ב-Shay's Time 🍿", "body": body, "url": "/#/t/" + quote(first["key"], safe=""), "tag": first["key"]}
+        kept = []
+        for sub in subs:
+            if await loop.run_in_executor(None, push.send, sub, payload):
+                kept.append(sub)
+        state.data.setdefault("push", {})[pid] = kept
+    state.save()
 
 
 async def describe_library() -> int:
@@ -501,6 +541,10 @@ def personal_rows(person: dict, titles: list[dict]) -> list[dict]:
     by_key = library_cache.get("by_key") or {}
     rows = []
     started = {p.get("key") for p in (person.get("progress") or {}).values()}
+    fresh = news.unseen(person, by_key)
+    if fresh:
+        rows.append({"name": "🔔 פרקים חדשים ברשימה שלך", "keys": [n["key"] for n in fresh], "news": True,
+                     "label": {n["key"]: f"עונה {n['season']} · פרק {n['episode']}" for n in fresh}})
     inbox = [r for r in person.get("inbox") or [] if r["key"] in by_key and r["key"] not in started]
     if inbox:
         rows.append({"name": "המלצות בשבילך", "keys": [r["key"] for r in inbox], "inbox": True,
@@ -596,6 +640,74 @@ async def one_title(key: str):
     ]
     family.sort(key=lambda t: ((t.get("meta") or {}).get("year") or t.get("year") or 9999))
     return {**title, "collection": {**title["meta"]["collection"], "titles": [card(t) for t in family]}}
+
+
+more_checked: dict[str, float] = {}
+
+
+@app.get("/api/title/more")
+async def more_of_title(key: str):
+    """Opening a show also looks in all the channels for its other episodes: the library reads
+    big channels from the newest post back, so older episodes may not be in yet."""
+    await library_titles()
+    t = library_cache["by_key"].get(key)
+    if not t or t["kind"] != "series" or not telegram or not telegram.connected():
+        return {"added": 0}
+    if time.time() - more_checked.get(key, 0) < 30 * 60:
+        return {"added": 0}
+    more_checked[key] = time.time()
+    m = t.get("meta") or {}
+    names = list(dict.fromkeys(n for n in (t["title"], m.get("name"), m.get("original")) if n))
+    new: dict[str, dict] = {}
+    for name in names:
+        try:
+            found_videos = await telegram.search(name)
+        except Exception:
+            continue
+        for v in found_videos:
+            vid = str(v["id"])
+            if vid.split(":")[0] in catalog.chats and vid not in catalog.videos and relevant(name, v):
+                new[vid] = v
+    if not new:
+        return {"added": 0}
+    catalog.add(list(new.values()))
+    await _rebuild_titles()
+    return {"added": len(new), "title": library_cache["by_key"].get(key)}
+
+
+@app.get("/api/push")
+async def push_status(request: Request):
+    pid = state.profile_id(request)
+    if not push.available:
+        return {"available": False}
+    return {"available": True, "key": push.public_key(), "count": len((state.data.get("push") or {}).get(pid) or [])}
+
+
+@app.post("/api/push")
+async def push_subscribe(request: Request):
+    """A phone of this profile turned notifications on."""
+    body = await request.json()
+    sub = body.get("subscription") or {}
+    endpoint = str(sub.get("endpoint") or "")
+    if not endpoint.startswith("https://") or not isinstance(sub.get("keys"), dict):
+        raise HTTPException(400)
+    pid = state.profile_id(request)
+    subs = [s for s in (state.data.setdefault("push", {}).get(pid) or []) if s.get("endpoint") != endpoint]
+    state.data["push"][pid] = (subs + [{"endpoint": endpoint, "keys": sub["keys"]}])[-10:]
+    state.save()
+    if body.get("test") and push.available:
+        await asyncio.get_running_loop().run_in_executor(None, push.send, sub, {
+            "title": "Shay's Time 🍿", "body": "מעולה! מעכשיו תקבלו כאן התראה על פרק חדש בסדרות שברשימה שלכם.", "url": "/#/"})
+    return {"ok": True}
+
+
+@app.delete("/api/push")
+async def push_unsubscribe(request: Request):
+    endpoint = str((await request.json()).get("endpoint") or "")
+    pid = state.profile_id(request)
+    state.data.setdefault("push", {})[pid] = [s for s in state.data["push"].get(pid) or [] if s.get("endpoint") != endpoint]
+    state.save()
+    return {"ok": True}
 
 
 @app.get("/api/suggest")
@@ -1060,6 +1172,10 @@ async def toggle_mylist(request: Request):
             },
         )
         added = True
+        # What the show has now is not news; from here on, every new episode is.
+        title = (library_cache.get("by_key") or {}).get(key)
+        if title and title.get("kind") == "series":
+            me.setdefault("episodes_known", {})[key] = sorted(news.episodes_of(title))
     state.save()
     return {"added": added}
 
