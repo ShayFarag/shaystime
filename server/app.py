@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
+from telethon import errors
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -672,6 +673,61 @@ async def ask_tailscale_key(request: Request):
 async def cancel_invite(item_id: str):
     invites.cancel(item_id)
     return invites.public()
+
+
+@app.get("/api/channels")
+async def list_channels():
+    """The channels and groups the library reads, with how many videos each gave."""
+    counts: dict[str, int] = {}
+    for vid in list(catalog.videos):
+        peer = vid.split(":")[0]
+        counts[peer] = counts.get(peer, 0) + 1
+    chats = [{"peer": peer, "name": c["name"], "videos": counts.get(peer, 0), "complete": c["complete"]}
+             for peer, c in catalog.chats.items()]
+    chats.sort(key=lambda c: -c["videos"])
+    return {"chats": chats}
+
+
+@app.get("/api/channels/{peer}/check")
+async def check_channel(peer: str):
+    """Why posts of one channel are or are not in the library."""
+    if not re.fullmatch(r"-?\d{1,20}", peer):
+        raise HTTPException(400)
+    if not telegram or not telegram.connected():
+        return JSONResponse({"error": "offline"}, status_code=503)
+    try:
+        posts = await telegram.inspect(peer)
+    except (ValueError, errors.RPCError):
+        raise HTTPException(404)
+    titles = await library_titles()
+    keys = {t["key"].split("~")[0] for t in titles}
+    wanted = {p["video"]["id"] for p in posts if p.get("video")}
+    read = {v["id"]: v for v in catalog._current() if v["id"] in wanted}  # Names read with today's rules.
+    for post in posts:
+        video = post.pop("video", None)
+        if not video:
+            continue
+        post["name"] = (video.get("file_name") or "")[:90]
+        post["title"] = video.get("title")
+        if video["id"] in read:
+            video = {**video, **read[video["id"]]}
+            post["title"] = video.get("title")
+        if video["id"] in read and video.get("key") in keys:
+            post["kind"] = "shown"
+        elif video["id"] not in catalog.videos:
+            post["kind"] = "not_read"
+        elif video.get("kind") == "movie" and not (
+            (video.get("duration") or 0) >= catalog_module.MOVIE_MIN_SECONDS
+            or (not video.get("duration") and (video.get("size") or 0) >= catalog_module.MOVIE_MIN_BYTES)
+        ):
+            post["kind"] = "short_movie"
+        else:
+            post["kind"] = "hidden"
+    counts: dict[str, int] = {}
+    for post in posts:
+        counts[post["kind"]] = counts.get(post["kind"], 0) + 1
+    chat = catalog.chats.get(peer) or {}
+    return {"name": chat.get("name"), "complete": chat.get("complete"), "counts": counts, "posts": posts}
 
 
 @app.get("/api/profiles")

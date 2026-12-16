@@ -551,6 +551,19 @@ select {
 .setting-card { background: var(--panel); border: 1px solid #262630; border-radius: 12px; padding: 18px 20px; }
 .setting-card h3 { margin: 0 0 10px; font-size: 18px; }
 .setting-card ol { padding-inline-start: 20px; line-height: 1.8; margin: 0 0 14px; }
+#channelsCard { margin-top: 14px; }
+.channel-filter { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid #3a3a48; background: var(--panel-2); color: var(--text); margin-bottom: 10px; }
+.channel-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 70vh; overflow: auto; }
+.channel-row { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,.04); border: 0; color: inherit; text-align: right; }
+.channel-row b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-row .small { white-space: nowrap; }
+.channel-report:not(:empty) { padding: 10px 4px 4px; }
+.report-counts { display: flex; flex-wrap: wrap; gap: 6px; }
+.report-chip { padding: 6px 10px; border-radius: 999px; border: 1px solid #3a3a48; background: transparent; color: inherit; font-size: 13px; text-align: right; }
+.report-chip.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.report-posts { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 8px; }
+.report-posts li { display: flex; flex-direction: column; }
+.report-posts a { text-decoration: underline; text-underline-offset: 3px; }
 .invite-page .setting-card + .setting-card { margin-top: 14px; }
 .invite-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .invite-item { padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.04); }

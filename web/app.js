@@ -476,7 +476,13 @@ async function showSettings() {
       </form>
       <p class="small" id="tmdbNote"></p>
     </div>
-    ${tvCard(st.tv)}</section>`;
+    ${tvCard(st.tv)}
+    <div class="setting-card" id="channelsCard">
+      <h3>ערוצים</h3>
+      <p class="small">כמה סרטונים נקראו מכל ערוץ. לוחצים על ערוץ כדי לראות את הפוסטים האחרונים שלו, ולמה כל אחד מופיע או לא מופיע באפליקציה.</p>
+      <input id="channelFilter" class="channel-filter" placeholder="חיפוש ערוץ…" aria-label="חיפוש ערוץ">
+      <ul class="channel-list" id="channelList"><li class="small">טוען…</li></ul>
+    </div></section>`;
   $("#tmdbForm").onsubmit = async (event) => {
     event.preventDefault();
     const key = $("#tmdbKey").value.trim();
@@ -493,6 +499,75 @@ async function showSettings() {
     }
   };
   bindTvCard();
+  bindChannels().catch(() => {});
+}
+
+/* ---------- channels: what the library takes from each one, and why not the rest ---------- */
+
+const POST_KINDS = {
+  shown: ["✅", "מופיע באפליקציה"],
+  not_read: ["⏳", "עוד לא נקרא (הספרייה עדיין קוראת את הערוץ)"],
+  short_movie: ["⏱", "סרטון קצר מ-40 דקות בלי מספר פרק, אז נחשב קליפ ומוסתר"],
+  hidden: ["🙈", "נקרא אבל לא מוצג"],
+  link: ["🔗", "פוסט עם קישור, בלי הסרטון עצמו"],
+  file: ["🗜", "קובץ שאינו סרטון (zip, rar, חלקים…)"],
+  short: ["✂️", "סרטון קצר מדקה, נחשב קליפ"],
+  photo: ["🖼", "תמונה בלבד"],
+  text: ["💬", "טקסט בלבד"],
+};
+
+async function bindChannels() {
+  const { chats } = await api("/api/channels");
+  const list = $("#channelList");
+  if (!list) return;
+  const draw = () => {
+    const q = ($("#channelFilter").value || "").trim().toLowerCase();
+    const shownChats = chats.filter((c) => !q || (c.name || "").toLowerCase().includes(q));
+    list.innerHTML = shownChats.length
+      ? shownChats
+          .map(
+            (c) => `<li class="channel" data-peer="${esc(c.peer)}">
+              <button class="channel-row" data-check-channel="${esc(c.peer)}">
+                <b>${esc(c.name || c.peer)}</b>
+                <span class="small">${c.videos} סרטונים${c.complete ? "" : " · עדיין קורא אחורה"}</span>
+              </button><div class="channel-report"></div></li>`
+          )
+          .join("")
+      : `<li class="small">לא נמצאו ערוצים</li>`;
+  };
+  draw();
+  $("#channelFilter").oninput = draw;
+  list.onclick = async (event) => {
+    const button = event.target.closest("[data-check-channel]");
+    if (!button) return;
+    const box = button.parentElement.querySelector(".channel-report");
+    if (box.innerHTML) return (box.innerHTML = "");
+    box.innerHTML = `<p class="small">בודק את 400 הפוסטים האחרונים…</p>`;
+    try {
+      const r = await api(`/api/channels/${encodeURIComponent(button.dataset.checkChannel)}/check`);
+      const order = Object.keys(POST_KINDS).filter((k) => r.counts[k]);
+      box.innerHTML = `<div class="report-counts">${order
+        .map((k) => `<button class="report-chip" data-kind="${k}">${POST_KINDS[k][0]} ${r.counts[k]} · ${esc(POST_KINDS[k][1])}</button>`)
+        .join("")}</div><ul class="report-posts"></ul>`;
+      const posts = box.querySelector(".report-posts");
+      const showKind = (kind) => {
+        box.querySelectorAll(".report-chip").forEach((c) => c.classList.toggle("on", c.dataset.kind === kind));
+        posts.innerHTML = r.posts
+          .filter((p) => p.kind === kind)
+          .slice(0, 40)
+          .map(
+            (p) => `<li><a href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.title || p.name || p.text || "(בלי טקסט)")}</a>
+              <span class="small">${p.date ? new Date(p.date).toLocaleDateString("he-IL") : ""}${p.name && p.title ? ` · <span dir="ltr">${esc(p.name)}</span>` : ""}</span></li>`
+          )
+          .join("");
+      };
+      box.querySelectorAll(".report-chip").forEach((c) => (c.onclick = () => showKind(c.dataset.kind)));
+      const firstMissing = order.find((k) => k !== "shown") || order[0];
+      if (firstMissing) showKind(firstMissing);
+    } catch (error) {
+      box.innerHTML = `<p class="small">${error.message === "HTTP 503" ? "טלגרם לא מחובר כרגע." : "הבדיקה לא הצליחה. נסו שוב."}</p>`;
+    }
+  };
 }
 
 /* ---------- invites: anyone asks, only Shay approves (in his Telegram Saved Messages) ---------- */

@@ -121,6 +121,39 @@ class Telegram:
                 print("Answering in Saved Messages failed:", error)
         self.client.add_event_handler(handler, events.NewMessage(outgoing=True))
 
+    async def inspect(self, peer: str, limit: int = 400) -> list[dict]:
+        """The latest posts of one chat, each with what kind of post it is, to explain what the
+        library takes from it: a video file, or a poster with a link, a zip file, a short clip..."""
+        entity = await self.client.get_entity(int(peer))
+        username = getattr(entity, "username", None)
+        out = []
+        async for message in self.client.iter_messages(entity, limit=limit):
+            text = (message.message or "").strip()
+            first = text.split("\n")[0][:90]
+            link = f"https://t.me/{username}/{message.id}" if username else f"https://t.me/c/{str(peer).replace('-100', '', 1)}/{message.id}"
+            item = {"msg": message.id, "date": message.date.isoformat() if message.date else None, "text": first, "link": link}
+            video = self.video(message, keep=False)
+            if video:
+                item.update(kind="video", video=video)
+            elif message.document is not None:
+                info = message.document
+                name = next((a.file_name for a in info.attributes if isinstance(a, DocumentAttributeFilename)), "") or ""
+                is_video = (info.mime_type or "").startswith("video/") or VIDEO_EXT.search(name)
+                item.update(kind="short" if is_video else "file", name=name[:90])
+            else:
+                buttons = [b for row in getattr(message.reply_markup, "rows", None) or [] for b in row.buttons]
+                has_link = "t.me/" in text or "http" in text or any(getattr(b, "url", None) for b in buttons)
+                if has_link:
+                    item["kind"] = "link"
+                elif message.photo is not None:
+                    item["kind"] = "photo"
+                elif text:
+                    item["kind"] = "text"
+                else:
+                    continue
+            out.append(item)
+        return out
+
     async def stop(self):
         await self.client.disconnect()
 
