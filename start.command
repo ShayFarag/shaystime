@@ -35,6 +35,8 @@ fi
 .venv/bin/pip install -q -r requirements.txt || { read -r -p "Install failed. Press Enter to close."; exit 1; }
 # Optional: makes Telegram downloads faster. Shay's Time works without it if it can't be installed here.
 .venv/bin/pip install -q "cryptg>=0.5" >/dev/null 2>&1 || true
+# Optional: ffmpeg, to play AVI and MKV files on the iPhone. Without it they open in another player.
+.venv/bin/pip install -q "imageio-ffmpeg>=0.5" >/dev/null 2>&1 || true
 
 PORT=$(grep -E '^PORT=' .env | cut -d= -f2 | tr -d '[:space:]')
 PORT=${PORT:-8080}
