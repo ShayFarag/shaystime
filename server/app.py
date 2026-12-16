@@ -29,7 +29,7 @@ from .invites import Invites, TailscaleError as InviteError
 from .catalog import Catalog
 from .downloads import Downloads
 from .jellyfin import Jellyfin
-from .library import group_results, merge_same_titles, relevant
+from .library import group_results, matches, merge_same_titles, relevant
 from .meta import Metadata
 from .parse import compact, title_key
 from .tg import Telegram
@@ -200,6 +200,34 @@ async def refresh_search(query: str):
         refreshing.discard(query.lower())
 
 
+def video_ids(node, out: set) -> set:
+    """Every video id inside a title (its versions, seasons and episodes)."""
+    if isinstance(node, dict):
+        vid = node.get("id")
+        if isinstance(vid, str) and ":" in vid:
+            out.add(vid)
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                video_ids(value, out)
+    elif isinstance(node, list):
+        for value in node:
+            video_ids(value, out)
+    return out
+
+
+async def ids_by_name(query: str) -> set:
+    """The videos of library titles whose name, Hebrew name or original name matches."""
+    out: set = set()
+    for t in await library_titles():
+        m = t.get("meta") or {}
+        # Searches often add the kind or the year: "ספיידרמן סדרה 1994", "פרוזן סרט".
+        extra = " ".join([str(m.get("year") or t.get("year") or ""),
+                          "סדרה סדרת series" if t["kind"] == "series" else "סרט movie"])
+        if any(n and matches(query, f"{n} {extra}") for n in (m.get("name"), m.get("original"), t.get("title"))):
+            video_ids(t, out)
+    return out
+
+
 async def titles_for(query: str, videos: list[dict]) -> list[dict]:
     # The library's own videos of this name too: Telegram's search returns only some of them.
     ids = {v["id"] for v in videos}
@@ -207,6 +235,13 @@ async def titles_for(query: str, videos: list[dict]) -> list[dict]:
     videos = videos + [v for v in local if v["id"] not in ids]
     # Telegram also finds a word anywhere in a long post ("from the makers of Spider-Man").
     videos = [dict(v) for v in videos if relevant(query, v)]
+    # Titles whose Hebrew or original name matches, though their files are named otherwise:
+    # "ספיידרמן" finds Spider-Man.1994.S01E01.avi, "פרוזן" finds Frozen.2013.mkv.
+    have = {v["id"] for v in videos}
+    for vid in await ids_by_name(query):
+        if vid not in have and vid in catalog.videos:
+            videos.append(dict(catalog.videos[vid]))
+            have.add(vid)
     groups = group_results(videos)
     await enrich(groups)
     return merge_same_titles(videos, groups)
