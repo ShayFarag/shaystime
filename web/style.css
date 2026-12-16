@@ -297,14 +297,20 @@ select {
   animation: up-next-in .45s cubic-bezier(.2,.8,.2,1);
 }
 .up-next[hidden] { display: none; }
-@media (max-height: 500px) { .up-next { bottom: auto; top: calc(66px + env(safe-area-inset-top)); left: auto; right: calc(18px + env(safe-area-inset-right)); max-width: 380px; } }
+@media (max-height: 500px) { .up-next { bottom: auto; top: calc(66px + env(safe-area-inset-top)); left: auto; right: calc(18px + env(safe-area-inset-right)); max-width: 480px; } }
 @keyframes up-next-in { from { opacity: 0; transform: translateY(14px); } }
 .up-next-text { display: flex; flex-direction: column; min-width: 0; }
 .up-next-text small { color: rgba(255,255,255,.65); font-size: 12px; }
 .up-next-text b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.up-next-go { position: relative; overflow: hidden; white-space: nowrap; }
-.up-next-go span:last-child { position: relative; }
-.up-next-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: rgba(0,0,0,.18); transition: width .3s linear; }
+.up-next-thumb { width: 96px; aspect-ratio: 16/9; object-fit: cover; border-radius: 10px; flex: none; }
+.up-next .up-next-go { position: relative; overflow: hidden; white-space: nowrap; background: rgba(255,255,255,.16); color: #fff; border: 0; box-shadow: none; }
+.up-next-go span:last-child { position: relative; font-weight: 700; }
+/* The button fills from right to left (RTL), like Netflix's, while it counts down. */
+.up-next-fill { position: absolute; inset: 0 0 0 auto; width: 0; background: rgba(255,255,255,.42); }
+.up-next-fill.counting { animation: up-next-count 10s linear forwards; }
+.up-next.waiting .up-next-fill { animation-play-state: paused; }
+@keyframes up-next-count { from { width: 0; } to { width: 100%; } }
+@media (max-width: 440px) { .up-next-thumb { display: none; } .up-next { left: calc(14px + env(safe-area-inset-left)); right: calc(14px + env(safe-area-inset-right)); max-width: none; } .up-next-text { flex: 1; } }
 .player-error { z-index: 4;
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 4px; text-align: center; padding: 20px; background: rgba(0,0,0,.85);

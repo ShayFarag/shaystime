@@ -2017,16 +2017,30 @@ function paintPlayer() {
   let end = 0;
   for (let i = 0; i < b.length; i++) if (b.start(i) <= video.currentTime + 1) end = Math.max(end, b.end(i));
   $("#playerBuffered").style.width = `${Math.min(100, (end / d) * 100)}%`;
-  // Netflix-style "next episode" card near the end.
+  // Netflix-style "next episode" card when the credits start: it counts down 10 seconds (the
+  // button fills up) and then plays the next episode by itself.
   const left = d - video.currentTime;
   const card = $("#upNext");
-  if (playing?.next && !upNextDismissed && d > 60 && left <= 20 && left > 0) {
+  if (playing?.next && !upNextDismissed && d > 60 && left <= creditsLength(d) && left > 0.5) {
     if (card.hidden) {
       $("#upNextName").textContent = playing.nextSubtitle || "הפרק הבא";
+      const thumb = $("#upNextThumb");
+      thumb.hidden = true;
+      thumb.onload = () => (thumb.hidden = false);
+      thumb.src = `/thumb/${encodeURIComponent(playing.next)}`;
       card.hidden = false;
+      const fill = $("#upNextFill");
+      fill.classList.remove("counting");
+      void fill.offsetWidth; // Restart the countdown.
+      fill.classList.add("counting");
     }
-    $("#upNextFill").style.width = `${Math.min(100, ((20 - left) / 20) * 100)}%`;
+    card.classList.toggle("waiting", video.paused);
   } else if (!card.hidden) card.hidden = true;
+}
+
+/* How long before the end the credits usually start: about 3% of an episode, 30 to 90 seconds. */
+function creditsLength(d) {
+  return Math.max(30, Math.min(90, d * 0.03));
 }
 
 function skip(by) {
@@ -2498,6 +2512,12 @@ if (window.WebKitPlaybackTargetAvailabilityEvent) {
   $("#playerAirplay").onclick = () => $("#video").webkitShowPlaybackTargetPicker();
 }
 $("#upNextGo").onclick = () => playing?.next && playVideo(playing.next);
+$("#upNextFill").addEventListener("animationend", () => {
+  if (!$("#upNext").hidden && playing?.next && !$("#video").paused) {
+    saveProgress(true);
+    playVideo(playing.next);
+  }
+});
 $("#upNextClose").onclick = () => {
   upNextDismissed = true;
   $("#upNext").hidden = true;
