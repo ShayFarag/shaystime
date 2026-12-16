@@ -12,6 +12,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
 from telethon import errors
@@ -25,6 +26,7 @@ from . import foryou
 from . import spelling
 from .bots import BUILTIN_BOTS, SearchBots
 from .found import Found
+from .transcode import SEG, Transcoder, needs_converting, playlist as hls_playlist
 from .invites import Invites, TailscaleError as InviteError
 from .catalog import Catalog
 from .downloads import Downloads
@@ -104,6 +106,7 @@ downloads = Downloads(DATA / "downloads", state, lambda: telegram,
                       volumes_root=Path(os.environ.get("SHAYSTIME_VOLUMES", "/Volumes")),
                       jellyfin=Jellyfin.from_env())
 invites = Invites(state, lambda: telegram)
+transcoder = Transcoder(DATA / "converting")
 
 
 @asynccontextmanager
@@ -132,7 +135,10 @@ async def lifespan(app: FastAPI):
     connector = asyncio.create_task(telegram.keep_connected(downloads.retry_waiting))
     browser = asyncio.create_task(keep_catalog_fresh())
     downloads.start()
+    if not transcoder.available:
+        print("ffmpeg was not found: AVI and MKV files will open only in another player.")
     yield
+    transcoder.stop_all()
     connector.cancel()
     browser.cancel()
     await downloads.stop()
@@ -147,7 +153,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 @app.middleware("http")
 async def require_pin(request: Request, call_next):
     path = request.url.path
-    if PIN and (path.startswith("/api/") or path.startswith(("/stream/", "/thumb/", "/poster/", "/avatars/"))):
+    if PIN and (path.startswith("/api/") or path.startswith(("/stream/", "/thumb/", "/poster/", "/avatars/", "/hls/", "/play/"))):
         token = request.cookies.get("tf") or request.query_params.get("t")
         if path != "/api/pin" and not (token and secrets.compare_digest(token, PIN_TOKEN)):
             return JSONResponse({"error": "pin"}, status_code=401)
@@ -1133,6 +1139,69 @@ async def stream(vid: str, request: Request, save: int = 0):
     if request.method == "HEAD":
         return Response(status_code=status, headers=headers, media_type=mime)
     return StreamingResponse(telegram.stream(vid, start, end), status_code=status, headers=headers, media_type=mime)
+
+
+def file_name(vid: str) -> str | None:
+    local = downloads.path(vid)
+    if local:
+        return local.name
+    video = catalog.videos.get(vid) or {}
+    return video.get("file_name")
+
+
+def with_token(path: str) -> str:
+    return f"{path}?t={PIN_TOKEN}" if PIN else path
+
+
+def convert_source(vid: str) -> str:
+    """Where ffmpeg reads the video: the downloaded file, or this server's own stream."""
+    local = downloads.path(vid)
+    if local:
+        return str(local)
+    port = os.environ.get("PORT", "8080")
+    return f"http://127.0.0.1:{port}" + with_token(f"/stream/{quote(vid, safe='')}")
+
+
+@app.get("/play/{vid}")
+async def play(vid: str, hls: int = 0, force: int = 0):
+    """The address the player uses. Safari (hls=1) gets files it cannot play (AVI, MKV...)
+    converted on the Mac; everything else, and every other browser, gets the file as it is."""
+    name = file_name(vid)
+    if name is None and telegram and telegram.connected():
+        try:
+            name = (await telegram.message(vid)).file.name
+        except (KeyError, ValueError):
+            pass
+    convert = hls and transcoder.available and (force or needs_converting(name))
+    target = f"/hls/{quote(vid, safe='')}/index.m3u8" if convert else f"/stream/{quote(vid, safe='')}"
+    return Response(status_code=307, headers={"Location": with_token(target), "Cache-Control": "no-store"})
+
+
+@app.get("/hls/{vid}/index.m3u8")
+async def hls_index(vid: str):
+    if not transcoder.available:
+        raise HTTPException(404)
+    if not downloads.path(vid) and not telegram.connected():
+        raise HTTPException(503, "offline")
+    duration = await transcoder.duration(vid, convert_source(vid))
+    if not duration:
+        raise HTTPException(502, "unreadable")
+    return Response(hls_playlist(duration, f"?t={PIN_TOKEN}" if PIN else ""),
+                    media_type="application/vnd.apple.mpegurl", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/hls/{vid}/seg{n:int}.ts")
+async def hls_segment(vid: str, n: int):
+    if not transcoder.available or n < 0:
+        raise HTTPException(404)
+    source = convert_source(vid)
+    duration = await transcoder.duration(vid, source)
+    if not duration or n * SEG >= duration:
+        raise HTTPException(404)
+    path = await transcoder.segment(vid, source, n)
+    if path is None or path.stat().st_size == 0:
+        raise HTTPException(502, "conversion failed")
+    return FileResponse(path, media_type="video/mp2t", headers={"Cache-Control": "max-age=3600"})
 
 
 @app.get("/")

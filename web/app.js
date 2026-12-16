@@ -55,6 +55,14 @@ function posterOf(title) {
   return title.meta?.poster || (title.thumb_id ? `/thumb/${encodeURIComponent(title.thumb_id)}` : null);
 }
 
+// Safari plays HLS by itself, so files it cannot play (AVI, MKV...) are converted on the Mac.
+const HLS_OK = !!document.createElement("video").canPlayType("application/vnd.apple.mpegurl");
+
+function playUrl(id, force = false) {
+  const q = [HLS_OK ? "hls=1" : "", force ? "force=1" : "", token ? `t=${token}` : ""].filter(Boolean).join("&");
+  return `/play/${encodeURIComponent(id)}${q ? "?" + q : ""}`;
+}
+
 function streamUrl(id, absolute = false) {
   const path = `/stream/${encodeURIComponent(id)}${token ? `?t=${token}` : ""}`;
   return absolute ? location.origin + path : path;
@@ -1705,7 +1713,9 @@ async function playVideo(id) {
     ready = true;
     seekToResume();
   };
-  video.src = phone[id]?.status === "done" ? `/offline/${encodeURIComponent(id)}` : streamUrl(id);
+  const offlineCopy = phone[id]?.status === "done";
+  let converting = false;
+  video.src = offlineCopy ? `/offline/${encodeURIComponent(id)}` : playUrl(id);
   video.load();
   video.play().catch(() => {
     // Blocked or not ready: show the big play button instead of an endless spinner.
@@ -1720,7 +1730,20 @@ async function playVideo(id) {
       seekToResume();
     })
     .catch(() => {});
-  video.onerror = () => showExternal(true);
+  video.onerror = () => {
+    // Safari could not play it as it is (an unusual format inside an MP4): convert it on the Mac.
+    if (!offlineCopy && HLS_OK && !converting && playing?.id === id) {
+      converting = true;
+      $("#playerLoading").hidden = false;
+      video.src = playUrl(id, true);
+      video.play().catch(() => {
+        $("#playerLoading").hidden = true;
+        $("#player").classList.add("paused");
+      });
+      return;
+    }
+    showExternal(true);
+  };
   video.onended = () => {
     saveProgress(true);
     if (playing?.next) playVideo(playing.next);
