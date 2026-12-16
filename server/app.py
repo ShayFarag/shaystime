@@ -103,6 +103,9 @@ meta = Metadata(DATA / "metadata.json", os.environ.get("TMDB_API_KEY") or state.
 catalog = Catalog(DATA / "library.db")
 catalog.apart = state.data.setdefault("fixes", {}).setdefault("apart", {})
 catalog.joined = state.data["fixes"].setdefault("joined", {})
+catalog.episodes = state.data["fixes"].setdefault("episodes", {})
+catalog.together = state.data["fixes"].setdefault("together", {})
+catalog.collections = state.data["fixes"].setdefault("collections", {})
 found = Found(DATA / "searches.json")
 telegram: Telegram | None = None
 downloads = Downloads(DATA / "downloads", state, lambda: telegram,
@@ -210,14 +213,17 @@ async def refresh_search(query: str):
         refreshing.discard(query.lower())
 
 
+VIDEO_ID = re.compile(r"-?\d+:\d+")
+
+
 def video_ids(node, out: set) -> set:
     """Every video id inside a title (its versions, seasons and episodes)."""
     if isinstance(node, dict):
         vid = node.get("id")
-        if isinstance(vid, str) and ":" in vid:
+        if isinstance(vid, str) and (VIDEO_ID.fullmatch(vid) or vid.startswith("bot~")):
             out.add(vid)
-        for value in node.values():
-            if isinstance(value, (dict, list)):
+        for name, value in node.items():
+            if isinstance(value, (dict, list)) and name not in ("meta", "collection"):
                 video_ids(value, out)
     elif isinstance(node, list):
         for value in node:
@@ -271,18 +277,18 @@ async def titles_for(query: str, videos: list[dict], names: list[str] | None = N
     for q in asked:
         videos = unique(videos + await loop.run_in_executor(None, catalog.matching, q))
     # Telegram also finds a word anywhere in a long post ("from the makers of Spider-Man").
-    videos = [dict(v) for v in videos if any(relevant(q, v) for q in asked)]
+    videos = [catalog.corrected(dict(v)) for v in videos if any(relevant(q, v) for q in asked)]
     # Titles whose Hebrew or original name matches, though their files are named otherwise:
     # "ספיידרמן" finds Spider-Man.1994.S01E01.avi, "פרוזן" finds Frozen.2013.mkv.
     have = {v["id"] for v in videos}
     for q in asked:
         for vid in await ids_by_name(q):
             if vid not in have and vid in catalog.videos:
-                videos.append(dict(catalog.videos[vid]))
+                videos.append(catalog.corrected(dict(catalog.videos[vid])))
                 have.add(vid)
     groups = group_results(videos)
     await enrich(groups)
-    return merge_same_titles(videos, groups)
+    return merge_same_titles(videos, groups, None, catalog.together)
 
 
 @app.get("/api/search")
@@ -417,6 +423,15 @@ async def find_posters(titles: list[dict]):
     await enrich(titles, limit=len(titles))
 
 
+def videos_of(titles: list[dict]) -> dict:
+    """Which title each video is shown in."""
+    out = {}
+    for t in titles:
+        for vid in video_ids(t, set()):
+            out[vid] = t["key"]
+    return out
+
+
 def keys_of(titles: list[dict]) -> dict:
     """Each title by its key, and by the keys it had before it was merged with its duplicates."""
     by_key = {}
@@ -455,8 +470,15 @@ def _make_titles(version) -> None:
             t["tags"] = categories.tags_for(t)
         except Exception:  # One odd title must not keep the whole library from showing.
             t["tags"] = []
+    collections = catalog.collections
+    if collections:
+        for t in titles:
+            mine = next((collections[v] for v in video_ids(t, set()) if v in collections), None)
+            if mine:
+                t["meta"] = {**(t.get("meta") or {}),
+                             "collection": {"id": "user:" + mine["id"], "name": mine["name"], "order": mine.get("order")}}
     library_cache.update(
-        version=version, made=time.time(), titles=titles, by_key=keys_of(titles),
+        version=version, made=time.time(), titles=titles, by_key=keys_of(titles), by_video=videos_of(titles),
         shelves=categories.shelves(titles),
     )
 
@@ -664,6 +686,58 @@ async def library(kind: str = "", chat: str = "", shelf: str = "", offset: int =
     return {"titles": [card(t) for t in page], "total": len(titles), **reading_status()}
 
 
+@app.get("/api/kind")
+async def kind_page(kind: str):
+    """The series page or the movies page: rows by what is new, by kind of story and by studio,
+    like a streaming service's, rather than one long wall of posters."""
+    if kind not in ("series", "movie"):
+        raise HTTPException(400)
+    titles = [t for t in await library_titles() if t["kind"] == kind]
+    size = catalog_module.ROW_SIZE
+    word = "סדרות" if kind == "series" else "סרטים"
+    this_year = time.gmtime().tm_year
+    rows = []
+    year_of = lambda t: (t.get("meta") or {}).get("year") or t.get("year") or 0
+    fresh = sorted([t for t in titles if year_of(t) >= this_year - 1], key=lambda t: (year_of(t), t["latest"]), reverse=True)
+    if len(fresh) >= 3:
+        rows.append({"name": f"{word} חדשות" if kind == "series" else "סרטים חדשים", "keys": [t["key"] for t in fresh[:size]]})
+    rows.append({"name": "נוספו לאחרונה", "keys": [t["key"] for t in titles[:size]]})
+    if kind == "movie":
+        # Series of movies: the first of each, in the order they came out.
+        families: dict[str, list[dict]] = {}
+        for t in titles:
+            c = (t.get("meta") or {}).get("collection") or {}
+            if c.get("id"):
+                families.setdefault(c["id"], []).append(t)
+        firsts = [min(f, key=lambda t: ((t["meta"]["collection"].get("order") or 999), year_of(t) or 9999))
+                  for f in families.values() if len(f) >= 2]
+        firsts.sort(key=lambda t: -len(families[t["meta"]["collection"]["id"]]))
+        if firsts:
+            rows.append({"name": "סדרות סרטים", "keys": [t["key"] for t in firsts[:size]],
+                         "label": {t["key"]: f"{len(families[t['meta']['collection']['id']])} סרטים" for t in firsts}})
+    rated = sorted([t for t in titles if ((t.get("meta") or {}).get("rating") or 0) >= 7.5],
+                   key=lambda t: -t["meta"]["rating"])
+    if len(rated) >= 4:
+        rows.append({"name": "הכי מדורגים", "keys": [t["key"] for t in rated[:size]]})
+    by_tag: dict[str, list[str]] = {}
+    for t in titles:
+        for tag in t.get("tags") or []:
+            by_tag.setdefault(tag, []).append(t["key"])
+    order = [g[0] for g in categories.GENRES] + [s[0] for s in categories.STUDIOS]
+    for sid in sorted(order, key=lambda s: -len(by_tag.get(s, []))):
+        if len(by_tag.get(sid, [])) >= 4:
+            rows.append({"name": categories.INFO[sid][0], "keys": by_tag[sid][:size], "more": f"#/c/{sid}"})
+    shown = {k for row in rows for k in row["keys"]}
+    on_page = [t for t in titles if t["key"] in shown]
+    want_posters(on_page)
+    with_picture = [t for t in fresh + titles if t.get("meta") and t["meta"].get("backdrop") and t["meta"].get("overview")]
+    with_picture = list({t["key"]: t for t in with_picture}.values())
+    on_page += [t for t in with_picture[:5] if t["key"] not in shown]
+    heroes = {t["key"] for t in with_picture[:5]}
+    return {"titles": [t if t["key"] in heroes else card(t) for t in on_page], "rows": rows, "heroes": [t["key"] for t in with_picture[:5]],
+            "total": len(titles), **reading_status()}
+
+
 @app.get("/api/shelves")
 async def shelves():
     """Every studio, channel and genre shelf that has titles."""
@@ -704,7 +778,7 @@ async def one_title(key: str, name: str = ""):
         t for t in library_cache["titles"]
         if ((t.get("meta") or {}).get("collection") or {}).get("id") == collection
     ]
-    family.sort(key=lambda t: ((t.get("meta") or {}).get("year") or t.get("year") or 9999))
+    family.sort(key=lambda t: ((t["meta"]["collection"].get("order") or 999), (t.get("meta") or {}).get("year") or t.get("year") or 9999))
     return {**title, "collection": {**title["meta"]["collection"], "titles": [card(t) for t in family]}}
 
 
@@ -918,8 +992,9 @@ async def check_channel(peer: str):
         posts = await telegram.inspect(peer)
     except (ValueError, errors.RPCError):
         raise HTTPException(404)
-    titles = await library_titles()
-    keys = {t["key"].split("~")[0] for t in titles}
+    await library_titles()
+    by_video = library_cache.get("by_video") or {}
+    by_key = library_cache.get("by_key") or {}
     wanted = {p["video"]["id"] for p in posts if p.get("video")}
     read = {v["id"]: v for v in catalog._current() if v["id"] in wanted}  # Names read with today's rules.
     for post in posts:
@@ -931,8 +1006,10 @@ async def check_channel(peer: str):
         if video["id"] in read:
             video = {**video, **read[video["id"]]}
             post["title"] = video.get("title")
-        if video["id"] in read and video.get("key") in keys:
+        if video["id"] in by_video:
             post["kind"] = "shown"
+            shown_in = by_key.get(by_video[video["id"]]) or {}
+            post["in"] = {"key": shown_in.get("key"), "name": (shown_in.get("meta") or {}).get("name") or shown_in.get("title")}
         elif video["id"] not in catalog.videos:
             post["kind"] = "not_read"
         elif video.get("kind") == "movie" and not (
@@ -940,6 +1017,8 @@ async def check_channel(peer: str):
             or (not video.get("duration") and (video.get("size") or 0) >= catalog_module.MOVIE_MIN_BYTES)
         ):
             post["kind"] = "short_movie"
+        elif video["id"] in catalog.videos and library_cache.get("by_video") is not None:
+            post["kind"] = "copy"  # Another copy of the same episode or movie is shown instead.
         else:
             post["kind"] = "hidden"
     counts: dict[str, int] = {}
@@ -1064,16 +1143,57 @@ async def fix_titles(request: Request):
     await library_titles()
     fixes = state.data["fixes"]
     if body.get("join"):
-        key, other = (str(k) for k in body["join"][:2])
-        a, b = library_title(key), library_title(other)
-        if not a or not b or a["key"] == b["key"]:
+        found_titles_ = [library_title(str(k)) for k in body["join"][:60]]
+        chosen = list({t["key"]: t for t in found_titles_ if t}.values())
+        if len(chosen) < 2:
             raise HTTPException(400)
-        if a["kind"] != b["kind"]:
+        if len({t["kind"] for t in chosen}) > 1:
             return JSONResponse({"error": "kind"}, status_code=400)
-        fixes["joined"][a["key"]] = b["key"]
-        # Videos once marked apart from either are part of it again.
-        for vid in [v for v, k in fixes["apart"].items() if k in (a["key"], b["key"])]:
+        mark = f"j{int(time.time() * 1000)}"
+        old_marks = set()
+        for t in chosen:
+            for vid in video_ids(t, set()):
+                if fixes["together"].get(vid):
+                    old_marks.add(fixes["together"][vid])
+                fixes["together"][vid] = mark
+        # Sets joined before into one of these are part of the new one.
+        for vid, m in list(fixes["together"].items()):
+            if m in old_marks:
+                fixes["together"][vid] = mark
+        for vid in [v for v, k in fixes["apart"].items() if k in {t["key"] for t in chosen}]:
             del fixes["apart"][vid]
+        body = {**body, "video": next(iter(video_ids(chosen[-1], set())), None)}
+    elif body.get("collection"):
+        chosen = list({t["key"]: t for t in (library_title(str(k)) for k in body["collection"][:60]) if t}.values())
+        if len(chosen) < 2 or any(t["kind"] != "movie" for t in chosen):
+            return JSONResponse({"error": "kind"}, status_code=400)
+        names = [(t.get("meta") or {}).get("name") or t["title"] for t in chosen]
+        name = str(body.get("name") or "").strip()[:80] or common_name(names)
+        base = common_name(names)
+        shared = base != names[0] or all(n == base for n in names)
+
+        def number(t, n):
+            rest = n[len(base):] if shared and n.startswith(base) else n
+            found = [int(x) for x in EPISODE_NUMBER.findall(rest) if 0 < int(x) < 100]
+            return found[-1] if found else None
+        numbers = {t["key"]: number(t, n) for t, n in zip(chosen, names)}
+        years = lambda t: (t.get("meta") or {}).get("year") or t.get("year") or 9999
+        # "Fast & Furious", "Fast & Furious 2"...: by their number (none is the first), else by year.
+        if len({v for v in numbers.values() if v}) == len([v for v in numbers.values() if v]) and any(numbers.values()):
+            ordered = sorted(chosen, key=lambda t: (numbers[t["key"]] or 1, years(t)))
+        else:
+            ordered = sorted(chosen, key=years)
+        mark = f"c{int(time.time() * 1000)}"
+        for i, t in enumerate(ordered, 1):
+            for vid in video_ids(t, set()):
+                fixes["collections"][vid] = {"id": mark, "name": name, "order": i}
+        body = {**body, "key": ordered[0]["key"], "video": next(iter(video_ids(ordered[0], set())), None)}
+    elif body.get("episodes"):
+        chosen = list({t["key"]: t for t in (library_title(str(k)) for k in body["episodes"][:200]) if t}.values())
+        if len(chosen) < 2:
+            raise HTTPException(400)
+        target = as_episodes(chosen, fixes)
+        body = {**body, "key": target, "video": next(iter(video_ids(chosen[0], set())), None)}
     elif body.get("apart"):
         t = library_title(str(body.get("key") or ""))
         if not t:
@@ -1092,13 +1212,74 @@ async def fix_titles(request: Request):
         catalog.joined = fixes["joined"]
         for vid in [v for v, k in fixes["apart"].items() if k in keys]:
             del fixes["apart"][vid]
+        for vid in [v for v, e in fixes["episodes"].items() if e["key"] in keys or e.get("from") in keys]:
+            del fixes["episodes"][vid]
+        if t:
+            for vid in video_ids(t, set()):
+                fixes["together"].pop(vid, None)
+                fixes["collections"].pop(vid, None)
     else:
         raise HTTPException(400)
     state.save()
     catalog.version += 1
     await _rebuild_titles()
-    t = library_title(str((body.get("join") or [None, None])[1] or body.get("key") or body.get("undo") or ""))
+    shown_in = (library_cache.get("by_video") or {}).get(body.get("video") or "")
+    t = library_title(shown_in or str(body.get("key") or body.get("undo") or ""))
     return {"ok": True, "key": t["key"] if t else None}
+
+
+EPISODE_NUMBER = re.compile(r"(?<!\d)(\d{1,3})(?!\d)")
+
+
+def as_episodes(chosen: list[dict], fixes: dict) -> str:
+    """Titles someone said are episodes of one show (often each episode was read as a movie of
+    its own: "מהפכה במטבח 2", "מהפכה במטבח 3"). Returns the key of the show."""
+    shows = [t for t in chosen if t["kind"] == "series"]
+    if shows:
+        show = max(shows, key=lambda t: (bool(t.get("meta")), t.get("count") or 0))
+        key, name = show["key"].split("~")[0], show["title"]
+    else:
+        name = common_name([t["title"] for t in chosen])
+        key = title_key(name)
+    taken = {(s["season"], e["episode"]) for t in shows for s in t["seasons"] for e in s["episodes"]}
+    season = min((s for s, _ in taken), default=1)
+    movies = [t for t in chosen if t["kind"] == "movie"]
+    numbered = {}
+    for t in movies:
+        rest = t["title"][len(common_name([t["title"], name])):] if t["title"] != name else ""
+        nums = [int(n) for n in EPISODE_NUMBER.findall(rest) if 0 < int(n) < 1000]
+        numbered[t["key"]] = nums[-1] if nums else None
+    use = [n for n in numbered.values() if n is not None]
+    if len(use) != len(set(use)) or any((season, n) in taken for n in use):
+        numbered = {k: None for k in numbered}  # Numbers that clash say nothing: in posting order.
+    bare = [k for k, n in numbered.items() if n is None]
+    if len(bare) == 1 and use and 1 not in use and (season, 1) not in taken:
+        numbered[bare[0]] = 1  # "Show", "Show 2", "Show 3": the one with no number is the first.
+    nxt = max([e for _, e in taken] + [n for n in numbered.values() if n] + [0])
+    order = sorted(movies, key=lambda t: (numbered[t["key"]] is None, numbered[t["key"]] or 0, t.get("latest") or ""))
+    for t in order:
+        number = numbered[t["key"]]
+        if number is None:
+            nxt += 1
+            number = nxt
+        for vid in video_ids(t, set()):
+            fixes["episodes"][vid] = {"key": key, "title": name, "season": season, "episode": number, "from": t["key"]}
+    # And all of them one show, whatever its files are called now.
+    mark = f"s{int(time.time() * 1000)}"
+    for t in chosen:
+        for vid in video_ids(t, set()):
+            fixes["together"][vid] = mark
+    return key
+
+
+def common_name(names: list[str]) -> str:
+    """What names share at their start, without the numbers that tell them apart."""
+    first = min(names, key=len)
+    n = 0
+    while n < len(first) and all(x[n] == first[n] for x in names):
+        n += 1
+    shared = re.sub(r"[\s\-_.:|]*\d*[\s\-_.:|]*$", "", first[:n]).strip()
+    return shared if len(shared) >= 2 else names[0]
 
 
 def refresh_mylist(me: dict) -> bool:

@@ -240,3 +240,25 @@ def test_people_correct_the_library():
     for g in groups:
         g["meta"] = {"id": "tmdb:tv:1", "name": "Show A"}
     assert len(merge_same_titles(marked, groups)) == 2
+
+
+def test_titles_of_one_name_told_apart_by_year():
+    shows = [video("1:1", "Spider-Man.1994.S01E01.avi"), video("1:2", "Spider-Man.1994.S01E02.avi"),
+             video("1:3", "Spider-Man.2017.S01E01.mkv"), video("1:4", "Spider-Man.S01E03.mkv")]
+    keys = sorted(g["key"] for g in group_results([dict(v) for v in shows]))
+    assert keys == ["spiderman", "spiderman~1994", "spiderman~2017"]
+    # Seasons that carry their own year are one show.
+    seasons = [video("1:5", "Show.2019.S01E01.mkv"), video("1:6", "Show.2020.S02E01.mkv"), video("1:7", "Show.2022.S03E01.mkv")]
+    assert len(group_results([dict(v) for v in seasons])) == 1
+    movies = [video("1:8", "The.Lion.King.1994.mkv"), video("1:9", "The.Lion.King.2019.mkv"), video("1:10", "The.Lion.King.2019.720p.mkv")]
+    groups = group_results([dict(v) for v in movies])
+    assert sorted(g["key"] for g in groups) == ["lionking~1994", "lionking~2019"]
+
+
+def test_marked_files_stay_one_title_when_names_change():
+    from server.library import merge_same_titles
+    videos = [video("1:1", "Iron.Man.2008.mkv"), video("1:2", "The.Avengers.2012.mkv"), video("1:3", "Thor.2011.mkv")]
+    groups = group_results([dict(v) for v in videos])
+    together = {"1:1": "j1", "1:2": "j1", "1:3": "j1"}
+    merged = merge_same_titles([dict(v) for v in videos], groups, None, together)
+    assert len(merged) == 1 and sorted(merged[0]["aliases"]) == ["avengers", "ironman"]  # People said they are one.

@@ -1029,3 +1029,26 @@ main.page-in > * { animation: page-in .6s cubic-bezier(.25, .1, .25, 1) both; }
 .fix-videos .small { flex-basis: 100%; padding-inline-start: 26px; overflow-wrap: anywhere; }
 .fix-undo { display: block; margin-top: 14px; }
 .link-button { background: none; border: 0; color: var(--muted, #aaa); text-decoration: underline; font: inherit; cursor: pointer; padding: 0; }
+.report-in { display: block; margin-top: 4px; padding: 4px 10px; border-radius: 10px; border: 0; background: rgba(255,255,255,.08); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+
+/* Choosing titles in a gallery */
+.pick-toggle { margin-inline-start: 12px; padding: 4px 14px; border-radius: 999px; border: 1px solid var(--glass-edge); background: rgba(255,255,255,.08); color: var(--text); font: inherit; font-size: 14px; font-weight: 600; vertical-align: middle; cursor: pointer; }
+.picking .grid .card { transition: transform .15s, opacity .15s; }
+.picking .grid .card:not(.picked) { opacity: .72; }
+.picking .grid .card .card-actions { display: none; }
+.picking .grid .card::after { content: ""; position: absolute; top: 8px; inset-inline-start: 8px; width: 26px; height: 26px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.35); box-shadow: 0 1px 4px rgba(0,0,0,.5); z-index: 3; }
+.picking .grid .card.picked { opacity: 1; transform: scale(.95); outline: 3px solid var(--accent); outline-offset: 2px; }
+.picking .grid .card.picked::after { content: "✓"; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 800; font-size: 15px; }
+.pick-bar { position: fixed; z-index: 60; left: 50%; transform: translateX(-50%); bottom: calc(96px + env(safe-area-inset-bottom));
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center; padding: 10px 12px; border-radius: 22px; width: max-content; max-width: calc(100vw - 24px);
+  background: var(--glass-strong); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine), 0 10px 30px rgba(0,0,0,.5);
+  -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); animation: up-next-in .3s ease; }
+.pick-bar[hidden] { display: none; }
+.pick-bar b { padding: 0 6px; }
+.pick-bar .btn { padding: 9px 14px; font-size: 14px; }
+.pick-bar .btn:disabled { opacity: .45; }
+
+/* The series and movies pages */
+.kind-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px var(--pad, 20px) 0; }
+.kind-head h1 { margin: 0; font-size: 1.7rem; }
+.kind-all { display: block; text-align: center; margin: 8px auto 20px; max-width: 360px; }

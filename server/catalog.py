@@ -50,6 +50,9 @@ class Catalog:
         # and titles that are one though nothing in their names or metadata says so.
         self.apart: dict[str, str] = {}
         self.joined: dict[str, str] = {}
+        self.episodes: dict[str, dict] = {}  # Videos people said are episodes of a show.
+        self.together: dict[str, str] = {}
+        self.collections: dict[str, dict] = {}  # Movies people said are one series of movies.  # Videos people said are one title: id -> a name for the set.
         self.scanning = False
         self.progress = (0, 0)  # Chats read so far in this look, out of how many.
         self._import_old(path.parent / "catalog.json")
@@ -163,7 +166,7 @@ class Catalog:
         """titles() again, with differently named files of the same title (by metadata) as one."""
         keys = {t["key"].split("~")[0] for t in titles} | {t["key"] for t in titles}
         videos = [v for v in self._current() if v["key"] in keys]
-        merged = merge_same_titles(videos, titles, self.joined)
+        merged = merge_same_titles(videos, titles, self.joined, self.together)
         merged.sort(key=lambda g: g["latest"], reverse=True)
         return merged
 
@@ -176,11 +179,18 @@ class Catalog:
             parsed = self.parsed.get(id)
             if parsed is None:
                 parsed = self.parsed[id] = parse_name(video.get("file_name"), video.get("caption"))
-            row = {**video, **parsed}
-            if id in self.apart:
-                row["key"] = apart_key(row["key"], id)
-            out.append(row)
+            out.append(self.corrected({**video, **parsed}))
         return out
+
+    def corrected(self, row: dict) -> dict:
+        """A video with the corrections people made to it."""
+        id = row["id"]
+        fix = self.episodes.get(id)
+        if fix:
+            row = {**row, "key": fix["key"], "title": fix["title"], "season": fix["season"], "episode": fix["episode"], "kind": "series"}
+        if id in self.apart:
+            row = {**row, "key": apart_key(row["key"], id)}
+        return row
 
 
 def apart_key(key: str, vid: str) -> str:

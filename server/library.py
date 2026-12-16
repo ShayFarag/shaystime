@@ -65,18 +65,21 @@ def infer_episodes(videos: list[dict]) -> None:
             video["title"], video["key"], video["kind"] = title, title_key(title), "series"
 
 
-def group_results(videos: list[dict]) -> list[dict]:
+def group_results(videos: list[dict], by_year: bool = True) -> list[dict]:
     try:
         infer_episodes(videos)
     except Exception as error:  # A guess about episodes must never break search or the home page.
         print(f"Could not tell episodes apart by their numbers: {error!r}")
     # Episodes and movies of the same name ("ספיידרמן" the show and "ספיידרמן" the movie) are two titles.
     both = {v["key"] for v in videos if v["episode"] is not None} & {v["key"] for v in videos if v["episode"] is None}
+    split = years_apart(videos) if by_year else set()
     groups: dict[str, dict] = {}
     for video in videos:
         key = video["key"]
         if key in both and video["episode"] is None:
             key = f"{key}~movie"
+        if video.get("year") and (key, video["episode"] is not None) in split:
+            key = f"{key}~{video['year']}"
         video["group"] = key
         group = groups.setdefault(
             key,
@@ -154,6 +157,8 @@ def _versions(videos: list[dict]) -> list[dict]:
 
 def _same_video(a: dict, b: dict) -> bool:
     """Two files of the same length are the same video (in another quality or dub)."""
+    if a.get("year") and b.get("year") and abs(a["year"] - b["year"]) > 1:
+        return False  # Spider-Man 1994 and Spider-Man 2017, episode 1: two shows, not two copies.
     if not a.get("duration") or not b.get("duration"):
         return True
     return abs(a["duration"] - b["duration"]) <= 0.1 * max(a["duration"], b["duration"]) + 60
@@ -183,7 +188,27 @@ def _best_and_lite(ranked: list[dict]) -> list[dict]:
     return kept
 
 
-def merge_same_titles(videos: list[dict], groups: list[dict], joined: dict | None = None) -> list[dict]:
+def years_apart(videos: list[dict]) -> set:
+    """Names shared by two different titles that their years tell apart: two movies of one name
+    years apart ("The Lion King 1994", "The Lion King 2019"), or two shows whose episodes are
+    numbered alike ("Spider-Man 1994 S01E01", "Spider-Man 2017 S01E01"). A show whose seasons
+    carry their own years ("2019 S01", "2020 S02") is one show."""
+    years: dict[tuple, dict[int, set]] = {}
+    for v in videos:
+        if v.get("year") and "~" not in v["key"]:
+            is_episode = v["episode"] is not None
+            years.setdefault((v["key"], is_episode), {}).setdefault(v["year"], set()).add((v.get("season"), v["episode"]))
+    out = set()
+    for (key, is_episode), by_year in years.items():
+        ordered = sorted(by_year)
+        far = [(a, b) for i, a in enumerate(ordered) for b in ordered[i + 1:] if b - a > 1]
+        if any(not is_episode or by_year[a] & by_year[b] for a, b in far):
+            out.add((key, is_episode))
+    return out
+
+
+def merge_same_titles(videos: list[dict], groups: list[dict], joined: dict | None = None,
+                      together: dict | None = None) -> list[dict]:
     """Titles that are really one become one, with all their versions:
     - they share a file: the same file posted in several chats under different names
       ("Spider-Man.2002.1080p", "ספיידרמן מדובב") has the same size to the byte;
@@ -208,10 +233,16 @@ def merge_same_titles(videos: list[dict], groups: list[dict], joined: dict | Non
 
     kind_of = {g["key"]: g["kind"] for g in groups}
 
+    by_year = years_apart(videos)
+
     def group_of(video):
         key = video.get("group")
         if key in parent:
             return key
+        if video.get("year") and (video["key"], video.get("episode") is not None) in by_year:
+            own = f"{video['key']}~{video['year']}"
+            if own in parent:
+                return own
         if video.get("episode") is None and f"{video['key']}~movie" in parent:
             return f"{video['key']}~movie"
         return video["key"] if video["key"] in parent else None
@@ -220,10 +251,16 @@ def merge_same_titles(videos: list[dict], groups: list[dict], joined: dict | Non
         video["group"] = key = group_of(video)
         if key in parent and "~apart" not in key and (video.get("size") or 0) >= SAME_FILE_BYTES:
             claim(("file", kind_of[key], video["size"]), key)
+        # Files people said are one title, whatever their titles are called now.
+        if key in parent and (together or {}).get(video["id"]):
+            claim(("together", together[video["id"]]), key)
     for group in groups:
         meta = group.get("meta")
         if meta and meta.get("name") and "~apart" not in group["key"]:
-            claim(("meta", group["kind"], meta.get("id") or (title_key(meta["name"]), meta.get("year"))), group["key"])
+            # Files that say another year ("Spider-Man 1994" and "Spider-Man 2017") are another
+            # show or movie, even when the lookup matched them to the same one.
+            year = group.get("year") or meta.get("year")
+            claim(("meta", group["kind"], meta.get("id") or title_key(meta["name"]), year), group["key"])
     # Titles people said are one.
     for key, other in (joined or {}).items():
         if key in parent and other in parent and find(key) != find(other):
@@ -248,7 +285,7 @@ def merge_same_titles(videos: list[dict], groups: list[dict], joined: dict | Non
     for key, best in target.items():
         if key != best["key"]:
             others.setdefault(best["key"], []).append(key)
-    merged = group_results(videos)
+    merged = group_results(videos, by_year=False)  # Told apart by year already, and then joined.
     for group in merged:
         group["meta"] = metas.get(group["key"])
         # The keys it had before merging: a list or a link saved with one of them still opens it.

@@ -323,9 +323,40 @@ async function showMyList() {
 }
 
 let kindObserver = null;
+/* The series page and the movies page: a few big pictures, then rows (new, series of movies,
+   best rated, every kind of story and studio), like a streaming service. All of them: at the end. */
 async function showKind(kind) {
   const name = kind === "series" ? "סדרות" : "סרטים";
-  return showList({ name, hash: `#/${kind === "series" ? "series" : "movies"}`, params: `kind=${kind}`, empty: `אין עדיין ${name}` });
+  const hash = location.hash;
+  document.title = `${name} · Shay's Time`;
+  if (!main.querySelector(".section")) main.innerHTML = `<div class="spinner"></div>`;
+  const page = await api(`/api/kind?kind=${kind}`);
+  if (location.hash !== hash) return;
+  const byKey = Object.fromEntries(page.titles.map((t) => [t.key, t]));
+  current = { query: "", titles: page.titles };
+  const all = `#/${kind === "series" ? "series" : "movies"}/all`;
+  if (!page.total) {
+    main.innerHTML = `<div class="empty"><h2>אין עדיין ${name}</h2></div>`;
+    return;
+  }
+  const heroes = page.heroes.map((k) => byKey[k]).filter(Boolean);
+  let html = heroes.length > 1 ? carouselHtml(heroes) : heroes.length ? heroHtml(heroes[0]) : "";
+  html += `<div class="kind-head"><h1>${name}</h1><a class="chip" href="${all}">כל ה${name} (${page.total}) ›</a></div>`;
+  for (const row of page.rows) {
+    const titles = row.keys.map((k) => byKey[k]).filter(Boolean);
+    if (!titles.length) continue;
+    const heading = row.more ? `<a href="${row.more}">${esc(row.name)} ›</a>` : esc(row.name);
+    const cards = row.label ? titles.map((t) => newsCard(t, row.label[t.key]).replace('class="badge news"', 'class="badge"').replace("🔔 חדש", "סדרת סרטים")) : titles.map(titleCard);
+    html += `<section class="section"><h2>${heading}</h2><div class="row">${cards.join("")}</div></section>`;
+  }
+  html += `<section class="section"><a class="btn kind-all" href="${all}">לכל ה${name} (${page.total}) ›</a></section>`;
+  main.innerHTML = html;
+  startCarousel();
+}
+
+async function showAllOfKind(kind) {
+  const name = kind === "series" ? "סדרות" : "סרטים";
+  return showList({ name: `כל ה${name}`, hash: `#/${kind === "series" ? "series" : "movies"}/all`, params: `kind=${kind}`, empty: `אין עדיין ${name}` });
 }
 
 let shelfCache = [];
@@ -595,6 +626,7 @@ const POST_KINDS = {
   shown: ["✅", "מופיע באפליקציה"],
   not_read: ["⏳", "עוד לא נקרא (הספרייה עדיין קוראת את הערוץ)"],
   short_movie: ["⏱", "סרטון קצר מ-5 דקות (טריילר או פרומו), מוסתר"],
+  copy: ["👯", "עותק נוסף של פרק או סרט שכבר מוצג (נשמרים רק שני העותקים הטובים)"],
   hidden: ["🙈", "נקרא אבל לא מוצג"],
   link: ["🔗", "פוסט עם קישור, בלי הסרטון עצמו"],
   file: ["🗜", "קובץ שאינו סרטון (zip, rar, חלקים…)"],
@@ -644,7 +676,8 @@ async function bindChannels() {
           .slice(0, 40)
           .map(
             (p) => `<li><a href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.title || p.name || p.text || "(בלי טקסט)")}</a>
-              <span class="small">${p.date ? new Date(p.date).toLocaleDateString("he-IL") : ""}${p.name && p.title ? ` · <span dir="ltr">${esc(p.name)}</span>` : ""}</span></li>`
+              <span class="small">${p.date ? new Date(p.date).toLocaleDateString("he-IL") : ""}${p.name && p.title ? ` · <span dir="ltr">${esc(p.name)}</span>` : ""}</span>
+              ${p.in?.key ? `<button type="button" class="report-in" data-open="${esc(p.in.key)}">מופיע ב: ${esc(p.in.name || "")} ←</button>` : ""}</li>`
           )
           .join("");
       };
@@ -1531,7 +1564,7 @@ async function openTitle(key, season) {
       <div class="nf-actions">
         ${listAction(t.key)}
         ${profiles.length > 1 ? iconAction(`data-recommend="${esc(t.key)}"`, ICONS.send, "המלצה") : ""}
-        ${iconAction(`data-fix="${esc(t.key)}"`, ICONS.fix, "כפילות?")}
+        ${iconAction(`data-fix="${esc(t.key)}"`, ICONS.fix, "לא שייך?")}
         ${chosen ? iconAction(`data-dl-season="${chosen.season}"`, ICONS.download, `${dlSummary?.jellyfin ? "לספרייה" : "הורד"}<br>עונה ${chosen.season}`) : ""}
       </div>`;
   if (t.collection?.titles?.length > 1) {
@@ -1653,10 +1686,7 @@ async function fixPicker(key) {
   box.className = "recommend-picker fix-picker";
   const videos = titleVideos(t);
   box.innerHTML = `
-    <h3>זה אותו כותר כמו…</h3>
-    <p class="small">מופיע פעמיים בספרייה? חפשו את הכפילות ובחרו בה, והשניים יהפכו לאחד אצל כולם.</p>
-    <input type="search" class="fix-find" placeholder="שם הכפילות" autocomplete="off">
-    <ul class="fix-results"></ul>
+    <p class="small">כפילויות מאחדים מהגלריה: לוחצים "בחירה" מעל רשימת הכותרים ובוחרים כמה.</p>
     ${videos.length > 1 ? `<h3>לא שייך לכאן</h3>
     <p class="small">סמנו פרקים או קבצים שהגיעו לכאן בטעות. הם יעברו לכותר משלהם.</p>
     <ul class="fix-videos">${videos
@@ -1666,37 +1696,21 @@ async function fixPicker(key) {
     <button type="button" class="btn fix-apart" disabled>הוצא את המסומנים</button>` : ""}
     <button type="button" class="link-button fix-undo">ביטול כל התיקונים בכותר הזה</button>`;
   $("#titleBody .nf-actions").after(box);
-  let shelf = null;
-  const results = box.querySelector(".fix-results");
   const send = async (body, done) => {
     try {
       const r = await api("/api/fixes", { method: "POST", body: JSON.stringify(body) });
       toast(done);
       current.titles = current.titles.filter((x) => x.key !== t.key);
       box.remove();
+      pageStale = true;
       openTitle(r.key || t.key);
     } catch (error) {
-      toast(error.message.includes("400") ? "אי אפשר לאחד סרט עם סדרה, או להוציא את כל הקבצים." : "התיקון לא נשמר. נסו שוב.");
+      toast(error.message.includes("400") ? "אי אפשר להוציא את כל הקבצים של הכותר." : "התיקון לא נשמר. נסו שוב.");
     }
-  };
-  box.querySelector(".fix-find").oninput = async (event) => {
-    const q = event.target.value.trim().toLowerCase();
-    if (q.length < 2) return (results.innerHTML = "");
-    shelf = shelf || (await api("/api/browse").catch(() => ({ titles: [] }))).titles;
-    const hits = shelf
-      .filter((x) => x.key !== t.key && x.kind === t.kind)
-      .filter((x) => [x.title, x.meta?.name, x.meta?.original].some((n) => (n || "").toLowerCase().includes(q)))
-      .slice(0, 8);
-    results.innerHTML = hits.length
-      ? hits.map((x) => `<li><button type="button" data-join="${esc(x.key)}">${esc(x.meta?.name || x.title)} <span class="small">${esc(String(x.meta?.year || x.year || ""))} · ${x.count || ""} קבצים</span></button></li>`).join("")
-      : `<li class="small">לא נמצא ${t.kind === "series" ? "סדרה" : "סרט"} בשם הזה</li>`;
   };
   box.addEventListener("click", (event) => {
     event.stopPropagation();
-    const join = event.target.closest("[data-join]");
-    if (join && confirm(`לאחד את "${t.meta?.name || t.title}" עם "${join.textContent.trim().split("  ")[0]}"?`)) {
-      send({ join: [t.key, join.dataset.join] }, "אוחדו לכותר אחד ✓");
-    } else if (event.target.closest(".fix-apart")) {
+    if (event.target.closest(".fix-apart")) {
       const ids = [...box.querySelectorAll(".fix-videos input:checked")].map((i) => i.value);
       if (ids.length) send({ apart: ids, key: t.key }, `הוצאו ${ids.length} קבצים ✓`);
     } else if (event.target.closest(".fix-undo") && confirm("לבטל את כל התיקונים שנעשו בכותר הזה?")) {
@@ -1708,6 +1722,122 @@ async function fixPicker(key) {
     if (b) b.disabled = !box.querySelector(".fix-videos input:checked");
   });
 }
+
+/* Choosing several titles in a gallery and saying they are one movie or show, or episodes of
+   one show (each episode was read as a title of its own). For everyone. */
+const picked = new Set();
+function pickBar() {
+  let bar = $("#pickBar");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "pickBar";
+    bar.className = "pick-bar";
+    bar.innerHTML = `<b id="pickCount"></b>
+      <button type="button" class="btn primary" data-pick="same">אותו סרט / סדרה</button>
+      <button type="button" class="btn" data-pick="episodes">פרקים של סדרה אחת</button>
+      <button type="button" class="btn" data-pick="collection">סדרת סרטים</button>
+      <button type="button" class="p-round small" data-pick="cancel" aria-label="ביטול">✕</button>`;
+    document.body.append(bar);
+    bar.addEventListener("click", (event) => {
+      const b = event.target.closest("[data-pick]");
+      if (b) pickAction(b.dataset.pick);
+    });
+  }
+  $("#pickCount").textContent = picked.size ? `נבחרו ${picked.size}` : "בחרו כותרים";
+  bar.querySelectorAll('[data-pick="same"],[data-pick="episodes"],[data-pick="collection"]').forEach((b) => (b.disabled = picked.size < 2));
+  return bar;
+}
+
+function setPicking(on) {
+  document.body.classList.toggle("picking", on);
+  picked.clear();
+  document.querySelectorAll(".card.picked").forEach((c) => c.classList.remove("picked"));
+  document.querySelectorAll(".pick-toggle").forEach((b) => (b.textContent = on ? "סיום" : "בחירה"));
+  if (on) pickBar().hidden = false;
+  else if ($("#pickBar")) $("#pickBar").hidden = true;
+}
+
+async function pickAction(what) {
+  if (what === "cancel") return setPicking(false);
+  const keys = [...picked];
+  if (keys.length < 2) return;
+  let body;
+  if (what === "collection") {
+    const names = keys.map((k) => { const t = findTitle(k); return t?.meta?.name || t?.title || ""; });
+    const suggestion = commonStart(names);
+    const name = prompt(`שם לסדרת הסרטים (${keys.length} סרטים):`, suggestion);
+    if (name === null) return;
+    body = { collection: keys, name };
+  } else {
+    const question = what === "same"
+      ? `לאחד את ${keys.length} הכותרים לכותר אחד?`
+      : `להפוך את ${keys.length} הכותרים לפרקים של סדרה אחת?`;
+    if (!confirm(question)) return;
+    body = what === "same" ? { join: keys } : { episodes: keys };
+  }
+  try {
+    const r = await api("/api/fixes", { method: "POST", body: JSON.stringify(body) });
+    setPicking(false);
+    toast({ same: "אוחדו לכותר אחד ✓", episodes: "הפכו לפרקים של סדרה אחת ✓", collection: "נוצרה סדרת סרטים ✓" }[what]);
+    if (r.key) {
+      pageStale = true;
+      current.titles = current.titles.filter((x) => !keys.includes(x.key) && x.key !== r.key); // Fetched again, corrected.
+      openTitle(r.key);
+    } else route();
+  } catch (error) {
+    toast(error.message.includes("400")
+      ? ({ same: "סרטים וסדרות לא מתאחדים. לפרקים של סדרה: \"פרקים של סדרה אחת\".", collection: "סדרת סרטים היא רק של סרטים." }[what] || "אחד הכותרים לא נמצא בספרייה.")
+      : "התיקון לא נשמר. נסו שוב.");
+  }
+}
+
+function commonStart(names) {
+  if (!names.length) return "";
+  let n = 0;
+  const first = names.reduce((a, b) => (a.length <= b.length ? a : b));
+  while (n < first.length && names.every((x) => x[n] === first[n])) n++;
+  const shared = first.slice(0, n).replace(/[\s\-_.:|]*\d*[\s\-_.:|]*$/, "").trim();
+  return shared.length >= 2 ? shared : names[0];
+}
+
+// A "בחירה" button over every gallery of titles.
+new MutationObserver(() => {
+  if (main.querySelector(".pick-toggle")) return;
+  // One "בחירה" button a page, over its first row or gallery of titles.
+  [...document.querySelectorAll("#main .section")].slice(0).some((section) => {
+    const h2 = section.querySelector(":scope > h2");
+    if (!h2 || !section.querySelector(".grid .card[data-open], .row .card[data-open]")) return false;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "pick-toggle";
+    b.textContent = document.body.classList.contains("picking") ? "סיום" : "בחירה";
+    b.onclick = (event) => {
+      event.stopPropagation();
+      setPicking(!document.body.classList.contains("picking"));
+    };
+    h2.append(b);
+    return true;
+  });
+}).observe(main, { childList: true, subtree: true });
+
+document.addEventListener(
+  "click",
+  (event) => {
+    if (!document.body.classList.contains("picking")) return;
+    const card = event.target.closest("#main .grid .card[data-open], #main .row .card[data-open]");
+    if (!card) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const key = card.dataset.open;
+    if (picked.has(key)) picked.delete(key);
+    else picked.add(key);
+    // The same title may be in several rows.
+    document.querySelectorAll("#main .card[data-open]").forEach((c) => c.dataset.open === key && c.classList.toggle("picked", picked.has(key)));
+    pickBar();
+  },
+  true
+);
+window.addEventListener("hashchange", () => document.body.classList.contains("picking") && setPicking(false));
 
 /* One profile recommends a title to another: it waits on their home page. */
 function recommendPicker(key) {
@@ -1751,10 +1881,15 @@ function closeTitle() {
   hideTitle();
 }
 
+let pageStale = false; // The library was corrected while a title was open: redraw the page behind it.
 function hideTitle() {
   titleInHistory = false;
   $("#titleModal").hidden = true;
   document.body.style.overflow = "";
+  if (pageStale) {
+    pageStale = false;
+    route();
+  }
 }
 
 window.addEventListener("popstate", () => {
@@ -2581,6 +2716,8 @@ function route(event) {
   else if (hash === "#/invite") showInvite().catch(() => {});
   else if (hash === "#/mylist") showMyList().catch(() => {});
   else if (hash === "#/series") showKind("series").catch(() => {});
+  else if (hash === "#/series/all") showAllOfKind("series").catch(() => {});
+  else if (hash === "#/movies/all") showAllOfKind("movie").catch(() => {});
   else if (hash === "#/movies") showKind("movie").catch(() => {});
   else if (hash === "#/shelves") showShelves().catch(() => {});
   else if (hash === "#/c/marvel-order") showMarvel().catch(() => {});
