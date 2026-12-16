@@ -731,8 +731,8 @@ async function bindPush() {
   const card = $("#pushCard");
   if (!card) return;
   const pushOn = localStorage.getItem(pushFlag()) === "1";
-  const title = `<h3>התראות על פרקים חדשים ${pushOn ? `<span class="ok-mark">✓ פעיל במכשיר הזה</span>` : ""}</h3>`;
-  const intro = `<p class="small">כשמתווסף פרק חדש לסדרה שברשימה שלכם, תקבלו התראה למכשיר. ההתראות של כל פרופיל נפרדות.</p>`;
+  const title = `<h3>התראות על פרקים חדשים והמלצות ${pushOn ? `<span class="ok-mark">✓ פעיל במכשיר הזה</span>` : ""}</h3>`;
+  const intro = `<p class="small">כשמתווסף פרק חדש לסדרה שברשימה שלכם, או כשמישהו ממליץ לכם על משהו, תקבלו התראה למכשיר. ההתראות של כל פרופיל נפרדות.</p>`;
   const supported = window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
   const st = await api("/api/push").catch(() => ({ available: false }));
   if (!st.available) {
