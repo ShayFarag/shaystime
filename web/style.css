@@ -651,23 +651,33 @@ select {
 }
 
 
-/* Profiles: each one a cube sitting in a velvet armchair. */
+/* Profiles: each one a glass tile sitting in a cream baroque armchair. */
 .armchair {
   position: relative; display: block; width: 176px; height: 150px; flex: none;
   background: url("/armchair.svg") center bottom / contain no-repeat;
 }
 .armchair .cube { position: absolute; left: 50%; bottom: 36%; transform: translateX(-50%); }
 .armchair .avatar.large {
-  width: 78px; height: 78px; font-size: 38px; border-radius: 11px;
-  box-shadow: inset 0 6px 0 rgba(255, 255, 255, .2), inset 0 -8px 0 rgba(0, 0, 0, .22), 0 9px 12px rgba(0, 0, 0, .55);
+  width: 78px; height: 78px; font-size: 38px; border-radius: 22px; color: #fff;
+  /* Liquid glass, tinted with the profile's own color (its plain color where color-mix is missing). */
+  background: linear-gradient(140deg, color-mix(in srgb, var(--c) 74%, rgba(255, 255, 255, .45)), color-mix(in srgb, var(--c) 48%, rgba(255, 255, 255, .06))) !important;
+  border: 1px solid rgba(255, 255, 255, .6);
+  -webkit-backdrop-filter: blur(12px) saturate(1.7); backdrop-filter: blur(12px) saturate(1.7);
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, .75), inset 0 -10px 18px rgba(0, 0, 0, .12), 0 10px 22px rgba(0, 0, 0, .5);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .45);
   transition: transform .2s;
 }
+.armchair .avatar.large::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(170deg, rgba(255, 255, 255, .45), rgba(255, 255, 255, 0) 42%);
+}
+.armchair .avatar.large.has-picture img { border-radius: 18px; width: calc(100% - 8px); height: calc(100% - 8px); margin: 4px; }
 .armchair .avatar.large.has-emoji { font-size: 46px; }
 .armchair.vacant .avatar.add {
-  background: rgba(196, 154, 69, .14); border: 2px dashed #c49a45; color: #e8d3a6; box-shadow: none; font-size: 34px;
+  background: rgba(255, 255, 255, .12) !important; border: 2px dashed rgba(255, 255, 255, .7); color: #fff; box-shadow: 0 8px 18px rgba(0, 0, 0, .35); font-size: 34px;
 }
 .profile:hover .armchair .avatar, .profile:focus-visible .armchair .avatar { transform: translateY(-6px); }
-.armchair .profile-edit-mark { top: 0; height: 100%; border-radius: 11px; font-size: 30px; }
+.armchair .profile-edit-mark { top: 0; height: 100%; border-radius: 22px; font-size: 30px; z-index: 1; }
 .pname { margin-top: 4px; }
 .profile-list { gap: 10px 18px; }
 @media (max-width: 640px) {

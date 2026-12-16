@@ -2998,9 +2998,9 @@ async function forgetProgress(id, watched) {
 let profiles = [];
 
 function avatar(p, size = "") {
-  if (p.picture) return `<span class="avatar ${size} has-picture" style="background:${esc(p.color)}"><img src="${esc(p.picture)}" alt=""></span>`;
-  if (p.emoji) return `<span class="avatar ${size} has-emoji" style="background:${esc(p.color)}">${esc(p.emoji)}</span>`;
-  return `<span class="avatar ${size}" style="background:${esc(p.color)}">${esc([...p.name][0] || "?")}</span>`;
+  if (p.picture) return `<span class="avatar ${size} has-picture" style="background:${esc(p.color)};--c:${esc(p.color)}"><img src="${esc(p.picture)}" alt=""></span>`;
+  if (p.emoji) return `<span class="avatar ${size} has-emoji" style="background:${esc(p.color)};--c:${esc(p.color)}">${esc(p.emoji)}</span>`;
+  return `<span class="avatar ${size}" style="background:${esc(p.color)};--c:${esc(p.color)}">${esc([...p.name][0] || "?")}</span>`;
 }
 
 const AVATAR_EMOJIS = ["😀", "😎", "🤓", "🥳", "😺", "🐶", "🦊", "🐼", "🦁", "🐵", "🐸", "🦄", "👑", "🚀", "⚽", "🎮", "🎬", "🍿", "🌟", "🔥", "🌈", "👻", "🤖"];
