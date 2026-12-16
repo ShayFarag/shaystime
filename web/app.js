@@ -22,20 +22,34 @@ async function api(path, options = {}) {
     showPin();
     throw new Error("pin");
   }
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) {
+    const why = await response.json().then((b) => b?.error || "").catch(() => "");
+    throw Object.assign(new Error(`HTTP ${response.status}`), { reason: typeof why === "string" ? why : "" });
+  }
   return response.json();
 }
+
+const APPLE_TOUCH = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
 function profileId() {
   return localStorage.getItem("profile") || "";
 }
 
-function toast(text) {
+// A short message floating in glass under the top bar: a red mark for what went wrong (said
+// outright, or recognized by its words), a check for what was done.
+const TOAST_FAILED = /^לא |לא הצלח|לא עבר|לא נשמר|נסו שוב|לא תקינ|לא מתאחד|רק של|לא נמצא|נכשל|שגיאה/;
+function toast(text, kind) {
   const el = $("#toast");
-  el.textContent = text;
+  const failed = kind ? kind === "error" : TOAST_FAILED.test(text);
+  const done = !failed && /✓/.test(text);
+  el.className = `toast${failed ? " error" : done ? " done" : ""}`;
+  el.innerHTML = `${failed ? '<span class="toast-icon">!</span>' : done ? '<span class="toast-icon">✓</span>' : ""}<span>${esc(text.replace(/\s*✓\s*$/, ""))}</span>`;
   el.hidden = false;
+  el.style.animation = "none";
+  void el.offsetWidth; // Start the entrance again for a message right after another.
+  el.style.animation = "";
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (el.hidden = true), 2400);
+  toast.timer = setTimeout(() => (el.hidden = true), failed ? 4200 : 2600);
 }
 
 function size(bytes) {
@@ -611,7 +625,7 @@ function personalSettings() {
     </div>
     <div class="setting-card"><h3>צפייה</h3>
       ${prefSwitch("autoplay", "הפרק הבא מתחיל לבד", "בסוף פרק הכפתור מתמלא, ואחרי 10 שניות הפרק הבא מתחיל")}
-      ${prefSwitch("pip", "חלון צף כשיוצאים מהאפליקציה", "מחליקים למעלה לצאת, והסרטון ממשיך להתנגן בחלון קטן מעל כל האפליקציות")}
+      ${prefSwitch("pip", "חלון צף כשיוצאים מהאפליקציה", APPLE_TOUCH ? "באייפון ובאייפד: בנגן לוחצים \"חלון צף\", או \"מסך מלא\" ואז מחליקים למעלה. כך אפל מאפשרת" : "מחליקים למעלה לצאת, והסרטון ממשיך להתנגן בחלון קטן מעל כל האפליקציות")}
       ${prefSwitch("intro", "פתיח באנימציה", "הפפיון והשם כשפותחים את האפליקציה")}
     </div>
     <div class="setting-card"><h3>דף הבית</h3>
@@ -1147,7 +1161,10 @@ async function phoneNext() {
       } catch (_) {}
     }
     const response = await fetch(streamUrl(next.id), { signal: job.signal });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+    const why = await response.json().then((b) => b?.error || "").catch(() => "");
+    throw Object.assign(new Error(`HTTP ${response.status}`), { reason: typeof why === "string" ? why : "" });
+  }
     next.size = Number(response.headers.get("content-length")) || next.size;
     const reader = response.body.getReader();
     let last = 0;
@@ -1571,7 +1588,7 @@ function nextDownloaded(item) {
 
 async function showSearch(query, openKey) {
   document.title = `${query} · Shay's Time`;
-  $("#searchInput").value = query;
+  if (document.activeElement !== $("#searchInput")) $("#searchInput").value = ""; // The page says what was searched.
   if (current.query !== query) {
     main.innerHTML = `<div class="spinner"></div><p class="empty" style="padding-top:0">מחפש בספרייה של שי…</p>`;
     try {
@@ -1989,6 +2006,13 @@ async function pickAction(what) {
     if (!confirm(question)) return;
     body = what === "same" ? { join: keys } : { episodes: keys };
   }
+  // Titles found only by a search are not in the library: their videos go along.
+  body.titles = Object.fromEntries(keys.map((k) => {
+    const t = findTitle(k);
+    if (!t) return [k, null];
+    const ids = [...(t.versions || []), ...(t.seasons || []).flatMap((s) => s.episodes.flatMap((e) => e.versions))].map((v) => v.id);
+    return [k, { kind: t.kind, title: t.meta?.name || t.title, year: t.year || null, videos: ids }];
+  }).filter(([, v]) => v));
   try {
     const r = await api("/api/fixes", { method: "POST", body: JSON.stringify(body) });
     setPicking(false);
@@ -1997,11 +2021,16 @@ async function pickAction(what) {
       pageStale = true;
       current.titles = current.titles.filter((x) => !keys.includes(x.key) && x.key !== r.key); // Fetched again, corrected.
       openTitle(r.key);
-    } else route();
+    } else {
+      current.query = null; // A search page asks again, to show the titles as corrected.
+      pageStale = true;
+      route();
+    }
   } catch (error) {
-    toast(error.message.includes("400")
-      ? ({ same: "סרטים וסדרות לא מתאחדים. לפרקים של סדרה: \"פרקים של סדרה אחת\".", collection: "סדרת סרטים היא רק של סרטים." }[what] || "אחד הכותרים לא נמצא בספרייה.")
-      : "התיקון לא נשמר. נסו שוב.");
+    const kinds = { same: "סרט וסדרה לא מתאחדים לכותר אחד. לפרקים: \"פרקים של סדרה אחת\".", collection: "סדרת סרטים היא רק של סרטים." };
+    toast(error.reason === "kind" && kinds[what] ? kinds[what]
+      : error.message.includes("400") ? "לא מצאתי את אחד הכותרים. רעננו את הדף ונסו שוב."
+      : "התיקון לא נשמר. נסו שוב.", "error");
   }
 }
 
@@ -2092,8 +2121,8 @@ function recommendPicker(key) {
     event.stopPropagation();
     const to = profiles.find((p) => p.id === person.dataset.to);
     try {
-      await api("/api/recommend", { method: "POST", body: JSON.stringify({ to: to.id, key }) });
-      toast(`ההמלצה נשלחה ל${to.name} 🍿`);
+      await api("/api/recommend", { method: "POST", body: JSON.stringify({ to: to.id, key, name: findTitle(key)?.meta?.name || findTitle(key)?.title || "" }) });
+      toast(`ההמלצה נשלחה ל${to.name} ✓`);
       box.remove();
     } catch (_) {
       toast("לא הצלחתי לשלוח. נסו שוב.");
@@ -2875,6 +2904,7 @@ $("#searchForm").addEventListener("submit", (event) => {
   $("#suggest").hidden = true;
   const q = $("#searchInput").value.trim();
   if (q) location.hash = `#/search/${encodeURIComponent(q)}`;
+  $("#searchInput").value = "";
   $("#searchInput").blur();
 });
 
@@ -2918,6 +2948,9 @@ $("#playerSeek").addEventListener("change", () => {
 $("#playerFull").onclick = () => {
   const video = $("#video"), player = $("#player");
   if (document.fullscreenElement) return document.exitFullscreen().catch(() => {});
+  // On an iPhone or iPad only Apple's own full screen player moves to a floating window
+  // when swiping up to leave, so with that setting on it is the one used.
+  if (APPLE_TOUCH && prefs.pip !== false && video.webkitEnterFullscreen) return video.webkitEnterFullscreen();
   if (player.requestFullscreen) player.requestFullscreen().catch(() => video.webkitEnterFullscreen?.());
   else video.webkitEnterFullscreen?.();
 };
@@ -2926,8 +2959,12 @@ if (document.pictureInPictureEnabled || $("#video").webkitSupportsPresentationMo
   $("#playerPip").onclick = () => {
     const video = $("#video");
     if (document.pictureInPictureElement) return document.exitPictureInPicture().catch(() => {});
-    if (video.requestPictureInPicture) video.requestPictureInPicture().catch(() => {});
-    else video.webkitSetPresentationMode?.("picture-in-picture");
+    // Safari's own way first: on the iPhone the standard one may refuse where this works.
+    if (video.webkitSupportsPresentationMode?.("picture-in-picture")) {
+      video.webkitSetPresentationMode(video.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture");
+    } else if (video.requestPictureInPicture) {
+      video.requestPictureInPicture().catch(() => toast("החלון הצף לא נפתח בדפדפן הזה.", "error"));
+    }
   };
 }
 if (window.WebKitPlaybackTargetAvailabilityEvent) {

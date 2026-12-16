@@ -567,11 +567,25 @@ async def announce_new_episodes():
             shows = list(dict.fromkeys(i["name"] for i in items))
             body = f"{len(items)} פרקים חדשים: " + ", ".join(shows[:3])
         payload = {"title": "פרק חדש ב-Shay's Time 🍿", "body": body, "url": "/#/t/" + quote(first["key"], safe=""), "tag": first["key"]}
-        kept = []
-        for sub in subs:
+        await push_to(pid, payload)
+
+
+async def push_to(pid: str, payload: dict):
+    """A banner on every phone where this profile turned notifications on; a phone that no
+    longer takes them is forgotten."""
+    subs = (state.data.get("push") or {}).get(pid) or []
+    if not subs or not push.available:
+        return
+    loop = asyncio.get_running_loop()
+    kept = []
+    for sub in subs:
+        try:
             if await loop.run_in_executor(None, push.send, sub, payload):
                 kept.append(sub)
-        state.data.setdefault("push", {})[pid] = kept
+        except Exception as error:
+            print(f"Could not send a notification: {error!r}")
+            kept.append(sub)
+    state.data.setdefault("push", {})[pid] = kept
     state.save()
 
 
@@ -953,7 +967,7 @@ async def push_subscribe(request: Request):
     state.save()
     if body.get("test") and push.available:
         await asyncio.get_running_loop().run_in_executor(None, push.send, sub, {
-            "title": "Shay's Time 🍿", "body": "מעולה! מעכשיו תקבלו כאן התראה על פרק חדש בסדרות שברשימה שלכם.", "url": "/#/"})
+            "title": "Shay's Time 🍿", "body": "מעולה! מעכשיו תקבלו כאן התראה על פרק חדש בסדרות שברשימה שלכם ועל המלצות שישלחו לכם.", "url": "/#/"})
     return {"ok": True}
 
 
@@ -1350,6 +1364,26 @@ async def delete_profile(request: Request, pid: str):
     return {"profiles": state.data["profiles"]}
 
 
+def picked_titles(body: dict, field: str) -> list[dict]:
+    """The titles chosen in a gallery: the library's, or, for one found only by a search (a chat
+    or a bot outside the library), its videos as the page sent them."""
+    sent = body.get("titles") if isinstance(body.get("titles"), dict) else {}
+    out = {}
+    for key in [str(k) for k in body.get(field) or []][:60]:
+        t = library_title(key)
+        if not t and isinstance(sent.get(key), dict):
+            given = sent[key]
+            ids = [str(v) for v in (given.get("videos") or [])[:300]
+                   if isinstance(v, str) and (VIDEO_ID.fullmatch(v) or v.startswith("bot~"))]
+            if ids and given.get("kind") in ("movie", "series"):
+                t = {"key": key, "kind": given["kind"], "title": str(given.get("title") or key)[:200],
+                     "year": given.get("year") if isinstance(given.get("year"), int) else None,
+                     "versions": [{"id": v} for v in ids]}
+        if t:
+            out[t["key"]] = t
+    return list(out.values())
+
+
 @app.post("/api/fixes")
 async def fix_titles(request: Request):
     """Corrections anyone watching can make, for everyone:
@@ -1363,10 +1397,9 @@ async def fix_titles(request: Request):
         await _rebuild_titles()  # Chosen on a newer page than the list made last.
     fixes = state.data["fixes"]
     if body.get("join"):
-        found_titles_ = [library_title(str(k)) for k in body["join"][:60]]
-        chosen = list({t["key"]: t for t in found_titles_ if t}.values())
+        chosen = picked_titles(body, "join")
         if len(chosen) < 2:
-            raise HTTPException(400)
+            return JSONResponse({"error": "missing"}, status_code=400)
         if len({t["kind"] for t in chosen}) > 1:
             return JSONResponse({"error": "kind"}, status_code=400)
         mark = f"j{int(time.time() * 1000)}"
@@ -1384,8 +1417,10 @@ async def fix_titles(request: Request):
             del fixes["apart"][vid]
         body = {**body, "videos": [v for t in reversed(chosen) for v in video_ids(t, set())]}
     elif body.get("collection"):
-        chosen = list({t["key"]: t for t in (library_title(str(k)) for k in body["collection"][:60]) if t}.values())
-        if len(chosen) < 2 or any(t["kind"] != "movie" for t in chosen):
+        chosen = picked_titles(body, "collection")
+        if len(chosen) < 2:
+            return JSONResponse({"error": "missing"}, status_code=400)
+        if any(t["kind"] != "movie" for t in chosen):
             return JSONResponse({"error": "kind"}, status_code=400)
         names = [(t.get("meta") or {}).get("name") or t["title"] for t in chosen]
         name = str(body.get("name") or "").strip()[:80] or common_name(names)
@@ -1669,6 +1704,11 @@ async def recommend(request: Request):
     inbox = [r for r in person.get("inbox") or [] if r["key"] != key]
     person["inbox"] = [{"key": key, "from": sender, "at": time.time()}] + inbox[:29]
     state.save()
+    t = library_title(key)
+    name = ((t or {}).get("meta") or {}).get("name") or (t or {}).get("title") or str(body.get("name") or "")[:120]
+    asyncio.create_task(push_to(to, {
+        "title": f"{sender} ממליץ/ה לך 🍿", "body": f"{name} · מחכה לך בדף הבית" if name else "המלצה חדשה מחכה לך בדף הבית",
+        "url": "/#/t/" + quote(key, safe=""), "tag": "rec-" + key}))
     return {"ok": True}
 
 

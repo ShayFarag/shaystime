@@ -94,7 +94,7 @@ main { padding: 0 0 60px; }
   padding: 10px 22px; border-radius: 6px; border: 0; font-weight: 700; font-size: 16px;
   background: rgba(110,110,130,.45); color: #fff; min-height: 44px;
 }
-.btn.primary { background: var(--text); color: var(--on-accent); }
+.btn.primary { background: var(--text); color: #141414; }
 .btn:hover { filter: brightness(1.1); }
 .row-buttons { display: flex; gap: 10px; flex-wrap: wrap; }
 
@@ -328,9 +328,20 @@ select {
 .error { color: #ff6b6b; margin: 0; }
 
 .toast {
-  position: fixed; bottom: calc(24px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
-  z-index: 80; background: var(--text); color: var(--on-accent); padding: 10px 18px; border-radius: 8px; font-weight: 600;
+  position: fixed; top: calc(env(safe-area-inset-top) + 84px); left: 50%; transform: translateX(-50%); z-index: 90;
+  display: flex; align-items: center; gap: 10px; width: max-content; max-width: min(92vw, 460px);
+  padding: 12px 18px 12px 16px; border-radius: 22px; color: #fff; font-weight: 600; font-size: 15px; line-height: 1.45;
+  background: rgba(30, 30, 38, .72); border: 1px solid rgba(255, 255, 255, .18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .25), 0 14px 40px rgba(0, 0, 0, .55);
+  -webkit-backdrop-filter: blur(26px) saturate(180%); backdrop-filter: blur(26px) saturate(180%);
+  animation: toast-in .38s cubic-bezier(.2, .9, .3, 1.15);
 }
+.toast[hidden] { display: none; }
+.toast-icon { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; font-size: 15px; font-weight: 900;
+  background: var(--accent); color: var(--on-accent); }
+.toast.error { border-color: rgba(255, 110, 110, .45); }
+.toast.error .toast-icon { background: #ff5a5a; color: #fff; }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, -14px) scale(.96); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }
 
 @media (max-width: 640px) {
   .top { gap: 12px; }
@@ -612,7 +623,7 @@ select {
 .shelf-count { font-size: 13px; opacity: 0.85; }
 .shelf-tile:hover, .shelf-tile:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
 .list-filter { margin: -4px 0 16px; }
-.chip.on { background: var(--text); color: var(--on-accent); border-color: var(--text); }
+.chip.on { background: var(--text); color: #141414; border-color: var(--text); }
 .tag-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .tag-chip {
   font-size: 13px; padding: 4px 10px; border-radius: 999px; background: #24242e; color: var(--muted); text-decoration: none;
@@ -1036,9 +1047,9 @@ main.page-in > * { animation: page-in .6s cubic-bezier(.25, .1, .25, 1) both; }
 .picking .grid .card { transition: transform .15s, opacity .15s; }
 .picking .grid .card:not(.picked) { opacity: .72; }
 .picking .grid .card .card-actions { display: none; }
-.picking .grid .card::after { content: ""; position: absolute; top: 8px; inset-inline-start: 8px; width: 26px; height: 26px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.35); box-shadow: 0 1px 4px rgba(0,0,0,.5); z-index: 3; }
+.picking .grid .card::after { content: ""; position: absolute; top: 8px; inset-inline-end: 8px; width: 30px; height: 30px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.35); box-shadow: 0 1px 4px rgba(0,0,0,.5); z-index: 3; }
 .picking .grid .card.picked { opacity: 1; transform: scale(.95); outline: 3px solid var(--accent); outline-offset: 2px; }
-.picking .grid .card.picked::after { content: "✓"; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 800; font-size: 15px; }
+.picking .grid .card.picked::after { content: "✓"; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); border-color: #fff; font-weight: 900; font-size: 17px; }
 .pick-bar { position: fixed; z-index: 60; left: 50%; transform: translateX(-50%); bottom: calc(96px + env(safe-area-inset-bottom));
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center; padding: 10px 12px; border-radius: 22px; width: max-content; max-width: calc(100vw - 24px);
   background: var(--glass-strong); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine), 0 10px 30px rgba(0,0,0,.5);
