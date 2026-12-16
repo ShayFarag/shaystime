@@ -1504,16 +1504,32 @@ async function playVideo(id) {
   $("#playerError").hidden = true;
   $("#player").hidden = false;
   document.body.style.overflow = "hidden";
-  let resumeAt = 0;
-  try {
-    const saved = await api(`/api/progress/${encodeURIComponent(id)}`);
-    if (saved.position && saved.duration && saved.position < saved.duration * 0.95) resumeAt = Math.max(0, saved.position - 5);
-  } catch (_) {}
-  video.src = phone[id]?.status === "done" ? `/offline/${encodeURIComponent(id)}` : streamUrl(id);
-  video.onloadedmetadata = () => {
-    if (resumeAt) video.currentTime = resumeAt;
-    video.play().catch(() => {});
+  $("#player").classList.add("paused");
+  // Safari on the iPhone starts a video only straight from the tap, so play() runs now,
+  // before anything is awaited, and the saved position is applied once it arrives.
+  let resumeAt = 0, ready = false;
+  const seekToResume = () => {
+    if (resumeAt && ready && video.currentTime < resumeAt - 2) video.currentTime = resumeAt;
   };
+  video.onloadedmetadata = () => {
+    ready = true;
+    seekToResume();
+  };
+  video.src = phone[id]?.status === "done" ? `/offline/${encodeURIComponent(id)}` : streamUrl(id);
+  video.load();
+  video.play().catch(() => {
+    // Blocked or not ready: show the big play button instead of an endless spinner.
+    $("#playerLoading").hidden = true;
+    $("#player").classList.add("paused");
+    $("#player").classList.remove("idle");
+  });
+  api(`/api/progress/${encodeURIComponent(id)}`)
+    .then((saved) => {
+      if (playing?.id !== id) return;
+      if (saved.position && saved.duration && saved.position < saved.duration * 0.95) resumeAt = Math.max(0, saved.position - 5);
+      seekToResume();
+    })
+    .catch(() => {});
   video.onerror = () => showExternal(true);
   video.onended = () => {
     saveProgress(true);
@@ -2036,7 +2052,7 @@ $("#errCopy").onclick = async () => {
 $("#video").addEventListener("timeupdate", () => saveProgress(false));
 ["timeupdate", "play", "pause", "progress", "loadedmetadata", "durationchange"].forEach((e) => $("#video").addEventListener(e, paintPlayer));
 $("#video").addEventListener("waiting", () => ($("#playerLoading").hidden = false));
-["playing", "canplay", "error"].forEach((e) => $("#video").addEventListener(e, () => ($("#playerLoading").hidden = true)));
+["playing", "canplay", "error", "pause"].forEach((e) => $("#video").addEventListener(e, () => ($("#playerLoading").hidden = true)));
 $("#video").addEventListener("pause", idle);
 $("#playerPlay").onclick = togglePlay;
 $("#playerRewind").onclick = () => skip(-10);
