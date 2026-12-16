@@ -178,3 +178,77 @@ def test_finds_the_mac_by_its_own_name_without_the_address(monkeypatch):
     run(inv.on_owner_message("כן", None))
     assert inv.items[0]["status"] == "approved"
     assert any(c[1] == "/api/v2/device/nMac/device-invites" for c in calls)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_owner_invites_at_once_without_telegram():
+    inv, state, tg, calls = setup()
+    state.data["tailscale"]["key"] = KEY
+    item = run(inv.request_invite("dana@gmail.com", "שי", owner=True))
+    assert item["status"] == "approved" and item["url"].startswith("https://login.tailscale.com")
+    assert not any("בקשת הזמנה" in text for text, _ in tg.sent)  # Not asked: he is the owner.
+
+
+def test_owner_answers_in_the_app():
+    inv, state, tg, calls = setup()
+    state.data["tailscale"]["key"] = KEY
+    item = run(inv.request_invite("dana@gmail.com", "ספיר"))
+    assert item["status"] == "pending"
+    assert run(inv.answer_in_app(item["id"], True))
+    assert item["status"] == "approved"
+    assert not run(inv.answer_in_app(item["id"], True))  # Only once.
+
+
+def test_owner_key_is_kept_at_once_and_its_days_counted():
+    inv, state, tg, calls = setup()
+    run(inv.request_key(KEY, "שי", owner=True))
+    assert inv.key == KEY and inv.key_days_left == 90
+    state.data["tailscale"]["key_at"] -= 85 * 86400
+    run(inv.remind_key())
+    assert "יפוג בעוד 5 ימים" in tg.sent[-1][0]
+    sent = len(tg.sent)
+    run(inv.remind_key())
+    assert len(tg.sent) == sent  # Once a stage.
+
+
+def test_oauth_client_is_traded_for_a_token():
+    seen = []
+
+    def handle(request):
+        seen.append((request.url.path, request.headers.get("authorization"), request.content.decode()))
+        if request.url.path.endswith("/oauth/token"):
+            return httpx.Response(200, json={"access_token": "tok123", "expires_in": 3600})
+        if request.url.path.endswith("/devices"):
+            return httpx.Response(200, json={"devices": []})
+        return httpx.Response(404)
+
+    ts = Tailscale(httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+    secret = "tskey-client-kAbCd1234-SECRETsecret123"
+    run(ts.check(secret))
+    run(ts.check(secret))
+    assert seen[0][0].endswith("/oauth/token") and "client_id=kAbCd1234" in seen[0][2]
+    assert [s for s in seen if s[0].endswith("/oauth/token")].__len__() == 1  # The token is kept.
+    assert seen[1][1] == "Bearer tok123"
+
+
+def test_shares_and_revoke():
+    calls = []
+
+    def handle(request):
+        calls.append((request.method, request.url.path))
+        if request.url.path.endswith("/devices"):
+            return httpx.Response(200, json={"devices": [{"nodeId": "nMac", "name": "shays-mac-mini.tail1.ts.net", "hostname": "shays-mac-mini"}]})
+        if request.url.path.endswith("/device-invites") and request.method == "GET":
+            return httpx.Response(200, json=[{"id": "i1", "email": "dana@gmail.com", "accepted": True, "acceptedBy": {"loginName": "dana@gmail.com"}}])
+        if request.method == "DELETE":
+            return httpx.Response(200)
+        return httpx.Response(404)
+
+    ts = Tailscale(httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+    got = run(ts.shares(KEY, "shays-mac-mini.tail1.ts.net"))
+    assert got == [{"id": "i1", "email": "dana@gmail.com", "accepted": True, "login": "dana@gmail.com", "created": ""}]
+    run(ts.revoke(KEY, "i1"))
+    assert ("DELETE", "/api/v2/device-invites/i1") in calls

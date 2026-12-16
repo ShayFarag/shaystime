@@ -555,7 +555,7 @@ async function showMarvel() {
 /* Settings: the TMDB key, pasted here instead of in a file. */
 /* ---------- each profile's own settings ---------- */
 
-let prefs = { player_skin: "cinema", accent: "gold", autoplay: true, intro: true, kids_only: false, show_top10: true, show_foryou: true, show_new: true, hide_tags: [] };
+let prefs = { player_skin: "cinema", accent: "gold", autoplay: true, intro: true, pip: true, kids_only: false, show_top10: true, show_foryou: true, show_new: true, hide_tags: [] };
 
 function applyPrefs(p) {
   if (!p) return;
@@ -611,6 +611,7 @@ function personalSettings() {
     </div>
     <div class="setting-card"><h3>צפייה</h3>
       ${prefSwitch("autoplay", "הפרק הבא מתחיל לבד", "בסוף פרק הכפתור מתמלא, ואחרי 10 שניות הפרק הבא מתחיל")}
+      ${prefSwitch("pip", "חלון צף כשיוצאים מהאפליקציה", "מחליקים למעלה לצאת, והסרטון ממשיך להתנגן בחלון קטן מעל כל האפליקציות")}
       ${prefSwitch("intro", "פתיח באנימציה", "הפפיון והשם כשפותחים את האפליקציה")}
     </div>
     <div class="setting-card"><h3>דף הבית</h3>
@@ -848,7 +849,7 @@ const INVITE_STATUS = {
 };
 let invitePoll;
 
-function inviteItem(i) {
+function inviteItem(i, owner = false) {
   const [mark, text] = INVITE_STATUS[i.status] || ["", i.status];
   const share = i.share
     ? `<div class="invite-share">
@@ -859,8 +860,8 @@ function inviteItem(i) {
   return `<li class="invite-item ${esc(i.status)}">
     <div class="invite-row"><span class="invite-mark">${mark}</span>
       <div class="invite-text"><b dir="ltr">${esc(i.email)}</b><small>${esc(text)}${i.error ? ` · ${esc(i.error)}` : ""} · ביקש/ה: ${esc(i.by || "")}</small></div>
-      ${i.status === "pending" ? `<button class="p-round small" data-invite-cancel="${esc(i.id)}" aria-label="ביטול">✕</button>` : ""}
-    </div>${share}</li>`;
+      ${i.status === "pending" && !owner ? `<button class="p-round small" data-invite-cancel="${esc(i.id)}" aria-label="ביטול">✕</button>` : ""}
+    </div>${i.status === "pending" && owner ? `<div class="invite-share"><button class="btn primary" data-invite-answer="${esc(i.id)}" data-yes="1">✓ אישור</button><button class="btn" data-invite-answer="${esc(i.id)}" data-yes="0">דחייה</button></div>` : ""}${share}</li>`;
 }
 
 async function showInvite() {
@@ -868,37 +869,47 @@ async function showInvite() {
   clearTimeout(invitePoll);
   const st = await api("/api/invites");
   if (location.hash !== "#/invite") return;
-  const keyCard = st.ready
-    ? ""
-    : st.key_pending
+  const keyForm = (replace) => `
+    <ol>
+      <li>נכנסים ל<a href="https://login.tailscale.com/admin/settings/oauth" target="_blank" rel="noopener"><u>דף ה-OAuth של Tailscale</u></a> ולוחצים <b dir="ltr">Generate OAuth client…</b>.</li>
+      <li>מסמנים הרשאת <b>כתיבה</b> (<b dir="ltr">Write</b>) ל-<b dir="ltr">Devices</b>, ולוחצים <b dir="ltr">Generate client</b>.</li>
+      <li>מעתיקים את ה-<b dir="ltr">Client secret</b> (מתחיל ב-<b dir="ltr">tskey-client-</b>), מדביקים כאן ולוחצים "חיבור".</li>
+    </ol>
+    <p class="small">מפתח כזה לא פג אף פעם. אפשר גם מפתח רגיל מ<a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener"><u>דף המפתחות</u></a> (<b dir="ltr">tskey-api-</b>), אבל הוא פג אחרי 90 יום.</p>
+    ${st.owner ? "" : `<p class="small">אחרי ההדבקה תגיע לשי הודעה בטלגרם, ב"הודעות שמורות". משיבים לה במילה <b>כן</b>.</p>`}
+    <form id="tsKeyForm" class="tmdb-form">
+      <input id="tsKey" dir="ltr" autocomplete="off" spellcheck="false" placeholder="tskey-client-…" aria-label="המפתח של Tailscale">
+      <button class="btn primary" type="submit">${replace ? "החלפה" : "חיבור"}</button>
+    </form>
+    <p class="small" id="tsKeyNote"></p>`;
+  let keyCard = "";
+  if (!st.ready) {
+    keyCard = st.key_pending
       ? `<div class="setting-card"><h3>חיבור Tailscale</h3><p>⏳ המפתח מחכה לאישור של שי: בטלגרם, ב"הודעות שמורות", משיבים להודעה במילה <b>כן</b>.</p></div>`
-      : `<div class="setting-card"><h3>חיבור חד־פעמי ל-Tailscale</h3>
-          <p class="small">כדי שהאפליקציה תוכל לשלוח הזמנות. עושים את זה פעם אחת, מהמחשב.</p>
-          <ol>
-            <li>נכנסים ל<a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener"><u>דף המפתחות של Tailscale</u></a>.</li>
-            <li>לוחצים <b dir="ltr">Generate access token…</b>, כותבים בתיאור <b dir="ltr">Shay's Time</b>, ולוחצים <b dir="ltr">Generate</b>.</li>
-            <li>מעתיקים את המפתח (מתחיל ב-<b dir="ltr">tskey-api-</b>), מדביקים כאן ולוחצים "חיבור".</li>
-            <li>בטלגרם, ב"הודעות שמורות", תגיע הודעה. משיבים לה במילה <b>כן</b>.</li>
-          </ol>
-          <form id="tsKeyForm" class="tmdb-form">
-            <input id="tsKey" dir="ltr" autocomplete="off" spellcheck="false" placeholder="tskey-api-…" aria-label="המפתח של Tailscale">
-            <button class="btn primary" type="submit">חיבור</button>
-          </form>
-          <p class="small" id="tsKeyNote"></p>
-        </div>`;
+      : `<div class="setting-card"><h3>חיבור חד־פעמי ל-Tailscale</h3><p class="small">כדי שהאפליקציה תוכל לשתף את המק בעצמה. עושים את זה פעם אחת.</p>${keyForm(false)}</div>`;
+  } else if (st.owner && st.key_kind === "api") {
+    keyCard = `<details class="setting-card key-card"${st.key_days_left <= 7 ? " open" : ""}><summary><h3>🔑 המפתח יפוג בעוד ${st.key_days_left} ימים</h3>
+      <p class="small">לחצו כדי להחליף אותו במפתח שלא פג אף פעם.</p></summary>${keyForm(true)}</details>`;
+  }
+  const ownerNote = st.owner
+    ? `<p class="small">✅ זיהיתי אותך לפי חשבון ה-Tailscale שלך: הזמנה שתשלח כאן יוצאת מיד, בלי אישור בטלגרם.</p>`
+    : `<p class="small">הבקשה מגיעה לשי בטלגרם. רק אחרי שהוא מאשר, החבר מקבל הזמנה במייל, וגישה רק למק שמריץ את Shay's Time.</p>`;
   main.innerHTML = `<section class="section page settings-page invite-page"><h2>הזמנת חבר</h2>
     <div class="setting-card">
       <h3>למי לתת גישה?</h3>
-      <p class="small">הבקשה מגיעה לשי בטלגרם. רק אחרי שהוא מאשר, החבר מקבל הזמנה במייל, וגישה רק למק שמריץ את Shay's Time.</p>
+      ${ownerNote}
+      <p class="small">כותבים את המייל שהחבר יתחבר איתו ל-Tailscale (למשל ה-Gmail שלו).</p>
       <form id="inviteForm" class="tmdb-form">
         <input id="inviteEmail" type="email" dir="ltr" autocomplete="email" placeholder="name@gmail.com" aria-label="המייל של החבר">
-        <button class="btn primary" type="submit">שליחת בקשה</button>
+        <button class="btn primary" type="submit">${st.owner ? "שליחת הזמנה" : "שליחת בקשה"}</button>
       </form>
-      <p class="small" id="inviteNote">${st.telegram ? "" : "טלגרם לא מחובר כרגע, אז אי אפשר לשלוח בקשה."}</p>
+      <p class="small" id="inviteNote">${st.telegram || st.owner ? "" : "טלגרם לא מחובר כרגע, אז אי אפשר לשלוח בקשה."}</p>
     </div>
     ${keyCard}
-    ${st.items.length ? `<div class="setting-card"><h3>בקשות</h3><ul class="invite-list">${st.items.map(inviteItem).join("")}</ul></div>` : ""}
+    ${st.items.length ? `<div class="setting-card"><h3>בקשות</h3><ul class="invite-list">${st.items.map((i) => inviteItem(i, st.owner)).join("")}</ul></div>` : ""}
+    ${st.owner && st.ready ? `<div class="setting-card" id="sharesCard"><h3>מי מחובר למק</h3><p class="small">טוען…</p></div>` : ""}
   </section>`;
+  if ($("#sharesCard")) loadShares().catch(() => {});
   const fail = (id, error, texts) => {
     $(id).textContent = texts[error.message] || "משהו לא הצליח. נסו שוב עוד מעט.";
   };
@@ -907,8 +918,8 @@ async function showInvite() {
     const email = $("#inviteEmail").value.trim();
     $("#inviteNote").textContent = "שולח לשי לאישור…";
     try {
-      await api("/api/invites", { method: "POST", body: JSON.stringify({ email }) });
-      toast("הבקשה נשלחה לשי לאישור");
+      const r = await api("/api/invites", { method: "POST", body: JSON.stringify({ email }) });
+      toast(r.owner ? "ההזמנה נשלחה ✓" : "הבקשה נשלחה לשי לאישור");
       showInvite();
     } catch (error) {
       fail("#inviteNote", error, { "HTTP 400": "צריך מייל תקין (או שיש כבר יותר מדי בקשות שמחכות).", "HTTP 503": "טלגרם לא מחובר כרגע. נסו שוב עוד מעט." });
@@ -919,16 +930,28 @@ async function showInvite() {
       event.preventDefault();
       $("#tsKeyNote").textContent = "בודק את המפתח מול Tailscale…";
       try {
-        await api("/api/invites/key", { method: "POST", body: JSON.stringify({ key: $("#tsKey").value.trim() }) });
-        toast("נשלח לשי לאישור בטלגרם");
+        const r = await api("/api/invites/key", { method: "POST", body: JSON.stringify({ key: $("#tsKey").value.trim() }) });
+        toast(r.owner ? "מחובר ✓ מעכשיו הזמנות יוצאות מיד" : "נשלח לשי לאישור בטלגרם");
         showInvite();
       } catch (error) {
         fail("#tsKeyNote", error, {
-          "HTTP 400": "המפתח לא התקבל. ודאו שהעתקתם את כל המפתח, זה שמתחיל ב-tskey-api-.",
+          "HTTP 400": "המפתח לא התקבל. ודאו שהעתקתם את כל המפתח (מתחיל ב-tskey-client- או tskey-api-), ושלמפתח OAuth יש הרשאת כתיבה ל-Devices.",
           "HTTP 503": "טלגרם לא מחובר כרגע. נסו שוב עוד מעט.",
         });
       }
     };
+  main.querySelectorAll("[data-invite-answer]").forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api(`/api/invites/${encodeURIComponent(b.dataset.inviteAnswer)}/answer`, { method: "POST", body: JSON.stringify({ yes: b.dataset.yes === "1" }) });
+        toast(b.dataset.yes === "1" ? "אושר ✓" : "נדחה");
+      } catch (error) {
+        toast("האישור לא עבר. נסו שוב.");
+      }
+      showInvite();
+    };
+  });
   main.querySelectorAll("[data-invite-cancel]").forEach((b) => {
     b.onclick = async () => {
       await api(`/api/invites/${encodeURIComponent(b.dataset.inviteCancel)}`, { method: "DELETE" }).catch(() => {});
@@ -949,6 +972,35 @@ async function showInvite() {
   // While something waits for Shay, refresh quietly so his answer shows up here.
   if (st.key_pending || st.items.some((i) => i.status === "pending" || i.status === "waiting_key"))
     invitePoll = setTimeout(() => location.hash === "#/invite" && !document.activeElement?.matches("input") && showInvite().catch(() => {}), 4000);
+}
+
+/* Who the Mac is shared with, for the owner: each friend, and a button to take the access back. */
+async function loadShares() {
+  const card = $("#sharesCard");
+  let r;
+  try {
+    r = await api("/api/invites/shares");
+  } catch (error) {
+    card.innerHTML = `<h3>מי מחובר למק</h3><p class="small">לא הצלחתי לקבל את הרשימה מ-Tailscale. נסו שוב עוד מעט.</p>`;
+    return;
+  }
+  const rows = r.shares.map((x) => `<li class="invite-item"><div class="invite-row"><span class="invite-mark">${x.accepted ? "✅" : "✉️"}</span>
+      <div class="invite-text"><b dir="ltr">${esc(x.login || x.email || "קישור הזמנה")}</b><small>${x.accepted ? "מחובר/ת" : "הוזמן/ה, עוד לא אישר/ה"}</small></div>
+      <button class="btn" data-revoke="${esc(x.id)}">${x.accepted ? "ביטול גישה" : "ביטול הזמנה"}</button></div></li>`);
+  card.innerHTML = `<h3>מי מחובר למק</h3>${rows.length ? `<ul class="invite-list">${rows.join("")}</ul>` : `<p class="small">עוד לא שיתפת את המק עם אף אחד.</p>`}`;
+  card.querySelectorAll("[data-revoke]").forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm("לבטל את הגישה? החבר לא יוכל להיכנס יותר ל-Shay's Time.")) return;
+      b.disabled = true;
+      try {
+        await api(`/api/invites/shares/${encodeURIComponent(b.dataset.revoke)}`, { method: "DELETE" });
+        toast("הגישה בוטלה");
+      } catch (error) {
+        toast("הביטול לא עבר. נסו שוב.");
+      }
+      loadShares().catch(() => {});
+    };
+  });
 }
 
 /* The library in the Jellyfin apps: Swiftfin on Apple TV, iPhone and iPad. */
@@ -2248,8 +2300,51 @@ async function playVideo(id) {
     saveProgress(true);
     if (playing?.next) playVideo(playing.next);
   };
+  floatingWindow(info);
   idle();
 }
+
+// Picture in picture: leaving the app (swiping up, another app) moves the playing video into a
+// small window over everything. Chrome does it itself with these settings; Safari is asked to
+// when the page is hidden. The lock screen and the window get the title and the controls.
+function floatingWindow(info) {
+  const video = $("#video");
+  const on = prefs.pip !== false;
+  video.autoPictureInPicture = on;
+  video.toggleAttribute("autopictureinpicture", on);
+  video.disablePictureInPicture = false;
+  const session = navigator.mediaSession;
+  if (!session) return;
+  try {
+    session.metadata = new MediaMetadata({
+      title: info.title || "",
+      artist: info.subtitle || "Shay's Time",
+      artwork: info.poster ? [{ src: info.poster, sizes: "512x512" }] : [],
+    });
+  } catch {}
+  const handlers = {
+    play: () => video.play().catch(() => {}),
+    pause: () => video.pause(),
+    seekbackward: () => (video.currentTime = Math.max(0, video.currentTime - 10)),
+    seekforward: () => (video.currentTime = Math.min(video.duration || 0, video.currentTime + 10)),
+    nexttrack: playing?.next ? () => playVideo(playing.next) : null,
+    enterpictureinpicture: on ? () => video.requestPictureInPicture?.().catch(() => {}) : null,
+  };
+  for (const [action, run] of Object.entries(handlers)) {
+    try { session.setActionHandler(action, run); } catch {}
+  }
+}
+
+function floatOnLeave() {
+  const video = $("#video");
+  if (!document.hidden || !playing || video.paused || prefs.pip === false) return;
+  if (document.pictureInPictureElement || video.webkitPresentationMode === "picture-in-picture") return;
+  try {
+    if (video.webkitSupportsPresentationMode?.("picture-in-picture")) video.webkitSetPresentationMode("picture-in-picture");
+    else video.requestPictureInPicture?.().catch(() => {});
+  } catch {}
+}
+document.addEventListener("visibilitychange", floatOnLeave);
 
 let lastSaved = 0;
 function saveProgress(force) {
@@ -2278,6 +2373,7 @@ function saveProgress(force) {
 function closePlayer() {
   saveProgress(true);
   const video = $("#video");
+  if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
   video.pause();
   video.removeAttribute("src");
   video.load();

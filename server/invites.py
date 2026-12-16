@@ -20,7 +20,8 @@ import httpx
 
 TS_API = "https://api.tailscale.com/api/v2"
 EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,24}")
-KEY = re.compile(r"tskey-api-[A-Za-z0-9_\-]{10,200}")
+KEY = re.compile(r"tskey-(?:api|client)-[A-Za-z0-9_\-]{10,200}")
+API_KEY_DAYS = 90  # The longest Tailscale lets an API access token live; an OAuth client never expires.
 YES = {"כן", "אשר", "מאשר", "אישור", "בסדר", "yes", "y", "ok", "👍", "✅"}
 NO = {"לא", "דחה", "דוחה", "no", "n", "👎", "❌"}
 MAX_PENDING = 5
@@ -52,6 +53,20 @@ async def local_name() -> str:
         return ""
 
 
+async def owner_login() -> str:
+    """The Tailscale account this Mac is signed in with (its owner), from the Tailscale app on it."""
+    cli = shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+    try:
+        proc = await asyncio.create_subprocess_exec(cli, "status", "--self", "--json", stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), 10)
+        status = json.loads(out or b"{}")
+        uid = str((status.get("Self") or {}).get("UserID") or "")
+        return ((status.get("User") or {}).get(uid) or {}).get("LoginName", "").lower()
+    except (OSError, ValueError, asyncio.TimeoutError, AttributeError):
+        return ""
+
+
 class TailscaleError(Exception):
     """A failure with a message in Hebrew for the owner and the app."""
 
@@ -60,16 +75,39 @@ class Tailscale:
     def __init__(self, http: httpx.AsyncClient | None = None):
         self.http = http or httpx.AsyncClient(timeout=20)
 
-    async def _call(self, method: str, path: str, key: str, **kwargs):
+        self.tokens: dict[str, tuple[str, float]] = {}
+
+    async def _bearer(self, key: str) -> str:
+        """An API access token is used as it is. An OAuth client (it never expires) is traded
+        for a short-lived token, kept until a little before it runs out."""
+        if not key.startswith("tskey-client-"):
+            return key
+        token, until = self.tokens.get(key, ("", 0))
+        if token and time.time() < until:
+            return token
+        client_id = key[len("tskey-client-"):].split("-")[0]
         try:
-            answer = await self.http.request(method, TS_API + path, headers={"Authorization": f"Bearer {key}"}, **kwargs)
+            answer = await self.http.post(TS_API + "/oauth/token", data={"client_id": client_id, "client_secret": key})
+        except httpx.HTTPError:
+            raise TailscaleError("אין חיבור ל-Tailscale כרגע. נסו שוב עוד מעט.")
+        if answer.status_code >= 400:
+            raise TailscaleError("Tailscale לא קיבל את מפתח ה-OAuth. צריך ליצור מפתח חדש בעמוד ההזמנות.")
+        body = answer.json()
+        token = body.get("access_token") or ""
+        self.tokens[key] = (token, time.time() + max(60, int(body.get("expires_in") or 3600) - 300))
+        return token
+
+    async def _call(self, method: str, path: str, key: str, **kwargs):
+        bearer = await self._bearer(key)
+        try:
+            answer = await self.http.request(method, TS_API + path, headers={"Authorization": f"Bearer {bearer}"}, **kwargs)
         except httpx.HTTPError:
             raise TailscaleError("אין חיבור ל-Tailscale כרגע. נסו שוב עוד מעט.")
         if answer.status_code in (401, 403):
             raise TailscaleError("Tailscale לא קיבל את המפתח (אולי פג תוקפו). צריך לחבר מפתח חדש בעמוד ההזמנות.")
         if answer.status_code >= 400:
             raise TailscaleError(f"Tailscale החזיר שגיאה ({answer.status_code}).")
-        return answer.json()
+        return answer.json() if answer.content else {}
 
     async def check(self, key: str) -> None:
         await self._call("GET", "/tailnet/-/devices", key)
@@ -89,6 +127,23 @@ class Tailscale:
                 if test(device):
                     return device
         raise TailscaleError("לא מצאתי את המק ברשימת המכשירים ב-Tailscale.")
+
+    async def shares(self, key: str, host: str | None) -> list[dict]:
+        """Who this Mac is shared with: each invite, and whether (and by whom) it was accepted."""
+        device = await self.find_mac(key, host)
+        device_id = device.get("nodeId") or device.get("id")
+        made = await self._call("GET", f"/device/{device_id}/device-invites", key)
+        out = []
+        for inv in made if isinstance(made, list) else []:
+            by = inv.get("acceptedBy") or {}
+            out.append({"id": str(inv.get("id") or ""), "email": inv.get("email") or "", "accepted": bool(inv.get("accepted")),
+                        "login": by.get("loginName") or "", "created": inv.get("created") or ""})
+        return out
+
+    async def revoke(self, key: str, invite_id: str) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9_\-]{1,80}", invite_id or ""):
+            raise TailscaleError("הזמנה לא מוכרת.")
+        await self._call("DELETE", f"/device-invites/{invite_id}", key)
 
     async def share(self, key: str, host: str | None, email: str) -> str:
         """Shares only this Mac with the email; Tailscale emails the invite too.
@@ -132,7 +187,37 @@ class Invites:
             self.state.data.setdefault("tailscale", {})["host"] = host
             self.state.save()
 
-    def public(self) -> dict:
+    @property
+    def key_days_left(self) -> int | None:
+        """Days until the API access token runs out; None for an OAuth client (it never does)."""
+        info = self.state.data.get("tailscale") or {}
+        if not self.key or self.key.startswith("tskey-client-") or not info.get("key_at"):
+            return None
+        return max(0, -int(-(API_KEY_DAYS - (time.time() - info["key_at"]) / 86400) // 1))
+
+    def _store_key(self, key: str):
+        info = self.state.data.setdefault("tailscale", {})
+        info.update(key=key, key_at=time.time(), reminded=None)
+        self.state.save()
+
+    async def remind_key(self):
+        """A week before the access token runs out, and on the day, a word to the owner in Telegram."""
+        left = self.key_days_left
+        info = self.state.data.get("tailscale") or {}
+        if left is None or left > 7:
+            return
+        stage = "now" if left == 0 else "week"
+        tg = self.telegram()
+        if info.get("reminded") == stage or not tg or not tg.connected():
+            return
+        await tg.tell_owner(
+            ("🔑 מפתח ה-Tailscale של Shay's Time פג היום." if left == 0 else f"🔑 מפתח ה-Tailscale של Shay's Time יפוג בעוד {left} ימים.")
+            + "\nהצפייה ממשיכה כרגיל; רק הזמנות חדשות לא יישלחו. מחברים מפתח חדש בעמוד \"הזמנת חבר\" באפליקציה. "
+              "מפתח OAuth לא פג אף פעם, וכך לא צריך לחדש.")
+        info["reminded"] = stage
+        self.state.save()
+
+    def public(self, owner: bool = False) -> dict:
         shown = []
         for item in self.items[-30:][::-1]:
             if item["kind"] == "invite":
@@ -142,7 +227,9 @@ class Invites:
                 shown.append(one)
         key_wait = any(i["kind"] == "key" and i["status"] == "pending" for i in self.items)
         return {"items": shown, "ready": bool(self.key), "key_pending": key_wait, "host": self.host,
-                "telegram": bool(self.telegram() and self.telegram().connected())}
+                "telegram": bool(self.telegram() and self.telegram().connected()), "owner": owner,
+                "key_kind": ("oauth" if self.key.startswith("tskey-client-") else "api") if self.key else None,
+                "key_days_left": self.key_days_left}
 
     # -- asking --
     async def _ask_owner(self, item: dict, text: str):
@@ -151,10 +238,17 @@ class Invites:
             raise TailscaleError("טלגרם לא מחובר כרגע, אז אי אפשר לבקש אישור. נסו שוב עוד מעט.")
         item["msg"] = await tg.tell_owner(text)
 
-    async def request_invite(self, email: str, by: str) -> dict:
+    async def request_invite(self, email: str, by: str, owner: bool = False) -> dict:
         email = email.strip().lower()
         if not valid_email(email):
             raise ValueError("email")
+        if owner:
+            # The owner himself, recognized by his Tailscale account: no need to ask him.
+            item = {"id": secrets.token_hex(4), "kind": "invite", "email": email, "by": by, "status": "pending", "at": time.time()}
+            self.items.append(item)
+            del self.items[:-60]
+            await self.approve_invite(item)
+            return item
         pending = [i for i in self.items if i["status"] == "pending"]
         if len(pending) >= MAX_PENDING:
             raise ValueError("too_many")
@@ -174,7 +268,7 @@ class Invites:
         self.state.save()
         return item
 
-    async def request_key(self, key: str, by: str) -> dict:
+    async def request_key(self, key: str, by: str, owner: bool = False) -> dict:
         key = key.strip()
         if not KEY.fullmatch(key):
             raise ValueError("format")
@@ -182,6 +276,10 @@ class Invites:
             await self.tailscale.check(key)
         except TailscaleError:
             raise ValueError("rejected")
+        if owner:
+            self._store_key(key)
+            await self.key_connected()
+            return {"status": "approved"}
         for old in self.items:
             if old["kind"] == "key" and old["status"] == "pending":
                 old["status"] = "replaced"
@@ -205,6 +303,25 @@ class Invites:
                 return True
         return False
 
+    async def answer_in_app(self, item_id: str, yes: bool) -> bool:
+        """The owner's answer from the app (he is recognized by his Tailscale account)."""
+        item = next((i for i in self.items if i["id"] == item_id and i["status"] == "pending"), None)
+        if item is None:
+            return False
+        if not yes:
+            item["status"] = "declined"
+            item.pop("key", None)
+            self.state.save()
+            return True
+        if item["kind"] == "key":
+            self._store_key(item.pop("key"))
+            item["status"] = "approved"
+            self.state.save()
+            await self.key_connected()
+        else:
+            await self.approve_invite(item)
+        return True
+
     # -- the owner's answer, from Telegram --
     async def on_owner_message(self, text: str, reply_to: int | None):
         """Called for every message the owner writes in Saved Messages."""
@@ -225,7 +342,7 @@ class Invites:
             await tg.tell_owner("❌ נדחה.", reply_to=item.get("msg"))
             return
         if item["kind"] == "key":
-            self.state.data.setdefault("tailscale", {})["key"] = item.pop("key")
+            self._store_key(item.pop("key"))
             item["status"] = "approved"
             self.state.save()
             await tg.tell_owner("✅ Tailscale מחובר. מעכשיו הזמנות שתאשר יישלחו מיד.", reply_to=item.get("msg"))
@@ -235,6 +352,8 @@ class Invites:
 
     async def approve_invite(self, item: dict):
         tg = self.telegram()
+        if not tg or not tg.connected():
+            tg = _Quiet()
         if not self.key:
             item["status"] = "waiting_key"
             self.state.save()
@@ -261,6 +380,12 @@ class Invites:
         """After a key is approved: send the invites that were approved while it was missing."""
         for item in [i for i in self.items if i["status"] == "waiting_key"]:
             await self.approve_invite(item)
+
+
+class _Quiet:
+    """Where the owner's Telegram is not reachable, the news is only in the app."""
+    async def tell_owner(self, text, reply_to=None):
+        return None
 
 
 def guest_message(url: str, host: str) -> str:

@@ -385,6 +385,10 @@ async def keep_catalog_fresh():
                 await export_tv_library()
             except Exception as error:
                 print(f"Could not update the library for the TV apps: {error!r}")
+            try:
+                await invites.remind_key()
+            except Exception as error:
+                print(f"Could not remind about the Tailscale key: {error!r}")
             more_to_do = catalog.reading_back or undescribed
             await asyncio.sleep(LIBRARY_PASS_SECONDS if more_to_do else 30 * 60)
         else:
@@ -1040,44 +1044,107 @@ def profile_name(request: Request) -> str:
     return next((p["name"] for p in state.data["profiles"] if p["id"] == me_id), "מישהו")
 
 
+owner_cache: dict[str, object] = {"login": "", "at": 0.0}
+
+
+async def is_owner(request: Request) -> bool:
+    """Is this the owner himself? Recognized by his Tailscale account: the Tailscale app on the
+    Mac (tailscale serve) tells who is asking, and only requests that came through it, from this
+    Mac itself, are believed. Anyone else, or the owner at home on the plain address, is asked
+    in Telegram as before."""
+    login = (request.headers.get("tailscale-user-login") or "").strip().lower()
+    client = request.client.host if request.client else ""
+    if not login or client not in ("127.0.0.1", "::1"):
+        return False
+    if not owner_cache["login"] or time.time() - float(owner_cache["at"]) > 3600:
+        owner_cache.update(login=await invite_owner_login(), at=time.time())
+    return bool(owner_cache["login"]) and login == owner_cache["login"]
+
+
+async def invite_owner_login() -> str:
+    from .invites import owner_login
+    return await owner_login()
+
+
+async def invites_answer(request: Request) -> dict:
+    return invites.public(owner=await is_owner(request))
+
+
 @app.get("/api/invites")
 async def list_invites(request: Request):
     invites.remember_host(request.headers.get("host", ""))
-    return invites.public()
+    return await invites_answer(request)
 
 
 @app.post("/api/invites")
 async def ask_invite(request: Request):
-    """Asks the owner, in Telegram, to let a friend in. Nothing is shared until the owner says yes."""
+    """Asks the owner, in Telegram, to let a friend in. Nothing is shared until the owner says
+    yes; when the owner asks himself, it is shared at once."""
     invites.remember_host(request.headers.get("host", ""))
     body = await request.json()
     try:
-        await invites.request_invite(str(body.get("email") or ""), profile_name(request))
+        await invites.request_invite(str(body.get("email") or ""), profile_name(request), owner=await is_owner(request))
     except ValueError as error:
         return JSONResponse({"error": str(error)}, status_code=400)
     except InviteError as error:
         return JSONResponse({"error": "telegram", "message": str(error)}, status_code=503)
-    return invites.public()
+    return await invites_answer(request)
 
 
 @app.post("/api/invites/key")
 async def ask_tailscale_key(request: Request):
-    """The Tailscale key, pasted once. Kept only after the owner approves it in Telegram."""
+    """The Tailscale key, pasted once. Kept only after the owner approves it (in Telegram, or
+    at once when he pasted it himself)."""
     invites.remember_host(request.headers.get("host", ""))
     body = await request.json()
     try:
-        await invites.request_key(str(body.get("key") or ""), profile_name(request))
+        await invites.request_key(str(body.get("key") or ""), profile_name(request), owner=await is_owner(request))
     except ValueError as error:
         return JSONResponse({"error": str(error)}, status_code=400)
     except InviteError as error:
         return JSONResponse({"error": "telegram", "message": str(error)}, status_code=503)
-    return invites.public()
+    return await invites_answer(request)
+
+
+@app.post("/api/invites/{item_id}/answer")
+async def answer_invite(request: Request, item_id: str):
+    """The owner's yes or no from the app."""
+    if not await is_owner(request):
+        raise HTTPException(403)
+    yes = bool((await request.json()).get("yes"))
+    if not await invites.answer_in_app(item_id, yes):
+        raise HTTPException(404)
+    return await invites_answer(request)
+
+
+@app.get("/api/invites/shares")
+async def list_shares(request: Request):
+    """Who the Mac is shared with, for the owner only."""
+    if not await is_owner(request):
+        raise HTTPException(403)
+    if not invites.key:
+        return {"shares": [], "ready": False}
+    try:
+        return {"shares": await invites.tailscale.shares(invites.key, invites.host), "ready": True}
+    except InviteError as error:
+        return JSONResponse({"error": "tailscale", "message": str(error)}, status_code=502)
+
+
+@app.delete("/api/invites/shares/{invite_id}")
+async def revoke_share(request: Request, invite_id: str):
+    if not await is_owner(request):
+        raise HTTPException(403)
+    try:
+        await invites.tailscale.revoke(invites.key, invite_id)
+    except InviteError as error:
+        return JSONResponse({"error": "tailscale", "message": str(error)}, status_code=502)
+    return {"ok": True}
 
 
 @app.delete("/api/invites/{item_id}")
-async def cancel_invite(item_id: str):
+async def cancel_invite(request: Request, item_id: str):
     invites.cancel(item_id)
-    return invites.public()
+    return await invites_answer(request)
 
 
 @app.get("/api/channels")
@@ -1291,6 +1358,9 @@ async def fix_titles(request: Request):
     {"undo": key}  forget the corrections made to that title."""
     body = await request.json()
     await library_titles()
+    keys = [str(k) for field in ("join", "episodes", "collection") for k in (body.get(field) or [])[:60]]
+    if any(library_title(k) is None for k in keys):
+        await _rebuild_titles()  # Chosen on a newer page than the list made last.
     fixes = state.data["fixes"]
     if body.get("join"):
         found_titles_ = [library_title(str(k)) for k in body["join"][:60]]
@@ -1312,7 +1382,7 @@ async def fix_titles(request: Request):
                 fixes["together"][vid] = mark
         for vid in [v for v, k in fixes["apart"].items() if k in {t["key"] for t in chosen}]:
             del fixes["apart"][vid]
-        body = {**body, "video": next(iter(video_ids(chosen[-1], set())), None)}
+        body = {**body, "videos": [v for t in reversed(chosen) for v in video_ids(t, set())]}
     elif body.get("collection"):
         chosen = list({t["key"]: t for t in (library_title(str(k)) for k in body["collection"][:60]) if t}.values())
         if len(chosen) < 2 or any(t["kind"] != "movie" for t in chosen):
@@ -1373,7 +1443,8 @@ async def fix_titles(request: Request):
     state.save()
     catalog.version += 1
     await _rebuild_titles()
-    shown_in = (library_cache.get("by_video") or {}).get(body.get("video") or "")
+    by_video = library_cache.get("by_video") or {}
+    shown_in = next((by_video[v] for v in [body.get("video") or "", *(body.get("videos") or [])] if v in by_video), None)
     t = library_title(shown_in or str(body.get("key") or body.get("undo") or ""))
     return {"ok": True, "key": t["key"] if t else None}
 
@@ -1613,13 +1684,13 @@ async def dismiss_recommendation(request: Request):
 PREFS = {
     "player_skin": ("cinema", "capsule", "classic"),
     "accent": ("gold", "red", "blue", "purple", "green", "pink"),
-    "autoplay": bool, "intro": bool, "kids_only": bool, "show_top10": bool, "show_foryou": bool, "show_new": bool,
+    "autoplay": bool, "intro": bool, "pip": bool, "kids_only": bool, "show_top10": bool, "show_foryou": bool, "show_new": bool,
     "hide_tags": list,
 }
 
 
 def prefs_of(person: dict) -> dict:
-    return {"player_skin": "cinema", "accent": "gold", "autoplay": True, "intro": True, "kids_only": False,
+    return {"player_skin": "cinema", "accent": "gold", "autoplay": True, "intro": True, "pip": True, "kids_only": False,
             "show_top10": True, "show_foryou": True, "show_new": True, "hide_tags": [], **(person.get("prefs") or {})}
 
 
