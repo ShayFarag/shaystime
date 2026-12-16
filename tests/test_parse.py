@@ -222,3 +222,21 @@ def test_only_the_best_and_a_lighter_copy_are_kept():
     # Same quality, a much smaller file is the lighter copy; one only a little smaller is a duplicate.
     kept = _versions([v(1, None, 2_000_000_000), v(2, None, 1_900_000_000), v(3, None, 700_000_000)])
     assert [k["id"] for k in kept] == ["1", "3"]
+
+
+def test_people_correct_the_library():
+    from server.catalog import apart_key
+    from server.library import merge_same_titles
+    videos = [video("1:1", "Show.A.S01E01.mkv"), video("1:2", "Show.A.S01E02.mkv"), video("1:3", "Other.Name.S01E03.mkv")]
+    groups = group_results([dict(v) for v in videos])
+    assert len(groups) == 2
+    # Nothing says they are one, until someone says so; the old key still names the result.
+    merged = merge_same_titles([dict(v) for v in videos], groups, {"othername": "showa"})
+    assert len(merged) == 1 and merged[0]["key"] == "showa" and merged[0]["aliases"] == ["othername"]
+    # An episode marked as not part of the show is a title of its own, even with the same metadata.
+    marked = [dict(v) for v in videos[:2]]
+    marked[1]["key"] = apart_key("showa", "1:2")
+    groups = group_results([dict(v) for v in marked])
+    for g in groups:
+        g["meta"] = {"id": "tmdb:tv:1", "name": "Show A"}
+    assert len(merge_same_titles(marked, groups)) == 2

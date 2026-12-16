@@ -8,6 +8,8 @@ in. After that, only new posts are read.
 
 from __future__ import annotations
 
+import re
+
 import asyncio
 import json
 import sqlite3
@@ -44,6 +46,10 @@ class Catalog:
         self.parsed: dict[str, dict] = {}  # video id -> its name read again with today's rules
         self.names: dict[str, str] = {}  # video id -> its names run together, for quick searching
         self.version = 0  # Goes up whenever the videos change.
+        # Corrections people made: videos that are not part of the title their name puts them in,
+        # and titles that are one though nothing in their names or metadata says so.
+        self.apart: dict[str, str] = {}
+        self.joined: dict[str, str] = {}
         self.scanning = False
         self.progress = (0, 0)  # Chats read so far in this look, out of how many.
         self._import_old(path.parent / "catalog.json")
@@ -155,9 +161,9 @@ class Catalog:
 
     def merged(self, titles: list[dict]) -> list[dict]:
         """titles() again, with differently named files of the same title (by metadata) as one."""
-        keys = {t["key"].split("~")[0] for t in titles}
+        keys = {t["key"].split("~")[0] for t in titles} | {t["key"] for t in titles}
         videos = [v for v in self._current() if v["key"] in keys]
-        merged = merge_same_titles(videos, titles)
+        merged = merge_same_titles(videos, titles, self.joined)
         merged.sort(key=lambda g: g["latest"], reverse=True)
         return merged
 
@@ -170,8 +176,16 @@ class Catalog:
             parsed = self.parsed.get(id)
             if parsed is None:
                 parsed = self.parsed[id] = parse_name(video.get("file_name"), video.get("caption"))
-            out.append({**video, **parsed})
+            row = {**video, **parsed}
+            if id in self.apart:
+                row["key"] = apart_key(row["key"], id)
+            out.append(row)
         return out
+
+
+def apart_key(key: str, vid: str) -> str:
+    """The key of a video marked as not part of the title its name puts it in: a title of its own."""
+    return f"{key}~apart{re.sub(r'[^0-9]', '', vid)[-12:]}"
 
 
 def _message_id(video: dict) -> int:

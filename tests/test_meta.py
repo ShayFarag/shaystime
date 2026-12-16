@@ -66,3 +66,46 @@ def test_details_from_tmdb_and_tvmaze(tmp_path):
         await meta.close()
 
     asyncio.run(run())
+
+
+def test_hebrew_search_gets_english_names(tmp_path):
+    import httpx
+
+    asked = []
+
+    def answer(request: httpx.Request):
+        asked.append(request.url.host)
+        if request.url.path == "/3/search/multi":
+            assert request.url.params["query"] == "ספיידרמן"
+            return httpx.Response(200, json={"results": [
+                {"media_type": "person", "name": "Someone"},
+                {"media_type": "tv", "name": "Spider-Man: The Animated Series", "original_name": "Spider-Man: The Animated Series",
+                 "first_air_date": "1994-11-19"},
+            ]})
+        return httpx.Response(500)
+
+    async def run():
+        meta = Metadata(tmp_path / "m.json", "k" * 32)
+        await meta.http.aclose()
+        meta.http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        names = await meta.other_names("ספיידרמן סדרה 1994")
+        assert names == ["Spider-Man: The Animated Series", "Spider-Man"]
+        assert await meta.other_names("ספיידרמן סדרה 1994") == names and len(asked) == 1  # Remembered.
+        assert await meta.other_names("Spider-Man") == []  # Typed in English already.
+        await meta.close()
+
+    asyncio.run(run())
+
+
+def test_hebrew_search_without_tmdb_is_translated(tmp_path):
+    async def run():
+        meta = Metadata(tmp_path / "m.json", None)
+
+        async def fake_translate(text, to="iw"):
+            return "The Lion King" if to == "en" else None
+
+        meta.translate = fake_translate
+        assert await meta.other_names("מלך האריות") == ["The Lion King"]
+        await meta.close()
+
+    asyncio.run(run())

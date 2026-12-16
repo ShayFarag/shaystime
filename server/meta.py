@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import httpx
@@ -20,6 +21,9 @@ from .categories import normalize_genres
 TMDB_IMAGE = "https://image.tmdb.org/t/p/"
 HEBREW = re.compile(r"[\u0590-\u05FF]")
 LATIN = re.compile(r"[A-Za-z]{3}")
+# Words a search adds that are not part of the name: "ספיידרמן סדרה מדובב".
+KIND_WORDS = re.compile(r"(?<![\w\u0590-\u05FF])(?:סדרה|סדרת|סדרות|סרט|סרטי|סרטים|מדובב|מדובבת|מתורגם|מתורגמת|עונה|פרק|"
+                        r"series|movie|season|episode)(?![\w\u0590-\u05FF])", re.I)
 
 
 LANGUAGES = {"English": "en", "Hebrew": "he", "Japanese": "ja", "Korean": "ko", "Spanish": "es", "Turkish": "tr",
@@ -44,6 +48,7 @@ class Metadata:
         self.lock: asyncio.Lock | None = None  # Made on first use, inside the running event loop.
         self.dirty = False
         self.version = 0  # Goes up whenever something is learned or translated.
+        self.names_failed: dict[str, float] = {}
 
     async def close(self):
         await self.http.aclose()
@@ -88,12 +93,71 @@ class Metadata:
             self.version += 1
         return result
 
-    async def translate(self, text: str) -> str | None:
+    async def other_names(self, query: str) -> list[str]:
+        """English names for a search typed in Hebrew ("ספיידרמן" → "Spider-Man"), since files in
+        the channels are often named only in English. Remembered, so each search asks once."""
+        words = KIND_WORDS.sub(" ", query)
+        year = next(iter(re.findall(r"\b(?:19|20)\d\d\b", words)), None)
+        words = " ".join(re.sub(r"\b(?:19|20)\d\d\b", " ", words).split())
+        if not HEBREW.search(words) or len(words) < 2:
+            return []
+        cache_key = f"names|{words.lower()}"
+        if cache_key in self.cache:
+            return self.cache[cache_key] or []
+        if time.time() - self.names_failed.get(cache_key, 0) < 600:
+            return []  # Could not ask a moment ago: searches do not wait for it again so soon.
+        self.names_failed[cache_key] = time.time()
+        names: list[str] = []
+        try:
+            if self.tmdb_key:
+                names = await self._tmdb_names(words, year)
+            if not names:
+                english = await self.translate(words, "en")
+                if english is None:
+                    return []  # Not answered: not remembered, asked again later.
+                if not HEBREW.search(english):
+                    names = [english]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return []  # Not remembered: try again later.
+        self.names_failed.pop(cache_key, None)
+        out: list[str] = []
+        for name in names:
+            # "Spider-Man: The Animated Series" is also named just "Spider-Man" in the files.
+            for n in (name, re.split(r"\s*[:\-–]\s+", name)[0]):
+                n = n.strip()
+                if n and len(n) >= 3 and not HEBREW.search(n) and n.lower() not in {o.lower() for o in out}:
+                    out.append(n)
+        out = out[:4]
+        if self.lock is None:
+            self.lock = asyncio.Lock()
+        async with self.lock:
+            self.cache[cache_key] = out
+            self.dirty = True
+        return out
+
+    async def _tmdb_names(self, words: str, year: str | None) -> list[str]:
+        response = await self.http.get(
+            "https://api.themoviedb.org/3/search/multi",
+            params={"api_key": self.tmdb_key, "query": words, "language": "en-US", "include_adult": "false"},
+        )
+        response.raise_for_status()
+        results = [r for r in response.json().get("results") or [] if r.get("media_type") in ("tv", "movie")]
+        if year:
+            dated = [r for r in results if (r.get("first_air_date") or r.get("release_date") or "")[:4] == year]
+            results = dated or results
+        names = []
+        for r in results[:2]:
+            for n in (r.get("name") or r.get("title"), r.get("original_name") or r.get("original_title")):
+                if n and n not in names:
+                    names.append(n)
+        return names
+
+    async def translate(self, text: str, to: str = "iw") -> str | None:
         """Hebrew for a description that TMDB, TVmaze or iTunes has only in English."""
         try:
             response = await self.http.get(
                 "https://translate.googleapis.com/translate_a/single",
-                params={"client": "gtx", "sl": "auto", "tl": "iw", "dt": "t", "q": text[:4500]},
+                params={"client": "gtx", "sl": "auto", "tl": to, "dt": "t", "q": text[:4500]},
             )
             response.raise_for_status()
             parts = response.json()[0]

@@ -183,7 +183,7 @@ def _best_and_lite(ranked: list[dict]) -> list[dict]:
     return kept
 
 
-def merge_same_titles(videos: list[dict], groups: list[dict]) -> list[dict]:
+def merge_same_titles(videos: list[dict], groups: list[dict], joined: dict | None = None) -> list[dict]:
     """Titles that are really one become one, with all their versions:
     - they share a file: the same file posted in several chats under different names
       ("Spider-Man.2002.1080p", "ספיידרמן מדובב") has the same size to the byte;
@@ -218,12 +218,16 @@ def merge_same_titles(videos: list[dict], groups: list[dict]) -> list[dict]:
 
     for video in videos:
         video["group"] = key = group_of(video)
-        if key in parent and (video.get("size") or 0) >= SAME_FILE_BYTES:
+        if key in parent and "~apart" not in key and (video.get("size") or 0) >= SAME_FILE_BYTES:
             claim(("file", kind_of[key], video["size"]), key)
     for group in groups:
         meta = group.get("meta")
-        if meta and meta.get("name"):
+        if meta and meta.get("name") and "~apart" not in group["key"]:
             claim(("meta", group["kind"], meta.get("id") or (title_key(meta["name"]), meta.get("year"))), group["key"])
+    # Titles people said are one.
+    for key, other in (joined or {}).items():
+        if key in parent and other in parent and find(key) != find(other):
+            parent[find(key)] = find(other)
     clusters: dict[str, list[dict]] = {}
     for group in groups:
         clusters.setdefault(find(group["key"]), []).append(group)
@@ -240,9 +244,15 @@ def merge_same_titles(videos: list[dict], groups: list[dict]) -> list[dict]:
         if best:
             video["key"], video["title"] = best["key"], best["title"]
     metas = {g["key"]: g.get("meta") for g in groups}
+    others: dict[str, list[str]] = {}
+    for key, best in target.items():
+        if key != best["key"]:
+            others.setdefault(best["key"], []).append(key)
     merged = group_results(videos)
     for group in merged:
         group["meta"] = metas.get(group["key"])
+        # The keys it had before merging: a list or a link saved with one of them still opens it.
+        group["aliases"] = sorted(others.get(group["key"], []))
     return merged
 
 

@@ -1421,7 +1421,9 @@ function versionButtons(versions, always = false) {
 async function fullTitle(key) {
   const t = findTitle(key);
   if (t && (t.seasons || t.versions)) return t;
-  const whole = await api(`/api/title?key=${encodeURIComponent(key)}`).catch(() => null);
+  // The name too: a key saved earlier may since have changed, and the name still finds it.
+  const name = t?.title || myListItems.find((m) => m.key === key)?.title || "";
+  const whole = await api(`/api/title?key=${encodeURIComponent(key)}&name=${encodeURIComponent(name)}`).catch(() => null);
   if (!whole) return null;
   current.titles = current.titles.filter((x) => x.key !== key).concat([whole]);
   return whole;
@@ -1430,6 +1432,7 @@ async function fullTitle(key) {
 const ICONS = {
   plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z"/></svg>',
   check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m9.5 16.6-4.6-4.6-1.4 1.4 6 6 11-11-1.4-1.4z"/></svg>',
+  fix: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5h7v2H6v10h5v2H4zm9 0h7v14h-7v-2h5V7h-5zm-3 6h4v2h-4z"/></svg>',
   send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M21 3 3 10.5l7 2.5m11-10-7.8 18L10 13m11-10L10 13"/></svg>',
   download: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M11 3h2v10.2l3.6-3.6 1.4 1.4-6 6-6-6 1.4-1.4 3.6 3.6zM4 19h16v2H4z"/></svg>',
   play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>',
@@ -1528,6 +1531,7 @@ async function openTitle(key, season) {
       <div class="nf-actions">
         ${listAction(t.key)}
         ${profiles.length > 1 ? iconAction(`data-recommend="${esc(t.key)}"`, ICONS.send, "המלצה") : ""}
+        ${iconAction(`data-fix="${esc(t.key)}"`, ICONS.fix, "כפילות?")}
         ${chosen ? iconAction(`data-dl-season="${chosen.season}"`, ICONS.download, `${dlSummary?.jellyfin ? "לספרייה" : "הורד"}<br>עונה ${chosen.season}`) : ""}
       </div>`;
   if (t.collection?.titles?.length > 1) {
@@ -1573,6 +1577,7 @@ async function openTitle(key, season) {
   if (t.kind === "movie" && t.versions.length > 1) body += `<div class="nf-panel" data-panel="versions" hidden>${versionButtons(t.versions)}</div>`;
   body += `</div>`;
   $("#titleBody").innerHTML = body;
+  openedTitle = t;
   document.querySelectorAll("#titleBody .ep-dl").forEach((b) => (b.innerHTML = dlIcon(b.dataset.dl)));
   if (first === "like" && tabs.length > 1) showTab("versions"); // A movie opens on its copies until similar titles arrive.
   loadLikeThis(t.key);
@@ -1624,6 +1629,84 @@ async function loadLikeThis(key) {
   const tab = $('#titleBody .nf-tab[data-tab="like"]');
   if (tab) tab.hidden = false;
   if (!$("#titleBody .nf-tab.active:not([hidden])") || $("#titleBody .nf-tab.active")?.dataset.tab === "like") showTab("like");
+}
+
+/* Anyone can correct the library, for everyone: two titles that are one, or episodes that
+   ended up in a show they are not part of. */
+let openedTitle = null;
+function titleVideos(t) {
+  const out = [];
+  if (t.kind === "series") {
+    for (const s of t.seasons) for (const e of s.episodes) for (const v of e.versions) out.push({ v, label: `עונה ${s.season} · פרק ${e.episode}`, season: s.season });
+  } else (t.versions || []).forEach((v, i) => out.push({ v, label: `עותק ${i + 1}` }));
+  (t.extras || []).forEach((v) => out.push({ v, label: "קובץ נוסף" }));
+  return out;
+}
+
+async function fixPicker(key) {
+  const old = $("#fixPicker");
+  if (old) return old.remove();
+  const t = openedTitle;
+  if (!t || t.key !== key) return;
+  const box = document.createElement("div");
+  box.id = "fixPicker";
+  box.className = "recommend-picker fix-picker";
+  const videos = titleVideos(t);
+  box.innerHTML = `
+    <h3>זה אותו כותר כמו…</h3>
+    <p class="small">מופיע פעמיים בספרייה? חפשו את הכפילות ובחרו בה, והשניים יהפכו לאחד אצל כולם.</p>
+    <input type="search" class="fix-find" placeholder="שם הכפילות" autocomplete="off">
+    <ul class="fix-results"></ul>
+    ${videos.length > 1 ? `<h3>לא שייך לכאן</h3>
+    <p class="small">סמנו פרקים או קבצים שהגיעו לכאן בטעות. הם יעברו לכותר משלהם.</p>
+    <ul class="fix-videos">${videos
+      .map(({ v, label }) => `<li><label><input type="checkbox" value="${esc(v.id)}"> <span>${esc(label)}</span>
+        <span class="small" dir="auto">${esc([v.file_name || v.name || "", v.chat].filter(Boolean).join(" · "))}</span></label></li>`)
+      .join("")}</ul>
+    <button type="button" class="btn fix-apart" disabled>הוצא את המסומנים</button>` : ""}
+    <button type="button" class="link-button fix-undo">ביטול כל התיקונים בכותר הזה</button>`;
+  $("#titleBody .nf-actions").after(box);
+  let shelf = null;
+  const results = box.querySelector(".fix-results");
+  const send = async (body, done) => {
+    try {
+      const r = await api("/api/fixes", { method: "POST", body: JSON.stringify(body) });
+      toast(done);
+      current.titles = current.titles.filter((x) => x.key !== t.key);
+      box.remove();
+      openTitle(r.key || t.key);
+    } catch (error) {
+      toast(error.message.includes("400") ? "אי אפשר לאחד סרט עם סדרה, או להוציא את כל הקבצים." : "התיקון לא נשמר. נסו שוב.");
+    }
+  };
+  box.querySelector(".fix-find").oninput = async (event) => {
+    const q = event.target.value.trim().toLowerCase();
+    if (q.length < 2) return (results.innerHTML = "");
+    shelf = shelf || (await api("/api/browse").catch(() => ({ titles: [] }))).titles;
+    const hits = shelf
+      .filter((x) => x.key !== t.key && x.kind === t.kind)
+      .filter((x) => [x.title, x.meta?.name, x.meta?.original].some((n) => (n || "").toLowerCase().includes(q)))
+      .slice(0, 8);
+    results.innerHTML = hits.length
+      ? hits.map((x) => `<li><button type="button" data-join="${esc(x.key)}">${esc(x.meta?.name || x.title)} <span class="small">${esc(String(x.meta?.year || x.year || ""))} · ${x.count || ""} קבצים</span></button></li>`).join("")
+      : `<li class="small">לא נמצא ${t.kind === "series" ? "סדרה" : "סרט"} בשם הזה</li>`;
+  };
+  box.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const join = event.target.closest("[data-join]");
+    if (join && confirm(`לאחד את "${t.meta?.name || t.title}" עם "${join.textContent.trim().split("  ")[0]}"?`)) {
+      send({ join: [t.key, join.dataset.join] }, "אוחדו לכותר אחד ✓");
+    } else if (event.target.closest(".fix-apart")) {
+      const ids = [...box.querySelectorAll(".fix-videos input:checked")].map((i) => i.value);
+      if (ids.length) send({ apart: ids, key: t.key }, `הוצאו ${ids.length} קבצים ✓`);
+    } else if (event.target.closest(".fix-undo") && confirm("לבטל את כל התיקונים שנעשו בכותר הזה?")) {
+      send({ undo: t.key }, "התיקונים בוטלו");
+    }
+  });
+  box.addEventListener("change", () => {
+    const b = box.querySelector(".fix-apart");
+    if (b) b.disabled = !box.querySelector(".fix-videos input:checked");
+  });
 }
 
 /* One profile recommends a title to another: it waits on their home page. */
@@ -2188,7 +2271,7 @@ $("#profiles").addEventListener("click", (event) => {
 
 document.addEventListener("click", (event) => {
   const el = event.target.closest(
-    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-stop],[data-phone-retry],[data-reconnect],[data-to-phone],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close],[data-recommend],[data-dismiss]"
+    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-stop],[data-phone-retry],[data-reconnect],[data-to-phone],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close],[data-recommend],[data-fix],[data-dismiss]"
   );
   if (!el) {
     if (event.target === $("#titleModal")) closeTitle();
@@ -2253,6 +2336,7 @@ document.addEventListener("click", (event) => {
   else if (d.resume) playVideo(d.resume);
   else if (d.mylist) toggleMyList(d.mylist);
   else if (d.recommend) recommendPicker(d.recommend);
+  else if (d.fix) fixPicker(d.fix);
   else if (d.dismiss) {
     api("/api/recommend/dismiss", { method: "POST", body: JSON.stringify({ key: d.dismiss }) }).catch(() => {});
     const card = el.closest(".card");

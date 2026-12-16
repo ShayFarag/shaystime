@@ -101,6 +101,8 @@ class State:
 state = State(DATA / "state.json")
 meta = Metadata(DATA / "metadata.json", os.environ.get("TMDB_API_KEY") or state.data.get("tmdb_key"))
 catalog = Catalog(DATA / "library.db")
+catalog.apart = state.data.setdefault("fixes", {}).setdefault("apart", {})
+catalog.joined = state.data["fixes"].setdefault("joined", {})
 found = Found(DATA / "searches.json")
 telegram: Telegram | None = None
 downloads = Downloads(DATA / "downloads", state, lambda: telegram,
@@ -201,7 +203,7 @@ refreshing: set[str] = set()  # Searches being asked of the chats again in the b
 async def refresh_search(query: str):
     """Ask the chats again for a remembered search, so the next visit has what is new."""
     try:
-        found.put(query, await telegram.search(query), bots=False)
+        found.put(query, await search_chats(query, await other_names(query)), bots=False)
     except Exception as error:
         print(f"Could not refresh the search {query!r}: {error!r}")
     finally:
@@ -236,20 +238,48 @@ async def ids_by_name(query: str) -> set:
     return out
 
 
-async def titles_for(query: str, videos: list[dict]) -> list[dict]:
+async def other_names(query: str) -> list[str]:
+    """The English names of a search typed in Hebrew; never holds a search up for long."""
+    try:
+        return await asyncio.wait_for(meta.other_names(query), 5)
+    except Exception:
+        return []
+
+
+def unique(videos: list[dict]) -> list[dict]:
+    seen, out = set(), []
+    for v in videos:
+        if v["id"] not in seen:
+            seen.add(v["id"])
+            out.append(v)
+    return out
+
+
+async def search_chats(query: str, names: list[str]) -> list[dict]:
+    """The chats searched for what was typed and for its English names."""
+    found_lists = await asyncio.gather(*(telegram.search(q) for q in [query, *names]), return_exceptions=True)
+    if isinstance(found_lists[0], BaseException):
+        raise found_lists[0]
+    return unique([v for r in found_lists if not isinstance(r, BaseException) for v in r])
+
+
+async def titles_for(query: str, videos: list[dict], names: list[str] | None = None) -> list[dict]:
+    names = names if names is not None else await other_names(query)
+    asked = [query, *names]
     # The library's own videos of this name too: Telegram's search returns only some of them.
-    ids = {v["id"] for v in videos}
-    local = await asyncio.get_running_loop().run_in_executor(None, catalog.matching, query)
-    videos = videos + [v for v in local if v["id"] not in ids]
+    loop = asyncio.get_running_loop()
+    for q in asked:
+        videos = unique(videos + await loop.run_in_executor(None, catalog.matching, q))
     # Telegram also finds a word anywhere in a long post ("from the makers of Spider-Man").
-    videos = [dict(v) for v in videos if relevant(query, v)]
+    videos = [dict(v) for v in videos if any(relevant(q, v) for q in asked)]
     # Titles whose Hebrew or original name matches, though their files are named otherwise:
     # "ספיידרמן" finds Spider-Man.1994.S01E01.avi, "פרוזן" finds Frozen.2013.mkv.
     have = {v["id"] for v in videos}
-    for vid in await ids_by_name(query):
-        if vid not in have and vid in catalog.videos:
-            videos.append(dict(catalog.videos[vid]))
-            have.add(vid)
+    for q in asked:
+        for vid in await ids_by_name(q):
+            if vid not in have and vid in catalog.videos:
+                videos.append(dict(catalog.videos[vid]))
+                have.add(vid)
     groups = group_results(videos)
     await enrich(groups)
     return merge_same_titles(videos, groups)
@@ -269,28 +299,32 @@ async def search(request: Request, q: str, bots: int = 0):
         me["recent"] = [query] + recent[:19]
         state.save()
     known = found.get(query)
+    names = await other_names(query)
     if known and not bots:
         if telegram.connected() and found.stale(query) and query.lower() not in refreshing:
             refreshing.add(query.lower())
             asyncio.create_task(refresh_search(query))
         more = bool(telegram.bots) and not known.get("bots") and telegram.connected()
-        titles = await titles_for(query, known["videos"])
+        titles = await titles_for(query, known["videos"], names)
         maybe = None if titles or more else await did_you_mean(query)
         return {"query": query, "titles": titles, "more": more, "remembered": True, "maybe": maybe}
     if not telegram.connected():
-        local = await titles_for(query, [])
+        local = await titles_for(query, [], names)
         if local:
             return {"query": query, "titles": local, "more": False, "remembered": True}
         return JSONResponse({"error": "offline"}, status_code=503)
     if bots and telegram.bots:
-        chats = known["videos"] if known else await telegram.search(query)
+        chats = known["videos"] if known else await search_chats(query, names)
         chats = [v for v in chats if not str(v["id"]).startswith("bot~")]
-        videos = chats + await telegram.bots.search(query)
+        from_bots = await asyncio.gather(*(telegram.bots.search(q) for q in [query, *names[:1]]), return_exceptions=True)
+        if isinstance(from_bots[0], BaseException):
+            raise from_bots[0]
+        videos = unique(chats + [v for r in from_bots if not isinstance(r, BaseException) for v in r])
         found.put(query, videos, bots=True)
     else:
-        videos = await telegram.search(query)
+        videos = await search_chats(query, names)
         found.put(query, videos, bots=False)
-    titles = await titles_for(query, videos)
+    titles = await titles_for(query, videos, names)
     more = bool(telegram.bots) and not bots
     return {"query": query, "titles": titles, "more": more, "maybe": None if titles or more else await did_you_mean(query)}
 
@@ -383,19 +417,46 @@ async def find_posters(titles: list[dict]):
     await enrich(titles, limit=len(titles))
 
 
+def keys_of(titles: list[dict]) -> dict:
+    """Each title by its key, and by the keys it had before it was merged with its duplicates."""
+    by_key = {}
+    for t in titles:
+        for alias in t.get("aliases") or []:
+            by_key.setdefault(alias, t)
+    by_key.update({t["key"]: t for t in titles})
+    return by_key
+
+
+def library_title(key: str, name: str = ""):
+    """The library's title for a key saved earlier (in a list, a link, a search), even if the
+    library has since renamed or merged it."""
+    by_key = library_cache.get("by_key") or {}
+    if key in by_key:
+        return by_key[key]
+    base = key.split("~")[0]
+    kind = "movie" if key.endswith("~movie") else None
+    for k in (base, title_key(name) if name else ""):
+        t = by_key.get(k)
+        if t and (kind is None or t["kind"] == kind):
+            return t
+    return None
+
+
 def _make_titles(version) -> None:
     titles = catalog.titles()
     for t in titles:
-        t["meta"] = meta.cached(t["title"], t["kind"], t["year"])[1]
+        # A video marked as not part of its title is not that title either.
+        t["meta"] = None if "~apart" in t["key"] else meta.cached(t["title"], t["kind"], t["year"])[1]
     titles = catalog.merged(titles)
     for t in titles:
-        t["meta"] = t.get("meta") or meta.cached(t["title"], t["kind"], t["year"])[1]
+        if "~apart" not in t["key"]:
+            t["meta"] = t.get("meta") or meta.cached(t["title"], t["kind"], t["year"])[1]
         try:
             t["tags"] = categories.tags_for(t)
         except Exception:  # One odd title must not keep the whole library from showing.
             t["tags"] = []
     library_cache.update(
-        version=version, made=time.time(), titles=titles, by_key={t["key"]: t for t in titles},
+        version=version, made=time.time(), titles=titles, by_key=keys_of(titles),
         shelves=categories.shelves(titles),
     )
 
@@ -622,12 +683,17 @@ async def marvel(order: str = "story"):
 
 
 @app.get("/api/title")
-async def one_title(key: str):
+async def one_title(key: str, name: str = ""):
     """A whole title (seasons, episodes, versions), from the library or an earlier search."""
     await library_titles()
-    title = library_cache["by_key"].get(key)
+    title = library_title(key, name)
     if title is None:
         title = next((t for t in (await found_titles())["titles"] if t["key"] == key), None)
+        # A search found it, but the library has the same show (by its metadata) in full.
+        ident = ((title or {}).get("meta") or {}).get("id")
+        if ident:
+            title = next((t for t in library_cache["titles"]
+                          if (t.get("meta") or {}).get("id") == ident and t["kind"] == title["kind"]), title)
     if title is None:
         raise HTTPException(404)
     collection = ((title.get("meta") or {}).get("collection") or {}).get("id")
@@ -988,9 +1054,82 @@ async def delete_profile(request: Request, pid: str):
     return {"profiles": state.data["profiles"]}
 
 
+@app.post("/api/fixes")
+async def fix_titles(request: Request):
+    """Corrections anyone watching can make, for everyone:
+    {"join": [key, other]}  the two are one title;
+    {"apart": [video ids], "key": key}  these videos are not part of that title;
+    {"undo": key}  forget the corrections made to that title."""
+    body = await request.json()
+    await library_titles()
+    fixes = state.data["fixes"]
+    if body.get("join"):
+        key, other = (str(k) for k in body["join"][:2])
+        a, b = library_title(key), library_title(other)
+        if not a or not b or a["key"] == b["key"]:
+            raise HTTPException(400)
+        if a["kind"] != b["kind"]:
+            return JSONResponse({"error": "kind"}, status_code=400)
+        fixes["joined"][a["key"]] = b["key"]
+        # Videos once marked apart from either are part of it again.
+        for vid in [v for v, k in fixes["apart"].items() if k in (a["key"], b["key"])]:
+            del fixes["apart"][vid]
+    elif body.get("apart"):
+        t = library_title(str(body.get("key") or ""))
+        if not t:
+            raise HTTPException(404)
+        mine: set = set()
+        video_ids(t, mine)
+        wanted = [str(v) for v in body["apart"] if str(v) in mine]
+        if not wanted or len(wanted) >= len(mine):
+            return JSONResponse({"error": "all"}, status_code=400)
+        for vid in wanted:
+            fixes["apart"][vid] = t["key"]
+    elif body.get("undo"):
+        t = library_title(str(body["undo"]))
+        keys = {str(body["undo"])} | ({t["key"], *(t.get("aliases") or [])} if t else set())
+        fixes["joined"] = {k: v for k, v in fixes["joined"].items() if k not in keys and v not in keys}
+        catalog.joined = fixes["joined"]
+        for vid in [v for v, k in fixes["apart"].items() if k in keys]:
+            del fixes["apart"][vid]
+    else:
+        raise HTTPException(400)
+    state.save()
+    catalog.version += 1
+    await _rebuild_titles()
+    t = library_title(str((body.get("join") or [None, None])[1] or body.get("key") or body.get("undo") or ""))
+    return {"ok": True, "key": t["key"] if t else None}
+
+
+def refresh_mylist(me: dict) -> bool:
+    """Titles saved in the list under a key the library has since changed (merging duplicates,
+    a better name) now point to the title as the library has it. Returns whether any changed."""
+    changed = False
+    seen = set()
+    fresh = []
+    for m in me.get("mylist") or []:
+        t = library_title(m["key"], m.get("title") or "")
+        if t and t["key"] != m["key"]:
+            known = (me.get("episodes_known") or {}).pop(m["key"], None)
+            if known is not None:
+                me["episodes_known"].setdefault(t["key"], known)
+            m = {**m, "key": t["key"]}
+            changed = True
+        if m["key"] in seen:
+            changed = True
+            continue
+        seen.add(m["key"])
+        fresh.append(m)
+    if changed:
+        me["mylist"] = fresh
+    return changed
+
+
 @app.get("/api/home")
 async def home(request: Request):
     me = state.person(request)
+    if refresh_mylist(me):
+        state.save()
     progress = sorted(me["progress"].values(), key=lambda p: p["updated"], reverse=True)
     return {
         "continue": continue_watching(progress),
@@ -1173,7 +1312,7 @@ async def toggle_mylist(request: Request):
         )
         added = True
         # What the show has now is not news; from here on, every new episode is.
-        title = (library_cache.get("by_key") or {}).get(key)
+        title = library_title(key)
         if title and title.get("kind") == "series":
             me.setdefault("episodes_known", {})[key] = sorted(news.episodes_of(title))
     state.save()
