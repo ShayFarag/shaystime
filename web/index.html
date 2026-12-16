@@ -68,6 +68,7 @@
       <div class="player-bar">
         <button class="p-round" id="playerBack" aria-label="חזרה"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8.6 4.6 7.2 6l6 6-6 6 1.4 1.4 7.4-7.4z"/></svg></button>
         <div class="player-title" id="playerTitle"></div>
+        <button class="together-pill" id="togetherPill" hidden></button>
         <button class="p-round" id="playerAirplay" aria-label="AirPlay" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 4h18v12h-4l-1.6-2H19V6H5v8h2.6L6 16H3zm9 9 6 7H6z"/></svg></button>
       </div>
       <div class="player-center">
@@ -83,6 +84,7 @@
         </div>
         <div class="p-actions">
           <button class="p-act" id="playerNext" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5 5v14l9-7zm10 0h3v14h-3z"/></svg><span>הפרק הבא</span></button>
+          <button class="p-act" id="playerTogether"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 11a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7zm7.5 0a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM2 19.5C2 16 5.1 13.5 9 13.5s7 2.5 7 6V20H2zm15.5.5v-.5c0-1.9-.7-3.6-1.9-4.9 3.3-.4 6.4 1.4 6.4 4.6v.8z"/></svg><span>צופים ביחד</span></button>
           <button class="p-act" id="playerPip" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M3 5h18v14H3z"/><path fill="currentColor" d="M12 12h7v5h-7z"/></svg><span>חלון צף</span></button>
           <button class="p-act" id="playerExternal"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M14 4h6v6m0-6-9 9M18 14v6H4V6h6"/></svg><span>נגן אחר</span></button>
           <button class="p-act" id="playerFull"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg><span>מסך מלא</span></button>
@@ -127,6 +129,7 @@
   </div>
 
   <div class="toast" id="toast" role="status" hidden></div>
+  <script src="/updates.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

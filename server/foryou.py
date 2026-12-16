@@ -11,7 +11,7 @@ import time
 
 from .parse import compact
 
-WATCHED, FINISHED, SAVED, SEARCHED = 3.0, 4.0, 2.0, 1.5
+WATCHED, FINISHED, SAVED, SEARCHED, LIKED = 3.0, 4.0, 2.0, 1.5, 5.0
 HALF_LIFE_DAYS = 45  # A choice made 45 days ago counts half as much as one made today.
 
 
@@ -47,6 +47,9 @@ def chosen(person: dict, by_key: dict, now: float | None = None) -> dict[str, fl
     for m in person.get("mylist") or []:
         if m.get("key") in by_key:
             picks[m["key"]] = picks.get(m["key"], 0) + SAVED
+    for key, vote in (person.get("rated") or {}).items():
+        if key in by_key and vote > 0:
+            picks[key] = picks.get(key, 0) + LIKED
     searches = [compact(q) for q in (person.get("recent") or [])[:10]]
     searches = [q for q in searches if len(q) >= 3]
     if searches:
@@ -54,7 +57,15 @@ def chosen(person: dict, by_key: dict, now: float | None = None) -> dict[str, fl
             names = [compact(n) for n in (t.get("title"), (t.get("meta") or {}).get("name")) if n]
             if any(q in n or n in q for q in searches for n in names if len(n) >= 3):
                 picks[key] = picks.get(key, 0) + SEARCHED
+    # "Not for me" says more than anything watched: such a title is no pick at all.
+    for key, vote in (person.get("rated") or {}).items():
+        if vote < 0:
+            picks.pop(key, None)
     return picks
+
+
+def disliked(person: dict) -> set[str]:
+    return {k for k, v in (person.get("rated") or {}).items() if v < 0}
 
 
 def taste(picks: dict[str, float], by_key: dict) -> dict[str, float]:
@@ -93,11 +104,17 @@ def for_you(person: dict, titles: list[dict], limit: int = 20) -> list[str]:
         for rank, rid in enumerate((by_key[key].get("meta") or {}).get("related") or []):
             liked_with[rid] = liked_with.get(rid, 0) + weight * (1 - rank / 40)
     top = max(weights.values() or [1]) or 1
+    # What is like the titles marked "not for me" goes down.
+    no = disliked(person)
+    against = taste({k: 1.0 for k in no if k in by_key}, by_key)
+    top_against = max(against.values() or [1]) or 1
     scored = []
     for t in titles:
-        if t["key"] in picks:
+        if t["key"] in picks or t["key"] in no:
             continue
         s = _score(t, weights) / top + 0.6 * liked_with.get((t.get("meta") or {}).get("id"), 0)
+        if against:
+            s -= 0.5 * _score(t, against) / top_against
         if s > 0.25:
             scored.append((s, t["key"]))
     scored.sort(key=lambda x: -x[0])
@@ -179,7 +196,8 @@ def like(title: dict, titles: list[dict], limit: int = 12, skip: set | None = No
 def last_watched(person: dict, by_key: dict) -> str | None:
     """The title watched most recently that is still in the library."""
     progress = sorted((person.get("progress") or {}).values(), key=lambda p: p.get("updated", 0), reverse=True)
+    no = disliked(person)
     for p in progress:
-        if p.get("key") in by_key:
+        if p.get("key") in by_key and p["key"] not in no:
             return p["key"]
     return None

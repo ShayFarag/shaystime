@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import threading
 
 import asyncio
@@ -26,6 +27,8 @@ from . import categories
 from . import tvlibrary
 from . import foryou
 from . import news
+from . import health
+from .backup import Backups
 from . import spelling
 from .bots import BUILTIN_BOTS, SearchBots
 from .found import Found
@@ -108,6 +111,7 @@ catalog.joined = state.data["fixes"].setdefault("joined", {})
 catalog.episodes = state.data["fixes"].setdefault("episodes", {})
 catalog.together = state.data["fixes"].setdefault("together", {})
 catalog.collections = state.data["fixes"].setdefault("collections", {})
+catalog.hidden = state.data["fixes"].setdefault("hidden", {})
 found = Found(DATA / "searches.json")
 telegram: Telegram | None = None
 downloads = Downloads(DATA / "downloads", state, lambda: telegram,
@@ -116,6 +120,53 @@ downloads = Downloads(DATA / "downloads", state, lambda: telegram,
 invites = Invites(state, lambda: telegram)
 transcoder = Transcoder(DATA / "converting")
 push = news.Push(DATA)
+backups = Backups(state, DATA / "backups", lambda: downloads.settings.get("folder") or None)
+library_read_at = {"at": time.time()}
+
+
+async def tell_shay(title: str, text: str):
+    """A message to Shay: in Telegram's Saved Messages, and a banner on his phones."""
+    if telegram and telegram.connected():
+        try:
+            await telegram.tell_owner(f"{title}\n{text}")
+        except Exception as error:
+            print(f"Could not write to Telegram: {error!r}")
+    owner = (state.data.get("profiles") or [{"id": "p1"}])[0]["id"]
+    await push_to(owner, {"title": title, "body": text, "url": "/#/settings", "tag": "health"})
+
+
+watch = health.Watch(tell_shay)
+
+
+def problems_now() -> set[str]:
+    seen = set()
+    if not (telegram and telegram.connected()):
+        seen.add("telegram")
+    elif time.time() - library_read_at["at"] > 3 * 3600:
+        seen.add("library")
+    try:
+        if shutil.disk_usage(DATA).free < 3 * 1024 ** 3:
+            seen.add("disk")
+    except OSError:
+        pass
+    folder = downloads.settings.get("folder")
+    if folder and not downloads.folder_available(Path(folder)):
+        seen.add("downloads_disk")
+    return seen
+
+
+async def keep_watch():
+    """Every minute: today's backup, and whether anything is stuck."""
+    while True:
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, backups.make)
+        except Exception as error:
+            print(f"Could not make today's backup: {error!r}")
+        try:
+            await watch.check(problems_now())
+        except Exception as error:
+            print(f"Could not check the app's health: {error!r}")
+        await asyncio.sleep(60)
 
 
 @asynccontextmanager
@@ -143,6 +194,7 @@ async def lifespan(app: FastAPI):
         print("No connection to Telegram right now; downloaded videos still play. Trying again shortly.")
     connector = asyncio.create_task(telegram.keep_connected(downloads.retry_waiting))
     browser = asyncio.create_task(keep_catalog_fresh())
+    watcher = asyncio.create_task(keep_watch())
     downloads.start()
     if not transcoder.available:
         print("ffmpeg was not found: AVI and MKV files will open only in another player.")
@@ -150,6 +202,7 @@ async def lifespan(app: FastAPI):
     transcoder.stop_all()
     connector.cancel()
     browser.cancel()
+    watcher.cancel()
     await downloads.stop()
     meta.save()
     await meta.close()
@@ -173,7 +226,7 @@ async def bad_request_or_bug(request: Request, error: Exception):
 @app.middleware("http")
 async def require_pin(request: Request, call_next):
     path = request.url.path
-    if PIN and (path.startswith("/api/") or path.startswith(("/stream/", "/thumb/", "/poster/", "/avatars/", "/hls/", "/play/", "/chatpic/"))):
+    if PIN and (path.startswith("/api/") or path.startswith(("/stream/", "/thumb/", "/poster/", "/userposter/", "/avatars/", "/hls/", "/play/", "/chatpic/"))):
         token = request.cookies.get("tf") or request.query_params.get("t")
         if path != "/api/pin" and not (token and secrets.compare_digest(token, PIN_TOKEN)):
             return JSONResponse({"error": "pin"}, status_code=401)
@@ -290,7 +343,7 @@ async def titles_for(query: str, videos: list[dict], names: list[str] | None = N
     for q in asked:
         videos = unique(videos + await loop.run_in_executor(None, catalog.matching, q))
     # Telegram also finds a word anywhere in a long post ("from the makers of Spider-Man").
-    videos = [catalog.corrected(dict(v)) for v in videos if any(relevant(q, v) for q in asked)]
+    videos = [catalog.corrected(dict(v)) for v in videos if v["id"] not in catalog.hidden and any(relevant(q, v) for q in asked)]
     # Titles whose Hebrew or original name matches, though their files are named otherwise:
     # "ספיידרמן" finds Spider-Man.1994.S01E01.avi, "פרוזן" finds Frozen.2013.mkv.
     have = {v["id"] for v in videos}
@@ -359,7 +412,7 @@ async def did_you_mean(query: str) -> str | None:
 async def found_titles():
     """Every title found by earlier searches, for the suggestions while typing."""
     if found_cache["version"] != found.version:
-        videos = [{**v, "key": title_key(v["title"])} for v in found.videos()]
+        videos = [{**v, "key": title_key(v["title"])} for v in found.videos() if v["id"] not in catalog.hidden]
         groups = group_results(videos)
         for group in groups:
             group["meta"] = meta.cached(group["title"], group["kind"], group.get("year"))[1]
@@ -378,6 +431,7 @@ async def keep_catalog_fresh():
             undescribed = 0
             try:
                 await catalog.scan(telegram)
+                library_read_at["at"] = time.time()
                 undescribed = await describe_library()
             except Exception as error:  # Never let the library stop the app; try again later.
                 print(f"The library could not be updated now: {error!r}")
@@ -487,6 +541,12 @@ def _make_titles(version) -> None:
             t["tags"] = categories.tags_for(t)
         except Exception:  # One odd title must not keep the whole library from showing.
             t["tags"] = []
+    posters = state.data["fixes"].get("posters") or {}
+    if posters:
+        for t in titles:
+            mine = next((posters[v] for v in video_ids(t, set()) if v in posters), None)
+            if mine:
+                t["meta"] = {**(t.get("meta") or {}), "poster": mine["url"], "own_poster": True}
     collections = catalog.collections
     if collections:
         for t in titles:
@@ -679,7 +739,7 @@ def personal_rows(person: dict, titles: list[dict], guesses: bool = True) -> lis
         last = foryou.last_watched(person, by_key)
         if last:
             seen_keys = {p.get("key") for p in (person.get("progress") or {}).values()}
-            similar = foryou.like(by_key[last], titles, skip=seen_keys)
+            similar = foryou.like(by_key[last], titles, skip=seen_keys | foryou.disliked(person))
             if len(similar) >= 4:
                 name = (by_key[last].get("meta") or {}).get("name") or by_key[last]["title"]
                 rows.append({"name": f"כי צפית ב{name}", "keys": similar})
@@ -803,10 +863,10 @@ async def kind_page(request: Request, kind: str):
         by_key = {t["key"]: t for t in titles}
         add("מומלץ בשבילך", [by_key[k] for k in picks if k in by_key], keep_order=True)
         last = next((p.get("key") for p in sorted((person.get("progress") or {}).values(), key=lambda p: -p.get("updated", 0))
-                     if p.get("key") in by_key), None)
+                     if p.get("key") in by_key and p.get("key") not in foryou.disliked(person)), None)
         if last:
             seen_keys = {p.get("key") for p in (person.get("progress") or {}).values()}
-            similar = [by_key[k] for k in foryou.like(by_key[last], titles, skip=seen_keys)]
+            similar = [by_key[k] for k in foryou.like(by_key[last], titles, skip=seen_keys | foryou.disliked(person))]
             name = (by_key[last].get("meta") or {}).get("name") or by_key[last]["title"]
             add(f"כי צפית ב{name}", similar, keep_order=True)
     except Exception as error:  # Never let a guess break the page.
@@ -1073,6 +1133,42 @@ async def is_owner(request: Request) -> bool:
     if not owner_cache["login"] or time.time() - float(owner_cache["at"]) > 3600:
         owner_cache.update(login=await invite_owner_login(), at=time.time())
     return bool(owner_cache["login"]) and login == owner_cache["login"]
+
+
+async def may_restore(request: Request) -> bool:
+    """Shay (by his Tailscale account), or someone at the Mac itself (localhost, no proxy)."""
+    client = request.client.host if request.client else ""
+    if client in ("127.0.0.1", "::1") and not request.headers.get("tailscale-user-login"):
+        return True
+    return await is_owner(request)
+
+
+@app.get("/api/backups")
+async def list_backups(request: Request):
+    items = await asyncio.get_running_loop().run_in_executor(None, backups.list)
+    return {"backups": items, "may_restore": await may_restore(request),
+            "problems": watch.problems()}
+
+
+@app.post("/api/backups")
+async def backup_now():
+    name = await asyncio.get_running_loop().run_in_executor(None, lambda: backups.make("manual"))
+    if not name:
+        return JSONResponse({"error": "failed"}, status_code=500)
+    return {"ok": True, "name": name}
+
+
+@app.post("/api/backups/restore")
+async def restore_backup(request: Request):
+    if not await may_restore(request):
+        raise HTTPException(403)
+    name = str((await request.json()).get("name") or "")
+    if not await asyncio.get_running_loop().run_in_executor(None, backups.restore, name):
+        raise HTTPException(404)
+    catalog.version += 1
+    library_cache["version"] = None  # Corrections as they were then.
+    await _rebuild_titles()
+    return {"ok": True}
 
 
 async def invite_owner_login() -> str:
@@ -1354,6 +1450,68 @@ async def edit_profile(request: Request, pid: str):
     return {"profiles": state.data["profiles"]}
 
 
+POSTERS = DATA / "posters"
+POSTER_NAME = re.compile(r"^[0-9a-f]{16}\.jpg$")
+MAX_POSTER = 900_000
+
+
+@app.post("/api/poster")
+async def set_poster(request: Request):
+    """A picture for a title that has none (or a better one): {key, picture: JPEG data URL}.
+    {key, picture: null} puts the found poster back. Kept by video, so it stays when titles merge."""
+    body = await request.json()
+    state.person(request)
+    await library_titles()
+    t = library_title(str(body.get("key") or ""))
+    if not t:
+        await _rebuild_titles()
+        t = library_title(str(body.get("key") or ""))
+    # A title found only by searching is not in the library's list: its videos come with it.
+    vids = sorted(video_ids(t, set())) if t else [str(v)[:80] for v in (body.get("videos") or [])[:400] if v]
+    if not vids:
+        raise HTTPException(404)
+    posters = state.data["fixes"].setdefault("posters", {})
+    picture = body.get("picture")
+    if picture:
+        data = str(picture)
+        prefix = "data:image/jpeg;base64,"
+        if not data.startswith(prefix) or len(data) > MAX_POSTER * 4 // 3 + 64:
+            raise HTTPException(400, "picture")
+        try:
+            raw = base64.b64decode(data[len(prefix):], validate=True)
+        except ValueError:
+            raise HTTPException(400, "picture")
+        if not raw.startswith(b"\xff\xd8") or len(raw) > MAX_POSTER:
+            raise HTTPException(400, "picture")
+        name = hashlib.sha256(raw).hexdigest()[:16] + ".jpg"
+        POSTERS.mkdir(parents=True, exist_ok=True)
+        path = POSTERS / name
+        if not path.exists():
+            tmp = path.with_name(name + f".{os.getpid()}-{time.monotonic_ns()}.tmp")
+            tmp.write_bytes(raw)
+            os.replace(tmp, path)
+        for vid in vids:
+            posters[vid] = {"url": f"/userposter/{name}", "at": time.time()}
+    else:
+        for vid in vids:
+            posters.pop(vid, None)
+    state.save()
+    catalog.version += 1
+    found_cache["version"] = None
+    await _rebuild_titles()
+    by_video = library_cache.get("by_video") or {}
+    again = library_title(by_video.get(vids[0], "")) if vids else None
+    return {"ok": True, "key": again["key"] if again else str(body.get("key") or ""),
+            "poster": ((again or {}).get("meta") or {}).get("poster")}
+
+
+@app.get("/userposter/{name}")
+async def user_poster(name: str):
+    if not POSTER_NAME.match(name) or not (POSTERS / name).is_file():
+        raise HTTPException(404)
+    return FileResponse(POSTERS / name, media_type="image/jpeg", headers={"Cache-Control": "max-age=31536000"})
+
+
 @app.get("/avatars/{name}")
 async def avatar_picture(name: str):
     pid = name[:-4] if name.endswith(".jpg") else ""
@@ -1395,6 +1553,16 @@ def picked_titles(body: dict, field: str) -> list[dict]:
     return list(out.values())
 
 
+@app.get("/api/hidden")
+async def hidden_titles():
+    """What was hidden as "not a movie or a show", to bring back."""
+    groups: dict[str, dict] = {}
+    for vid, h in catalog.hidden.items():
+        g = groups.setdefault(h.get("mark") or vid, {"mark": h.get("mark") or vid, "name": h.get("name") or "", "at": h.get("at") or 0, "count": 0})
+        g["count"] += 1
+    return {"hidden": sorted(groups.values(), key=lambda g: -g["at"])}
+
+
 @app.post("/api/fixes")
 async def fix_titles(request: Request):
     """Corrections anyone watching can make, for everyone:
@@ -1403,7 +1571,7 @@ async def fix_titles(request: Request):
     {"undo": key}  forget the corrections made to that title."""
     body = await request.json()
     await library_titles()
-    keys = [str(k) for field in ("join", "episodes", "collection") for k in (body.get(field) or [])[:60]]
+    keys = [str(k) for field in ("join", "episodes", "collection", "hide") for k in (body.get(field) or [])[:60]]
     if any(library_title(k) is None for k in keys):
         await _rebuild_titles()  # Chosen on a newer page than the list made last.
     fixes = state.data["fixes"]
@@ -1460,6 +1628,19 @@ async def fix_titles(request: Request):
             raise HTTPException(400)
         target = as_episodes(chosen, fixes)
         body = {**body, "key": target, "video": next(iter(video_ids(chosen[0], set())), None)}
+    elif body.get("hide"):
+        chosen = picked_titles(body, "hide")
+        if not chosen:
+            return JSONResponse({"error": "missing"}, status_code=400)
+        mark = f"h{int(time.time() * 1000)}"
+        for t in chosen:
+            name = (t.get("meta") or {}).get("name") or t.get("title") or t["key"]
+            for vid in video_ids(t, set()):
+                fixes["hidden"][vid] = {"mark": mark + t["key"][:40], "name": name, "at": time.time()}
+    elif body.get("unhide"):
+        wanted = str(body["unhide"])
+        for vid in [v for v, h in fixes["hidden"].items() if h.get("mark") == wanted or v == wanted]:
+            del fixes["hidden"][vid]
     elif body.get("apart"):
         t = library_title(str(body.get("key") or ""))
         if not t:
@@ -1488,6 +1669,7 @@ async def fix_titles(request: Request):
         raise HTTPException(400)
     state.save()
     catalog.version += 1
+    found_cache["version"] = None  # Searches made before see the corrections too.
     await _rebuild_titles()
     by_video = library_cache.get("by_video") or {}
     shown_in = next((by_video[v] for v in [body.get("video") or "", *(body.get("videos") or [])] if v in by_video), None)
@@ -1735,13 +1917,14 @@ async def dismiss_recommendation(request: Request):
 PREFS = {
     "player_skin": ("cinema", "capsule", "classic"),
     "accent": ("gold", "red", "blue", "purple", "green", "pink"),
+    "auto_dl": ("0", "1", "2", "3"),
     "autoplay": bool, "intro": bool, "pip": bool, "kids_only": bool, "show_top10": bool, "show_foryou": bool, "show_new": bool,
     "hide_tags": list,
 }
 
 
 def prefs_of(person: dict) -> dict:
-    return {"player_skin": "cinema", "accent": "gold", "autoplay": True, "intro": True, "pip": True, "kids_only": False,
+    return {"player_skin": "cinema", "accent": "gold", "autoplay": True, "intro": True, "pip": True, "auto_dl": "0", "kids_only": False,
             "show_top10": True, "show_foryou": True, "show_new": True, "hide_tags": [], **(person.get("prefs") or {})}
 
 
@@ -1810,6 +1993,177 @@ async def more_like(request: Request, key: str):
     titles = [by_key[k] for k in foryou.like(by_key[key], visible_titles(state.person(request), library_cache["titles"]))]
     want_posters(titles)
     return {"titles": [card(t) for t in titles]}
+
+
+@app.get("/api/upcoming")
+async def upcoming(request: Request):
+    """Episodes coming soon of the shows on this profile's list or being watched: from TMDB
+    (or TVmaze), soonest first."""
+    await library_titles()
+    by_key = library_cache.get("by_key") or {}
+    person = state.person(request)
+    keys = [m.get("key") for m in person.get("mylist") or []]
+    keys += [p.get("key") for p in sorted((person.get("progress") or {}).values(), key=lambda p: -p.get("updated", 0))]
+    shows, seen = [], set()
+    found = None
+    for k in keys:
+        t = by_key.get(k) or (library_title(k) if k else None)
+        if t is None and k:  # Saved from a search: not in the library's own list.
+            if found is None:
+                found = {x["key"]: x for x in (await found_titles())["titles"]}
+            t = found.get(k)
+        if not t or t["kind"] != "series" or t["key"] in seen:
+            continue
+        # The list made last may be older than the show's details: ask for them as they are now.
+        m = t.get("meta") or meta.cached(t["title"], t["kind"], t["year"])[1] or {}
+        if m.get("id") and m.get("on_air") is not False:
+            seen.add(t["key"])
+            shows.append({**t, "meta": m})
+    shows = shows[:40]
+    gate = asyncio.Semaphore(6)
+
+    async def one(t):
+        async with gate:
+            return t, await meta.upcoming(t["meta"]["id"])
+    answers = await asyncio.gather(*(one(t) for t in shows), return_exceptions=True)
+    today = time.strftime("%Y-%m-%d")
+    out = []
+    for a in answers:
+        if isinstance(a, BaseException) or not a[1] or a[1]["date"] < today:
+            continue
+        t, nxt = a
+        out.append({**card(t), "next": nxt})
+    out.sort(key=lambda x: x["next"]["date"])
+    want_posters([by_key[x["key"]] for x in out if x["key"] in by_key])
+    return {"titles": out}
+
+
+# ---------- watching together ----------
+# A room per shared viewing, with a four-digit code: what plays, where, and whether it plays.
+# Each device asks for the next change (waiting up to 25 seconds for one) and tells its own.
+rooms: dict[str, dict] = {}
+rooms_changed: dict = {"event": None}
+
+
+def _room_view(room: dict) -> dict:
+    now = time.time()
+    position = room["position"] + (now - room["at"] if room["playing"] else 0)
+    members = [m for m in room["members"].values() if now - m["seen"] < 45]
+    return {"code": room["code"], "id": room["id"], "info": room["info"], "playing": room["playing"],
+            "position": position, "version": room["version"], "by": room["by"],
+            "people": [m["name"] for m in members], "host": room["host"]}
+
+
+def _room_changed():
+    event = rooms_changed["event"]
+    if event:
+        event.set()
+    rooms_changed["event"] = asyncio.Event()
+
+
+def _member(room: dict, request: Request, client: str):
+    pid = state.profile_id(request)
+    name = next((p["name"] for p in state.data.get("profiles") or [] if p["id"] == pid), "")
+    fresh = client[:40] not in room["members"] or time.time() - room["members"][client[:40]]["seen"] > 45
+    room["members"][client[:40]] = {"name": name, "seen": time.time()}
+    return fresh
+
+
+@app.post("/api/together")
+async def together_start(request: Request):
+    body = await request.json()
+    vid = str(body.get("id") or "")
+    client = str(body.get("client") or "")
+    if not vid or not client:
+        raise HTTPException(400)
+    for code in [c for c, r in rooms.items() if time.time() - r["touched"] > 6 * 3600]:
+        del rooms[code]
+    code = next(c for c in (f"{secrets.randbelow(9000) + 1000}" for _ in range(100)) if c not in rooms)
+    info = {k: body.get(k) for k in ("title", "subtitle", "poster", "key", "next", "next_subtitle")}
+    pid = state.profile_id(request)
+    host = next((p["name"] for p in state.data.get("profiles") or [] if p["id"] == pid), "")
+    rooms[code] = {"code": code, "id": vid, "info": info, "playing": False, "position": float(body.get("position") or 0),
+                   "at": time.time(), "version": 1, "by": client, "members": {}, "touched": time.time(), "host": host}
+    _member(rooms[code], request, client)
+    return _room_view(rooms[code])
+
+
+@app.get("/api/together/{code}")
+async def together_wait(request: Request, code: str, client: str = "", since: int = 0):
+    room = rooms.get(code)
+    if not room:
+        raise HTTPException(404)
+    if client and _member(room, request, client):
+        room["version"] += 1  # Someone joined: the others see it.
+        _room_changed()
+    deadline = time.time() + 25
+    while room["version"] <= since and time.time() < deadline and code in rooms:
+        if rooms_changed["event"] is None:
+            rooms_changed["event"] = asyncio.Event()
+        try:
+            await asyncio.wait_for(rooms_changed["event"].wait(), timeout=max(0.1, deadline - time.time()))
+        except asyncio.TimeoutError:
+            break
+    if code not in rooms:
+        raise HTTPException(404)
+    return _room_view(room)
+
+
+@app.post("/api/together/{code}")
+async def together_tell(request: Request, code: str):
+    room = rooms.get(code)
+    if not room:
+        raise HTTPException(404)
+    body = await request.json()
+    client = str(body.get("client") or "")
+    _member(room, request, client)
+    if body.get("id") and str(body["id"]) != room["id"]:
+        room["id"] = str(body["id"])
+        room["info"] = {k: body.get(k) for k in ("title", "subtitle", "poster", "key", "next", "next_subtitle")}
+    if "playing" in body:
+        room["playing"] = bool(body["playing"])
+    if isinstance(body.get("position"), (int, float)):
+        room["position"] = max(0.0, float(body["position"]))
+    room["at"] = room["touched"] = time.time()
+    room["by"] = client
+    room["version"] += 1
+    _room_changed()
+    return _room_view(room)
+
+
+@app.delete("/api/together/{code}")
+async def together_leave(code: str, client: str = ""):
+    room = rooms.get(code)
+    if room:
+        room["members"].pop(client[:40], None)
+        room["version"] += 1
+        _room_changed()
+    return {"ok": True}
+
+
+@app.get("/api/rate")
+async def my_ratings(request: Request):
+    return {"rated": state.person(request).get("rated") or {}}
+
+
+@app.post("/api/rate")
+async def rate(request: Request):
+    """👍 or 👎 on a title (vote 1 or -1; 0 takes it back), for this profile's recommendations."""
+    body = await request.json()
+    key, vote = str(body.get("key") or "")[:300], body.get("vote")
+    if not key or vote not in (1, -1, 0):
+        raise HTTPException(400)
+    me = state.person(request)
+    rated = me.setdefault("rated", {})
+    if vote:
+        rated[key] = vote
+    else:
+        rated.pop(key, None)
+    if len(rated) > 2000:
+        for k in list(rated)[:len(rated) - 2000]:
+            del rated[k]
+    state.save()
+    return {"ok": True, "vote": vote}
 
 
 @app.post("/api/mylist")
@@ -1985,7 +2339,7 @@ async def hls_segment(vid: str, n: int):
 async def index():
     # Each file's address carries its date, so a browser never keeps an old copy after an update.
     html = (WEB / "index.html").read_text("utf-8")
-    for name in ("app.js", "style.css"):
+    for name in ("updates.js", "app.js", "style.css"):
         html = html.replace(f'"/{name}"', f'"/{name}?v={int((WEB / name).stat().st_mtime)}"')
     return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
 

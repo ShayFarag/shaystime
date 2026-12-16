@@ -244,6 +244,36 @@ class Metadata:
             self.dirty = True
         return ids
 
+    async def upcoming(self, meta_id: str) -> dict | None:
+        """The next episode of a show still on the air: {date, season, episode, name}, or None.
+        Asked again every twelve hours."""
+        source, _, rest = str(meta_id or "").partition(":")
+        cache_key = f"next|{meta_id}"
+        known = self.cache.get(cache_key)
+        if isinstance(known, dict) and time.time() - known.get("at", 0) < 12 * 3600:
+            return known.get("next")
+        found = None
+        try:
+            if source == "tmdb" and self.tmdb_key and rest.startswith("tv:"):
+                r = await self.http.get(f"https://api.themoviedb.org/3/tv/{rest[3:]}", params={"api_key": self.tmdb_key, "language": "he-IL"})
+                r.raise_for_status()
+                e = r.json().get("next_episode_to_air") or {}
+                if e.get("air_date"):
+                    found = {"date": e["air_date"], "season": e.get("season_number"), "episode": e.get("episode_number"), "name": e.get("name") or ""}
+            elif source == "tvmaze":
+                r = await self.http.get(f"https://api.tvmaze.com/shows/{rest}", params={"embed": "nextepisode"})
+                r.raise_for_status()
+                e = (r.json().get("_embedded") or {}).get("nextepisode") or {}
+                if e.get("airdate"):
+                    found = {"date": e["airdate"], "season": e.get("season"), "episode": e.get("number"), "name": e.get("name") or ""}
+            else:
+                return None
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return (known or {}).get("next") if isinstance(known, dict) else None
+        self.cache[cache_key] = {"at": time.time(), "next": found}
+        self.dirty = True
+        return found
+
     async def details(self, result: dict) -> None:
         """Adds the studios and channels, genres, original language and name, and (for a movie)
         the series of movies it is part of. Raises on a network error, so it can be tried again."""

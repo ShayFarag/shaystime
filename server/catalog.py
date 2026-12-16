@@ -49,6 +49,7 @@ class Catalog:
         # Corrections people made: videos that are not part of the title their name puts them in,
         # and titles that are one though nothing in their names or metadata says so.
         self.apart: dict[str, str] = {}
+        self.hidden: dict[str, dict] = {}  # Videos people marked "not a movie or a show".
         self.joined: dict[str, str] = {}
         self.episodes: dict[str, dict] = {}  # Videos people said are episodes of a show.
         self.together: dict[str, str] = {}
@@ -88,7 +89,7 @@ class Catalog:
             names = self.names.get(id)
             if names is None:
                 names = self.names[id] = compact(" ".join([video.get("title") or "", video.get("file_name") or "", video.get("caption") or ""]))
-            if words and all(w in names for w in words) and relevant(query, video):
+            if words and id not in self.hidden and all(w in names for w in words) and relevant(query, video):
                 found.append(video)
         return found
 
@@ -176,6 +177,8 @@ class Catalog:
         videos read by an earlier version too."""
         out = []
         for id, video in list(self.videos.items()):  # A copy: the library may grow meanwhile.
+            if id in self.hidden:
+                continue
             parsed = self.parsed.get(id)
             if parsed is None:
                 parsed = self.parsed[id] = parse_name(video.get("file_name"), video.get("caption"))

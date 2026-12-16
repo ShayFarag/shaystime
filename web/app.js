@@ -31,6 +31,156 @@ async function api(path, options = {}) {
 
 const APPLE_TOUCH = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
+// A question in the app's own glass, instead of the browser's grey box. Resolves true or false.
+function askConfirm(title, text, ok = "אישור", danger = false) {
+  return new Promise((resolve) => {
+    const box = document.createElement("div");
+    box.className = "ask";
+    box.innerHTML = `<div class="ask-card" role="alertdialog" aria-modal="true" aria-labelledby="askTitle">
+      <h3 id="askTitle">${esc(title)}</h3>${text ? `<p>${esc(text).replace(/\n/g, "<br>")}</p>` : ""}
+      <div class="ask-buttons"><button type="button" class="btn${danger ? " danger" : " primary"}" data-ask="1">${esc(ok)}</button>
+      <button type="button" class="btn" data-ask="0">ביטול</button></div></div>`;
+    const done = (yes) => {
+      box.classList.add("going");
+      setTimeout(() => box.remove(), 180);
+      document.removeEventListener("keydown", key);
+      resolve(yes);
+    };
+    const key = (e) => e.key === "Escape" && done(false);
+    box.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-ask]");
+      if (b) done(b.dataset.ask === "1");
+      else if (e.target === box) done(false);
+    });
+    document.addEventListener("keydown", key);
+    document.body.append(box);
+    box.querySelector('[data-ask="0"]').focus();
+  });
+}
+
+/* A picture for a title with none (or a better one), chosen from the device. Posters stand 2:3. */
+function posterPicture(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const w = img.naturalWidth, h = img.naturalHeight;
+      if (!w || !h) return reject(new Error("empty"));
+      const W = 400, H = 600;
+      const scale = Math.max(W / w, H / h);
+      const canvas = document.createElement("canvas");
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, W, H);
+      ctx.drawImage(img, (W - w * scale) / 2, (H - h * scale) / 2, w * scale, h * scale);
+      resolve(canvas.toDataURL("image/jpeg", 0.86));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("bad image"));
+    };
+    img.src = url;
+  });
+}
+
+async function setPoster(key, clear) {
+  const t = findTitle(key);
+  let picture = null;
+  if (!clear) {
+    const file = await new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "image/*";
+      input.onchange = () => resolve(input.files[0] || null);
+      input.click();
+    });
+    if (!file) return;
+    try {
+      picture = await posterPicture(file);
+    } catch {
+      return toast("זו לא תמונה שאפשר לפתוח. נסו אחרת.", "error");
+    }
+  } else if (!(await askConfirm("להחזיר את התמונה המקורית?", "התמונה שהוספתם תוסר מהכותר הזה.", "להחזיר"))) return;
+  const videos = t ? [...(t.versions || []), ...(t.seasons || []).flatMap((s) => s.episodes.flatMap((e) => e.versions))].map((v) => v.id) : [];
+  try {
+    const r = await api("/api/poster", { method: "POST", body: JSON.stringify({ key, picture, videos }) });
+    current.titles = (current.titles || []).filter((x) => x.key !== key && x.key !== r.key);
+    current.query = null;
+    pageStale = true;
+    toast(clear ? "התמונה המקורית חזרה ✓" : "התמונה נשמרה ✓");
+    openTitle(r.key || key);
+  } catch {
+    toast("התמונה לא נשמרה. נסו שוב.", "error");
+  }
+}
+document.addEventListener("click", (event) => {
+  const b = event.target.closest("[data-poster]");
+  if (!b) return;
+  event.preventDefault();
+  event.stopPropagation();
+  setPoster(b.dataset.poster, b.hasAttribute("data-poster-clear"));
+}, true);
+
+/* After an update: what is new and what was fixed, once on each device. */
+function updateHtml(u) {
+  const list = (items) => `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  return `${u.added?.length ? `<h4>מה חדש</h4>${list(u.added)}` : ""}${u.fixed?.length ? `<h4>מה תוקן</h4>${list(u.fixed)}` : ""}`;
+}
+function showUpdates(always) {
+  const all = window.UPDATES || [];
+  if (!all.length) return;
+  const seen = localStorage.getItem("seenUpdate");
+  if (!always && seen === all[0].id) return;
+  // Automated test browsers skip it, so it never covers what they click.
+  if (!always && navigator.webdriver) return;
+  const fresh = always ? all.slice(0, 1) : all.filter((u) => !seen || u.id > seen).slice(0, 3);
+  localStorage.setItem("seenUpdate", all[0].id);
+  const box = document.createElement("div");
+  box.className = "ask";
+  box.innerHTML = `<div class="ask-card update-card" role="dialog" aria-modal="true" aria-labelledby="updTitle">
+    <div class="update-badge">✨ האפליקציה עודכנה</div>
+    <h3 id="updTitle">${esc(fresh[0].title || "עדכון חדש")}</h3>
+    <div class="update-body">${fresh.map(updateHtml).join("<hr>")}</div>
+    <div class="ask-buttons"><button type="button" class="btn primary" data-upd-ok>מעולה</button></div></div>`;
+  const done = () => {
+    box.classList.add("going");
+    setTimeout(() => box.remove(), 180);
+  };
+  box.addEventListener("click", (e) => {
+    if (e.target.closest("[data-upd-ok]") || e.target === box) done();
+  });
+  document.body.append(box);
+}
+
+async function hideTitles(keys) {
+  const names = keys.map((k) => findTitle(k)?.meta?.name || findTitle(k)?.title || k);
+  const what = keys.length === 1 ? `"${names[0]}"` : `${keys.length} כותרים`;
+  const yes = await askConfirm(`להעלים את ${what}?`,
+    "זה לא סרט ולא סדרה (קליפ, פרסומת, טריילר…), אז הוא ייעלם מהאפליקציה לכל הפרופילים.\nאפשר להחזיר בהגדרות ← הגדרות מתקדמות ← תכנים שהועלמו.",
+    "להעלים", true);
+  if (!yes) return false;
+  const body = { hide: keys, titles: Object.fromEntries(keys.map((k) => {
+    const t = findTitle(k);
+    if (!t) return [k, null];
+    const ids = [...(t.versions || []), ...(t.seasons || []).flatMap((s) => s.episodes.flatMap((e) => e.versions))].map((v) => v.id);
+    return [k, { kind: t.kind, title: t.meta?.name || t.title, year: t.year || null, videos: ids }];
+  }).filter(([, v]) => v)) };
+  try {
+    await api("/api/fixes", { method: "POST", body: JSON.stringify(body) });
+  } catch {
+    toast("ההעלמה לא עברה. נסו שוב.", "error");
+    return false;
+  }
+  current.titles = (current.titles || []).filter((t) => !keys.includes(t.key));
+  current.query = null;
+  pageStale = true;
+  toast(keys.length === 1 ? "הועלם ✓" : `הועלמו ${keys.length} ✓`);
+  return true;
+}
+
 function profileId() {
   return localStorage.getItem("profile") || "";
 }
@@ -151,6 +301,39 @@ function newsCard(t, label) {
     .replace(/<small>[^<]*<\/small>/, `<small>${esc(label)}</small>`);
 }
 
+/* "Coming soon": the next episode of shows on my list, with its day. Added after the home page
+   is drawn, since TMDB is asked for it. */
+function soonLabel(next) {
+  const day = new Date(next.date + "T12:00");
+  const days = Math.round((day - new Date(new Date().toDateString())) / 86400000);
+  const when = days <= 0 ? "היום" : days === 1 ? "מחר" : days < 7 ? day.toLocaleDateString("he-IL", { weekday: "long" })
+    : day.toLocaleDateString("he-IL", { day: "numeric", month: "numeric" });
+  return `${when} · עונה ${next.season ?? "?"} פרק ${next.episode ?? "?"}`;
+}
+let upcomingCache = null; // { at, titles }: the dates change slowly, so ask the server at most every 10 minutes.
+let homeRender = 0;
+async function addUpcoming() {
+  const render = homeRender;
+  const list = myListItems.map((m) => m.key).join("|"); // A show just added to the list counts at once.
+  if (!upcomingCache || upcomingCache.list !== list || Date.now() - upcomingCache.at > 600000) {
+    const got = await api("/api/upcoming");
+    upcomingCache = { at: Date.now(), list, titles: got.titles || [] };
+  }
+  const r = upcomingCache;
+  // Only on the same home page that asked: a newer render adds its own row.
+  if (render !== homeRender || (location.hash && location.hash !== "#/") || !r.titles.length || main.querySelector(".soon")) return;
+  const known = new Set((current.titles || []).map((t) => t.key));
+  current.titles = (current.titles || []).concat(r.titles.filter((t) => !known.has(t.key)));
+  const cards = r.titles.map((t) => titleCard(t)
+    .replace(/<span class="badge">[^<]*<\/span>/, `<span class="badge soon-badge">בקרוב</span>`)
+    .replace(/<small>[^<]*<\/small>/, `<small>${esc(soonLabel(t.next))}</small>`));
+  const section = `<section class="section soon"><h2>בקרוב בסדרות שלך</h2><div class="row">${cards.join("")}</div></section>`;
+  const after = [...main.querySelectorAll(".section")].find((s) => s.querySelector('a[href="#/mylist"]')) ||
+    main.querySelector(".section.inbox") || main.querySelector(".section");
+  if (after) after.insertAdjacentHTML("afterend", section);
+  else main.insertAdjacentHTML("beforeend", section);
+}
+
 /* A new episode on the home page, with "סבבה" to put the note away. */
 function newsNoteCard(t, label) {
   return `<div class="news-item">${newsCard(t, label)}<button type="button" class="news-ok" data-news-ok="${esc(t.key)}">👍 סבבה</button></div>`;
@@ -258,6 +441,7 @@ async function showHome() {
           badge: p.up_next ? "הפרק הבא" : "",
           attrs: `data-resume="${esc(p.id)}"`,
           actions: `<span class="card-actions">
+            ${p.key ? `<span class="card-action" role="button" tabindex="0" data-open="${esc(p.key)}" title="${p.key.endsWith("~movie") ? "לדף הסרט" : "לדף הסדרה"}" aria-label="${p.key.endsWith("~movie") ? "מעבר לדף הסרט" : "מעבר לדף הסדרה"}"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.4" fill="currentColor"/><circle cx="4.5" cy="12" r="1.4" fill="currentColor"/><circle cx="4.5" cy="18" r="1.4" fill="currentColor"/></svg></span>` : ""}
             <span class="card-action" role="button" tabindex="0" data-watched="${esc(p.id)}" title="צפיתי" aria-label="סמן כנצפה">✓</span>
             <span class="card-action" role="button" tabindex="0" data-forget="${esc(p.id)}" title="הסר מהמשך צפייה" aria-label="הסר מהמשך צפייה">✕</span>
           </span>`,
@@ -298,7 +482,10 @@ async function showHome() {
       <p>מה בא לכם לראות? כל הספרייה של שי מחכה כאן.</p></div>`;
   }
   main.innerHTML = html;
+  homeRender++;
+  setTimeout(() => showUpdates(), 800);
   startCarousel();
+  addUpcoming().catch(() => {});
   if (document.activeElement !== $("#searchInput")) $("#searchInput").value = ""; // Not while typing.
   home.continue.forEach((p) => (resumeIndex[p.id] = p));
   // While the channels are still being read, add what has arrived (only if nothing is open).
@@ -569,7 +756,7 @@ async function showMarvel() {
 /* Settings: the TMDB key, pasted here instead of in a file. */
 /* ---------- each profile's own settings ---------- */
 
-let prefs = { player_skin: "cinema", accent: "gold", autoplay: true, intro: true, pip: true, kids_only: false, show_top10: true, show_foryou: true, show_new: true, hide_tags: [] };
+let prefs = { player_skin: "cinema", accent: "gold", autoplay: true, intro: true, pip: true, auto_dl: "0", kids_only: false, show_top10: true, show_foryou: true, show_new: true, hide_tags: [] };
 
 function applyPrefs(p) {
   if (!p) return;
@@ -628,6 +815,11 @@ function personalSettings() {
       ${prefSwitch("pip", "חלון צף כשיוצאים מהאפליקציה", APPLE_TOUCH ? "באייפון ובאייפד: בנגן לוחצים \"חלון צף\", או \"מסך מלא\" ואז מחליקים למעלה. כך אפל מאפשרת" : "מחליקים למעלה לצאת, והסרטון ממשיך להתנגן בחלון קטן מעל כל האפליקציות")}
       ${prefSwitch("intro", "פתיח באנימציה", "הפפיון והשם כשפותחים את האפליקציה")}
     </div>
+    ${ON_PHONE ? `<div class="setting-card"><h3>הורדה אוטומטית למכשיר</h3>
+      <p class="small">הפרקים הבאים של הסדרות שאתם באמצע יורדים לבד למכשיר, כדי שיהיה מה לראות גם בלי אינטרנט. פרק שהורד ככה ונצפה עד הסוף נמחק לבד. ההורדה קורית כשהאפליקציה פתוחה.</p>
+      <div class="segmented">${[["0", "כבוי"], ["1", "פרק אחד"], ["2", "2 פרקים"], ["3", "3 פרקים"]].map(([v, name]) =>
+        `<button type="button" class="${String(prefs.auto_dl || "0") === v ? "on" : ""}" data-auto-dl="${v}">${name}</button>`).join("")}</div>
+    </div>` : ""}
     <div class="setting-card"><h3>דף הבית</h3>
       ${prefSwitch("show_top10", "טופ 10 השבוע", "מה שכולם רואים עכשיו, מתוך הספרייה")}
       ${prefSwitch("show_foryou", "מומלץ בשבילך", "לפי מה שצפית ושמרת")}
@@ -656,6 +848,11 @@ function bindPersonalSettings() {
     savePrefs({ player_skin: b.dataset.skin });
   }));
   main.querySelectorAll("[data-pref]").forEach((input) => (input.onchange = () => savePrefs({ [input.dataset.pref]: input.checked })));
+  main.querySelectorAll("[data-auto-dl]").forEach((b) => (b.onclick = async () => {
+    main.querySelectorAll("[data-auto-dl]").forEach((x) => x.classList.toggle("on", x === b));
+    await savePrefs({ auto_dl: b.dataset.autoDl });
+    autoDownloadNext();
+  }));
   main.querySelectorAll("[data-hide-tag]").forEach((b) => (b.onclick = () => {
     const id = b.dataset.hideTag;
     const hide = prefs.hide_tags.includes(id) ? prefs.hide_tags.filter((x) => x !== id) : [...prefs.hide_tags, id];
@@ -670,7 +867,10 @@ async function showSettings() {
   const [st, mine] = await Promise.all([api("/api/settings"), api("/api/prefs").catch(() => null)]);
   if (mine) applyPrefs(mine);
   main.innerHTML = `<section class="section page settings-page"><h2>הגדרות</h2>
+    <div id="healthNote"></div>
     ${personalSettings()}
+    ${(window.UPDATES || []).length ? `<details class="setting-card whats-new"><summary><h3>מה חדש באפליקציה</h3></summary>
+      ${window.UPDATES.slice(0, 8).map((u) => `<div class="update-entry"><div class="small">${esc(u.id.split("-").reverse().join("."))} · ${esc(u.title || "")}</div>${updateHtml(u)}</div>`).join("")}</details>` : ""}
     <details class="advanced"><summary><span>הגדרות מתקדמות <small>· המק, טלגרם והחיבורים</small></span></summary>
     <div class="setting-card">
       <h3>פוסטרים ותקצירים בעברית ${st.tmdb ? `<span class="ok-mark">✓ מחובר</span>` : ""}</h3>
@@ -688,6 +888,8 @@ async function showSettings() {
       <p class="small" id="tmdbNote"></p>
     </div>
     ${tvCard(st.tv)}
+    <div class="setting-card" id="backupCard"><h3>גיבוי</h3><p class="small">טוען…</p></div>
+    <div class="setting-card" id="hiddenCard" hidden></div>
     <div class="setting-card" id="channelsCard">
       <h3>ערוצים</h3>
       <p class="small">כמה סרטונים נקראו מכל ערוץ. לוחצים על ערוץ כדי לראות את הפוסטים האחרונים שלו, ולמה כל אחד מופיע או לא מופיע באפליקציה.</p>
@@ -713,6 +915,71 @@ async function showSettings() {
   bindTvCard();
   bindChannels().catch(() => {});
   bindPush().catch(() => {});
+  loadBackups().catch(() => {});
+  loadHidden().catch(() => {});
+}
+
+async function loadHidden() {
+  const r = await api("/api/hidden");
+  const card = $("#hiddenCard");
+  if (!card) return;
+  card.hidden = !r.hidden.length;
+  card.innerHTML = `<h3>תכנים שהועלמו</h3><p class="small">מה שסומן "לא סרט או סדרה". מחזירים בלחיצה.</p>
+    <ul class="invite-list">${r.hidden.map((h) => `<li class="invite-item"><div class="invite-row"><div class="invite-text"><b>${esc(h.name)}</b>
+      <small>${h.count} ${h.count === 1 ? "קובץ" : "קבצים"}</small></div><button class="btn" data-unhide="${esc(h.mark)}">החזרה</button></div></li>`).join("")}</ul>`;
+  card.querySelectorAll("[data-unhide]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api("/api/fixes", { method: "POST", body: JSON.stringify({ unhide: b.dataset.unhide }) });
+        toast("הוחזר ✓");
+      } catch {
+        toast("ההחזרה לא עברה. נסו שוב.");
+      }
+      loadHidden().catch(() => {});
+    };
+  });
+}
+
+/* ---------- backups, and what is stuck ---------- */
+const BACKUP_WHY = { manual: "ידני", before_restore: "לפני שחזור" };
+async function loadBackups() {
+  const r = await api("/api/backups");
+  const note = $("#healthNote"), card = $("#backupCard");
+  if (!card) return;
+  if (note)
+    note.innerHTML = r.problems.length
+      ? `<div class="setting-card health-card">${r.problems.map((p) => `<p><b>⚠️ ${esc(p.name)}</b><br><span class="small">${esc(p.text)}</span></p>`).join("")}</div>`
+      : "";
+  const day = (d) => new Date(d + "T12:00").toLocaleDateString("he-IL", { weekday: "long", day: "numeric", month: "numeric" });
+  const rows = r.backups.slice(0, 20).map((b) => `<li class="invite-item"><div class="invite-row">
+      <div class="invite-text"><b>${esc(day(b.day))}${b.why ? ` · ${esc(BACKUP_WHY[b.why] || b.why)}` : ""}</b>
+        <small>${b.watched} צפיות · ${b.listed} ברשימות · ${esc(b.profiles.join(", "))}${b.where === "disk" ? " · בדיסק ההורדות" : ""}</small></div>
+      ${r.may_restore ? `<button class="btn" data-restore="${esc(b.name)}">שחזור</button>` : ""}</div></li>`);
+  card.innerHTML = `<div class="card-head"><h3>גיבוי</h3><button class="link-button" id="backupNow">גיבוי עכשיו</button></div>
+    <p class="small">כל יום נשמר עותק של הפרופילים, מה שראיתם, הרשימות, התיקונים וההגדרות. נשמרים 14 הימים האחרונים במק${r.backups.some((b) => b.where === "disk") ? ", וגם בדיסק ההורדות" : ""}.
+    ${r.may_restore ? "שחזור מחזיר הכל למצב של אותו יום. לפני שחזור נשמר עותק של המצב הנוכחי." : "רק שי יכול לשחזר (מהכתובת המאובטחת או מהמק עצמו)."}</p>
+    ${rows.length ? `<ul class="invite-list">${rows.join("")}</ul>` : `<p class="small">הגיבוי הראשון ייעשה בדקות הקרובות.</p>`}`;
+  $("#backupNow").onclick = async () => {
+    try {
+      await api("/api/backups", { method: "POST" });
+      toast("נשמר גיבוי ✓");
+    } catch {
+      toast("הגיבוי לא נשמר. נסו שוב.");
+    }
+    loadBackups().catch(() => {});
+  };
+  card.querySelectorAll("[data-restore]").forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm("לשחזר את הגיבוי הזה? מה שהשתנה מאז (צפיות, רשימות, תיקונים) יחזור למצב של אותו יום.")) return;
+      try {
+        await api("/api/backups/restore", { method: "POST", body: JSON.stringify({ name: b.dataset.restore }) });
+        toast("שוחזר ✓");
+        setTimeout(() => location.reload(), 800);
+      } catch {
+        toast("השחזור לא עבר. נסו שוב.");
+      }
+    };
+  });
 }
 
 /* ---------- notifications: a new episode of a show on my list ---------- */
@@ -1139,6 +1406,48 @@ function dlOf(id) {
   return ON_PHONE ? phone[id] : dl[id];
 }
 
+/* Downloads by themselves: the next episodes of the shows being watched, so there is always
+   something to watch with no connection (a flight, the road). What was downloaded this way and
+   then watched to the end is removed, to keep room. */
+let autoBusy = false;
+async function autoDownloadNext() {
+  const n = +(prefs.auto_dl || 0);
+  if (!ON_PHONE || offlineMode || autoBusy) return;
+  autoBusy = true;
+  try {
+    const home = await api("/api/home");
+    seen = home.seen || seen;
+    // Watched to the end: away, if it came by itself.
+    for (const i of Object.values(phone)) {
+      if (i.auto && i.status === "done" && (seen[i.id] || 0) >= 0.95) await phoneRemove(i.id);
+    }
+    if (!n) return;
+    const recent = home.continue.filter((p) => p.key && (!p.updated || Date.now() / 1000 - p.updated < 21 * 86400)).slice(0, 3);
+    const wanted = [];
+    for (const p of recent) {
+      const t = await fullTitle(p.key).catch(() => null);
+      if (!t || t.kind !== "series") continue;
+      const eps = t.seasons.flatMap((s) => s.episodes.map((e) => ({ s: s.season, e: e.episode, v: e.versions[0], ids: e.versions.map((v) => v.id) }))).filter((x) => x.v);
+      const start = eps.findIndex((x) => x.ids.includes(p.id));
+      if (start < 0) continue;
+      for (const x of eps.slice(start, start + n)) {
+        if (x.ids.some((id) => phone[id]) || x.ids.some((id) => (seen[id] || 0) >= 0.95)) continue;
+        wanted.push({ id: x.v.id, file_name: x.v.file_name, size: x.v.size, quality: x.v.quality, low: !!x.v.low, ...episodeInfo(t, x.s, x.e) });
+      }
+    }
+    if (wanted.length) {
+      await phoneAdd(wanted);
+      wanted.forEach((w) => phone[w.id] && (phone[w.id].auto = true));
+      savePhone();
+      toast(`${wanted.length === 1 ? "פרק אחד יורד" : `${wanted.length} פרקים יורדים`} לבד למכשיר, לצפייה בלי אינטרנט`);
+    }
+  } catch {
+    // Tried again next time.
+  } finally {
+    autoBusy = false;
+  }
+}
+
 async function phoneAdd(items) {
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   for (const i of items) {
@@ -1297,11 +1606,47 @@ async function phoneSpaceText() {
 function enterOffline() {
   offlineMode = true;
   document.body.classList.add("offline-mode");
-  if (location.hash !== "#/downloads") history.replaceState(null, "", "#/downloads");
-  document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#/downloads"));
+  if (location.hash !== "#/downloads" && location.hash !== "#/") history.replaceState(null, "", "#/");
+  document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === (location.hash || "#/")));
   moveTabMarker();
-  renderDownloads();
+  if (location.hash === "#/downloads") renderDownloads();
+  else offlineHome();
 }
+
+/* The home page with no connection: only what was downloaded to this device, by show. */
+function offlineHome() {
+  document.title = "Shay's Time";
+  const done = Object.values(phone).filter((i) => i.status === "done").sort((a, b) => (b.added || 0) - (a.added || 0));
+  const card = (i) => cardHtml({ wide: true, poster: i.picture, title: i.title, sub: i.subtitle || "", attrs: `data-resume="${esc(i.id)}"` });
+  let html = `<div class="offline">אין חיבור לאינטרנט, אז מוצגות רק ההורדות שבמכשיר הזה. הן מתנגנות גם בלי חיבור.
+    <button class="btn small-btn" data-reconnect>נסו להתחבר שוב</button></div>`;
+  if (!done.length) {
+    html += `<div class="empty"><h2>אין הורדות במכשיר הזה</h2><p>כשיש חיבור: בדף של סדרה או סרט לוחצים ⬇ הורדה, והקובץ יישמר כאן לצפייה בלי אינטרנט.</p></div>`;
+  } else {
+    const shows = new Map(), movies = [];
+    for (const i of done) {
+      if (i.episode != null || i.season != null || /פרק|עונה/.test(i.subtitle || "")) {
+        if (!shows.has(i.title)) shows.set(i.title, []);
+        shows.get(i.title).push(i);
+      } else movies.push(i);
+    }
+    html += `<section class="section"><h2>הורדו לאחרונה</h2><div class="row wide">${done.slice(0, 12).map(card).join("")}</div></section>`;
+    for (const [name, eps] of shows) {
+      eps.sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0));
+      html += `<section class="section"><h2>${esc(name)} <small class="muted">· ${eps.length} פרקים</small></h2><div class="row wide">${eps.map(card).join("")}</div></section>`;
+    }
+    if (movies.length) html += `<section class="section"><h2>סרטים</h2><div class="row wide">${movies.map(card).join("")}</div></section>`;
+  }
+  main.innerHTML = html;
+}
+
+// The phone lost its connection while the app was open, or got it back.
+window.addEventListener("offline", () => {
+  if (!offlineMode && $("#player").hidden) fetch("/api/config", { cache: "no-store" }).catch(() => enterOffline());
+});
+window.addEventListener("online", () => {
+  if (offlineMode) setTimeout(() => fetch("/api/config", { cache: "no-store" }).then((r) => r.ok && location.reload(), () => {}), 1500);
+});
 
 let dlSummary = null; // settings, places to save, space used
 const dlInfo = {}; // id -> what to send when the download is asked for
@@ -1720,7 +2065,55 @@ async function fullTitle(key) {
   return whole;
 }
 
+/* 👍 / 👎 on a title: this profile's own, for its recommendations. */
+let rated = null, ratedFor = "";
+async function loadRated() {
+  if (rated && ratedFor === profileId()) return rated;
+  rated = (await api("/api/rate").catch(() => ({ rated: {} }))).rated || {};
+  ratedFor = profileId();
+  return rated;
+}
+function rateActions(key) {
+  const vote = rated?.[key] || 0;
+  return iconAction(`data-rate="${esc(key)}" data-vote="1"${vote > 0 ? '' : ""}`, vote > 0 ? ICONS.upOn : ICONS.up, "אהבתי") +
+    iconAction(`data-rate="${esc(key)}" data-vote="-1"`, vote < 0 ? ICONS.downOn : ICONS.down, "לא בשבילי");
+}
+document.addEventListener("click", async (event) => {
+  const h = event.target.closest("[data-hide-title]");
+  if (!h) return;
+  event.stopPropagation();
+  if (await hideTitles([h.dataset.hideTitle])) closeTitle();
+}, true);
+document.addEventListener("click", async (event) => {
+  const b = event.target.closest("[data-rate]");
+  if (!b) return;
+  event.stopPropagation();
+  const key = b.dataset.rate;
+  await loadRated();
+  const vote = rated[key] === +b.dataset.vote ? 0 : +b.dataset.vote;
+  try {
+    await api("/api/rate", { method: "POST", body: JSON.stringify({ key, vote }) });
+  } catch {
+    return toast("לא נשמר. נסו שוב.");
+  }
+  if (vote) rated[key] = vote;
+  else delete rated[key];
+  pageStale = true;
+  const box = b.parentElement;
+  box.querySelectorAll(`[data-rate]`).forEach((x) => x.remove());
+  const list = box.querySelector("[data-mylist]");
+  list.insertAdjacentHTML("afterend", rateActions(key));
+  toast(vote > 0 ? "נשמר: אהבתי. נמליץ על עוד כאלה ✓" : vote < 0 ? "נשמר: פחות כאלה בהמלצות ✓" : "הסימון בוטל");
+}, true);
+
 const ICONS = {
+  restore: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 4v6h6M5 15a7.5 7.5 0 1 0 1.5-8.5L4 10"/></svg>',
+  picture: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 5h16v14H4z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="m4 16 5-5 4 4 2-2 5 5"/><circle cx="15.5" cy="9" r="1.6" fill="currentColor"/></svg>',
+  hide: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2.8 4.2 4.2 2.8l17 17-1.4 1.4-3.3-3.3A10.6 10.6 0 0 1 12 19C6.5 19 2.7 14.8 1.5 12c.6-1.4 1.8-3.2 3.6-4.7zM12 5c5.5 0 9.3 4.2 10.5 7-.5 1.2-1.5 2.7-2.9 4l-3.2-3.2A4.5 4.5 0 0 0 11.2 7.6L8.9 5.4C9.9 5.1 10.9 5 12 5zm-3.9 5.5a4 4 0 0 0 5.4 5.4z"/></svg>',
+  up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M7 10v10H4V10zm0 0 4-7c1.7 0 2.6 1 2.3 2.6L12.8 9H19a2 2 0 0 1 2 2.3l-1.2 6.6A2.6 2.6 0 0 1 17.2 20H7"/></svg>',
+  upOn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 10h4v10H3zm5 10V9.6L11.2 3c1.9 0 3 1.3 2.6 3.1L13.2 9H19a2 2 0 0 1 2 2.3l-1.2 6.6A2.6 2.6 0 0 1 17.2 20z"/></svg>',
+  down: '<svg viewBox="0 0 24 24" aria-hidden="true" style="transform:rotate(180deg)"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M7 10v10H4V10zm0 0 4-7c1.7 0 2.6 1 2.3 2.6L12.8 9H19a2 2 0 0 1 2 2.3l-1.2 6.6A2.6 2.6 0 0 1 17.2 20H7"/></svg>',
+  downOn: '<svg viewBox="0 0 24 24" aria-hidden="true" style="transform:rotate(180deg)"><path fill="currentColor" d="M3 10h4v10H3zm5 10V9.6L11.2 3c1.9 0 3 1.3 2.6 3.1L13.2 9H19a2 2 0 0 1 2 2.3l-1.2 6.6A2.6 2.6 0 0 1 17.2 20z"/></svg>',
   plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z"/></svg>',
   check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m9.5 16.6-4.6-4.6-1.4 1.4 6 6 11-11-1.4-1.4z"/></svg>',
   fix: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5h7v2H6v10h5v2H4zm9 0h7v14h-7v-2h5V7h-5zm-3 6h4v2h-4z"/></svg>',
@@ -1778,7 +2171,7 @@ async function findMoreEpisodes(t, season) {
 
 async function openTitle(key, season) {
   const page = location.hash;
-  const t = await fullTitle(key);
+  const [t] = await Promise.all([fullTitle(key), loadRated()]);
   if (location.hash !== page) return; // Moved to another page while it loaded.
   if (!t) return toast("לא נמצא. נסו לחפש אותו.");
   const name = t.meta?.name || t.title;
@@ -1806,6 +2199,7 @@ async function openTitle(key, season) {
   let body = `
     <div class="backdrop nf-backdrop" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}">
       <button type="button" class="nf-play" data-play-title="${esc(t.key)}" aria-label="נגן">${ICONS.play}</button>
+      ${t.meta?.poster ? "" : `<button type="button" class="add-poster" data-poster="${esc(t.key)}">＋ הוספת תמונה</button>`}
     </div>
     <div class="sheet-content nf">
       <div class="nf-brand" dir="ltr">SHAY’S TIME</div>
@@ -1821,8 +2215,12 @@ async function openTitle(key, season) {
       ${tagChips(t)}
       <div class="nf-actions">
         ${listAction(t.key)}
+        ${rateActions(t.key)}
         ${profiles.length > 1 ? iconAction(`data-recommend="${esc(t.key)}"`, ICONS.send, "המלצה") : ""}
         ${iconAction(`data-fix="${esc(t.key)}"`, ICONS.fix, "לא שייך?")}
+        ${iconAction(`data-hide-title="${esc(t.key)}"`, ICONS.hide, "לא סרט<br>או סדרה")}
+        ${iconAction(`data-poster="${esc(t.key)}"`, ICONS.picture, t.meta?.poster ? "החלפת<br>תמונה" : "הוספת<br>תמונה")}
+        ${t.meta?.own_poster ? iconAction(`data-poster="${esc(t.key)}" data-poster-clear`, ICONS.restore, "תמונה<br>מקורית") : ""}
         ${chosen ? iconAction(`data-dl-season="${chosen.season}"`, ICONS.download, `${dlSummary?.jellyfin ? "לספרייה" : "הורד"}<br>עונה ${chosen.season}`) : ""}
       </div>`;
   if (t.collection?.titles?.length > 1) {
@@ -1994,6 +2392,7 @@ function pickBar() {
       <button type="button" class="btn primary" data-pick="same">אותו סרט / סדרה</button>
       <button type="button" class="btn" data-pick="episodes">פרקים של סדרה אחת</button>
       <button type="button" class="btn" data-pick="collection">סדרת סרטים</button>
+      <button type="button" class="btn danger-soft" data-pick="hide">להעלים</button>
       <button type="button" class="p-round small" data-pick="cancel" aria-label="ביטול">✕</button>`;
     document.body.append(bar);
     bar.addEventListener("click", (event) => {
@@ -2003,6 +2402,7 @@ function pickBar() {
   }
   $("#pickCount").textContent = picked.size ? `נבחרו ${picked.size}` : "בחרו כותרים";
   bar.querySelectorAll('[data-pick="same"],[data-pick="episodes"],[data-pick="collection"]').forEach((b) => (b.disabled = picked.size < 2));
+  bar.querySelector('[data-pick="hide"]').disabled = picked.size < 1;
   return bar;
 }
 
@@ -2023,6 +2423,13 @@ function setPicking(on) {
 async function pickAction(what) {
   if (what === "cancel") return setPicking(false);
   const keys = [...picked];
+  if (what === "hide") {
+    if (keys.length && (await hideTitles(keys))) {
+      setPicking(false);
+      route();
+    }
+    return;
+  }
   if (keys.length < 2) return;
   let body;
   if (what === "collection") {
@@ -2302,7 +2709,7 @@ function describe(id) {
   return { title: "", subtitle: "", poster: null, next: null };
 }
 
-async function playVideo(id) {
+async function playVideo(id, startAt = null, startPlaying = true) {
   closeTitle();
   const info = describe(id);
   playing = { id, query: current.query || resumeIndex[id]?.query || "", ...info };
@@ -2336,7 +2743,13 @@ async function playVideo(id) {
     $("#player").classList.add("paused");
     $("#player").classList.remove("idle");
   });
-  api(`/api/progress/${encodeURIComponent(id)}`)
+  if (startAt != null) {
+    resumeAt = startAt;
+    seekToResume();
+    if (!startPlaying) video.pause();
+  }
+  if (together && Date.now() - applyingRemote > 1200) tellRoom({ playing: true, position: 0 });
+  if (startAt == null) api(`/api/progress/${encodeURIComponent(id)}`)
     .then((saved) => {
       if (playing?.id !== id) return;
       if (saved.position && saved.duration && saved.position < saved.duration * 0.95) resumeAt = Math.max(0, saved.position - 5);
@@ -2433,6 +2846,7 @@ function saveProgress(force) {
 
 function closePlayer() {
   saveProgress(true);
+  leaveRoom(false);
   const video = $("#video");
   if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
   video.pause();
@@ -2441,8 +2855,9 @@ function closePlayer() {
   $("#player").hidden = true;
   document.body.style.overflow = "";
   playing = null;
+  setTimeout(() => autoDownloadNext(), 1500);
   if (location.hash === "#/downloads") refreshDownloads().catch(() => {});
-  else if (!location.hash.startsWith("#/search/")) showHome();
+  else if (!location.hash.startsWith("#/search/")) showHome().catch((e) => { if (e instanceof TypeError) enterOffline(); });
 }
 
 function showExternal(failed) {
@@ -3053,14 +3468,175 @@ $("#player").addEventListener("mousemove", idle);
 $("#player").addEventListener("touchstart", idle, { passive: true });
 window.addEventListener("pagehide", () => saveProgress(true));
 
+/* ---------- watching together ----------
+   One device opens a room (a four-digit code) and sends the link; whoever opens it watches the
+   same thing at the same moment. Play, pause, a jump and the next episode reach everyone. */
+const CLIENT = Math.random().toString(36).slice(2, 10);
+let together = null; // { code, version, people }
+let applyingRemote = 0;
+let resync = false; // Once the video loaded: catch up with where the others are now.
+$("#video").addEventListener("playing", async () => {
+  if (!together || !resync) return;
+  resync = false;
+  try {
+    const room = await api(`/api/together/${together.code}?since=0`);
+    applyingRemote = Date.now();
+    const video = $("#video");
+    if (Math.abs(video.currentTime - room.position) > 1.5) video.currentTime = room.position;
+    if (!room.playing) video.pause();
+  } catch {}
+});
+
+function togetherInfo() {
+  return { title: playing?.title || "", subtitle: playing?.subtitle || "", poster: playing?.poster || null, key: playing?.key || "",
+    next: playing?.next || null, next_subtitle: playing?.nextSubtitle || null };
+}
+
+async function startTogether() {
+  if (!playing) return;
+  if (together) return shareTogether();
+  const video = $("#video");
+  try {
+    const room = await api("/api/together", { method: "POST", body: JSON.stringify({ client: CLIENT, id: playing.id, position: video.currentTime, ...togetherInfo() }) });
+    joinRoom(room);
+    tellRoom();
+    shareTogether();
+  } catch {
+    toast("לא הצלחתי לפתוח צפייה משותפת. נסו שוב.", "error");
+  }
+}
+
+function shareTogether() {
+  if (!together) return;
+  const url = `${location.origin}${location.pathname}#/together/${together.code}`;
+  const text = `בואו לצפות איתי ביחד ב-Shay's Time 🍿${playing?.title ? ` ${playing.title}` : ""}\n${url}`;
+  if (navigator.share) navigator.share({ text }).catch(() => {});
+  else if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast("הקישור הועתק. שלחו אותו למי שצופה איתכם ✓"), () => prompt("העתיקו את הקישור:", url));
+  else prompt("העתיקו את הקישור:", url);
+}
+
+function showPill(room) {
+  const pill = $("#togetherPill");
+  const others = room.people.length;
+  pill.hidden = false;
+  pill.innerHTML = `<span>👥 ביחד · ${others > 1 ? esc(room.people.join(", ")) : "מחכים שיצטרפו…"}</span><i aria-hidden="true">✕</i>`;
+}
+
+function joinRoom(room) {
+  together = { code: room.code, version: room.version };
+  showPill(room);
+  roomLoop(room.code);
+}
+
+function leaveRoom(say = true) {
+  if (!together) return;
+  const code = together.code;
+  together = null;
+  $("#togetherPill").hidden = true;
+  fetch(`/api/together/${code}?client=${CLIENT}`, { method: "DELETE", headers: { "X-Profile": profileId() } }).catch(() => {});
+  if (say) toast("יצאתם מהצפייה המשותפת");
+}
+
+async function roomLoop(code) {
+  while (together && together.code === code) {
+    let room;
+    try {
+      room = await api(`/api/together/${code}?client=${CLIENT}&since=${together.version}`);
+    } catch (error) {
+      if (error.message === "HTTP 404") {
+        if (together?.code === code) {
+          together = null;
+          $("#togetherPill").hidden = true;
+          toast("הצפייה המשותפת הסתיימה");
+        }
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+      continue;
+    }
+    if (!together || together.code !== code) return;
+    together.version = room.version;
+    showPill(room);
+    if (room.by !== CLIENT) applyRoom(room);
+  }
+}
+
+function applyRoom(room) {
+  const video = $("#video");
+  applyingRemote = Date.now();
+  if (!playing || playing.id !== room.id) {
+    if (!describe(room.id).title) resumeIndex[room.id] = { ...room.info, id: room.id };
+    applyingRemote = Date.now() + 8000; // While it loads, its own events are not news.
+    resync = true;
+    playVideo(room.id, room.position, room.playing);
+    return;
+  }
+  if (Math.abs(video.currentTime - room.position) > 1.5 && isFinite(video.duration || NaN)) video.currentTime = room.position;
+  if (room.playing && video.paused) video.play().catch(() => toast("לוחצים ▶ כדי להמשיך ביחד"));
+  if (!room.playing && !video.paused) video.pause();
+}
+
+function tellRoom(extra = {}) {
+  if (!together || !playing) return;
+  const video = $("#video");
+  api(`/api/together/${together.code}`, { method: "POST", body: JSON.stringify({
+    client: CLIENT, id: playing.id, playing: !video.paused, position: video.currentTime, ...togetherInfo(), ...extra }) })
+    .then((room) => (together && (together.version = Math.max(together.version, room.version))), () => {});
+}
+
+// What this device does reaches the others (not what it just did because of them).
+for (const name of ["play", "pause", "seeked"]) {
+  $("#video").addEventListener(name, () => {
+    if (!together || Date.now() - applyingRemote < 1200) return;
+    tellRoom();
+  });
+}
+$("#playerTogether").onclick = () => startTogether();
+$("#togetherPill").onclick = async (event) => {
+  if (event.target.closest("i")) {
+    if (await askConfirm("לצאת מהצפייה המשותפת?", "הסרטון ימשיך אצלך, בלי סנכרון.", "יציאה")) leaveRoom();
+    return;
+  }
+  shareTogether();
+};
+
+// Someone opened a link to watch together: a tap to join (a phone starts a video only from a tap).
+async function showTogetherJoin(code) {
+  let room;
+  try {
+    room = await api(`/api/together/${code}?since=0`);
+  } catch {
+    main.innerHTML = `<div class="empty"><h2>הצפייה המשותפת כבר הסתיימה</h2><p>אפשר לבקש קישור חדש.</p></div>`;
+    return;
+  }
+  main.innerHTML = `<div class="empty together-join">
+    ${room.info.poster ? `<img src="${esc(room.info.poster)}" alt="" class="together-poster">` : ""}
+    <h2>${esc(room.host || "")} מזמין/ה לצפות ביחד</h2>
+    <p><b>${esc(room.info.title || "")}</b>${room.info.subtitle ? ` · ${esc(room.info.subtitle)}` : ""}</p>
+    <button class="btn primary" id="joinTogether">▶ הצטרפות</button></div>`;
+  $("#joinTogether").onclick = () => {
+    history.replaceState(null, "", "#/");
+    resumeIndex[room.id] = { ...room.info, id: room.id };
+    joinRoom(room);
+    applyingRemote = Date.now() + 8000;
+    resync = true;
+    playVideo(room.id, room.position, room.playing);
+  };
+}
+
 /* ---------- routing ---------- */
 
 let pendingOpen = null;
 function route(event) {
   hideTitle();
-  if (offlineMode && location.hash !== "#/downloads") {
-    history.replaceState(null, "", "#/downloads");
-    toast("אין חיבור למק. אפשר לצפות בהורדות שבאייפון");
+  if (offlineMode && location.hash !== "#/downloads" && location.hash !== "#/" && location.hash !== "") {
+    history.replaceState(null, "", "#/");
+    toast("אין חיבור. אפשר לצפות בהורדות שבמכשיר");
+  }
+  if (offlineMode && (location.hash === "#/" || location.hash === "")) {
+    document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#/"));
+    moveTabMarker();
+    return offlineHome();
   }
   const hash = location.hash;
   if (event) pagesVisited = Math.max(0, pagesVisited + 1);
@@ -3080,6 +3656,7 @@ function route(event) {
   else if (hash === "#/movies") showKind("movie").catch(() => {});
   else if (hash === "#/shelves") showShelves().catch(() => {});
   else if (hash === "#/channels") showChannels().catch(() => {});
+  else if (hash.startsWith("#/together/")) showTogetherJoin(hash.slice(11)).catch(() => {});
   else if (hash.startsWith("#/ch/")) showChannel(decodeURIComponent(hash.slice(5))).catch(() => {});
   else if (hash === "#/c/marvel-order") showMarvel().catch(() => {});
   else if (hash.startsWith("#/t/")) {
@@ -3138,6 +3715,7 @@ async function start() {
     refreshDownloads().catch(() => {});
     phoneUpdated();
     phoneNext();
+    setTimeout(() => autoDownloadNext(), 5000);
   } catch (error) {
     // No answer from the Mac at all (not an error it sent): show what is on this phone.
     if (error instanceof TypeError) enterOffline();

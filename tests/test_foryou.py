@@ -77,3 +77,16 @@ def test_tmdb_recommendations_come_first_but_never_a_cartoon_for_a_crime_show():
               _t("ozark", tags=["crime"], genres=["crime"])]
     got = like(crime, titles)
     assert got[0] == "better" and "peppa" not in got and "ozark" in got
+
+
+def test_thumbs_up_and_down():
+    person = {"progress": {}, "mylist": [], "recent": [], "rated": {"frozen": 1}}
+    picks = for_you(person, LIB)
+    assert picks[0] == "moana"  # Liked Frozen: more like it.
+    person["rated"]["moana"] = -1
+    assert "moana" not in for_you(person, LIB)  # Never what was marked "not for me".
+    watched = {"progress": {"v1": {"key": "iron man", "position": 10, "duration": 100, "updated": time.time()}},
+               "mylist": [], "recent": [], "rated": {"thor": -1}}
+    assert "thor" not in for_you(watched, LIB)
+    watched["rated"]["iron man"] = -1
+    assert last_watched(watched, {x["key"]: x for x in LIB}) is None
