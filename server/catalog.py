@@ -20,8 +20,8 @@ from .parse import compact, parse_name
 
 NEW_PER_LOOK = 2000  # New posts read from a chat on each look, at most.
 OLDER_PER_LOOK = 600  # Older posts read from a chat on each look, until its history is all in.
-MOVIE_MIN_SECONDS = 40 * 60  # A shorter single video is a clip, not a movie.
-MOVIE_MIN_BYTES = 300 * 1024 * 1024  # Used when Telegram does not say how long a video is.
+MOVIE_MIN_SECONDS = 5 * 60  # Shorter is a trailer or a promo; kids' shows and short films are longer.
+MOVIE_MIN_BYTES = 60 * 1024 * 1024  # Used when Telegram does not say how long a video is.
 ROW_SIZE = 24
 
 
