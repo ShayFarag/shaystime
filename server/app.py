@@ -173,7 +173,7 @@ async def bad_request_or_bug(request: Request, error: Exception):
 @app.middleware("http")
 async def require_pin(request: Request, call_next):
     path = request.url.path
-    if PIN and (path.startswith("/api/") or path.startswith(("/stream/", "/thumb/", "/poster/", "/avatars/", "/hls/", "/play/"))):
+    if PIN and (path.startswith("/api/") or path.startswith(("/stream/", "/thumb/", "/poster/", "/avatars/", "/hls/", "/play/", "/chatpic/"))):
         token = request.cookies.get("tf") or request.query_params.get("t")
         if path != "/api/pin" and not (token and secrets.compare_digest(token, PIN_TOKEN)):
             return JSONResponse({"error": "pin"}, status_code=401)
@@ -326,11 +326,11 @@ async def search(request: Request, q: str, bots: int = 0):
         more = bool(telegram.bots) and not known.get("bots") and telegram.connected()
         titles = await titles_for(query, known["videos"], names)
         maybe = None if titles or more else await did_you_mean(query)
-        return {"query": query, "titles": titles, "more": more, "remembered": True, "maybe": maybe}
+        return {"query": query, "titles": visible_titles(me, titles), "more": more, "remembered": True, "maybe": maybe}
     if not telegram.connected():
         local = await titles_for(query, [], names)
         if local:
-            return {"query": query, "titles": local, "more": False, "remembered": True}
+            return {"query": query, "titles": visible_titles(me, local), "more": False, "remembered": True}
         return JSONResponse({"error": "offline"}, status_code=503)
     if bots and telegram.bots:
         chats = known["videos"] if known else await search_chats(query, names)
@@ -345,7 +345,7 @@ async def search(request: Request, q: str, bots: int = 0):
         found.put(query, videos, bots=False)
     titles = await titles_for(query, videos, names)
     more = bool(telegram.bots) and not bots
-    return {"query": query, "titles": titles, "more": more, "maybe": None if titles or more else await did_you_mean(query)}
+    return {"query": query, "titles": visible_titles(me, titles), "more": more, "maybe": None if titles or more else await did_you_mean(query)}
 
 
 async def did_you_mean(query: str) -> str | None:
@@ -614,10 +614,17 @@ def reading_status() -> dict:
 @app.get("/api/browse")
 async def browse(request: Request):
     """The home page rows. Answers at once with what is known; missing posters arrive later."""
-    titles = await library_titles()
-    rows = catalog_module.rows(titles)
+    person = state.person(request)
+    prefs = prefs_of(person)
+    titles = visible_titles(person, await library_titles())
+    rows = catalog_module.rows(titles) if prefs["show_new"] else []
     rows[1:1] = shelf_rows(titles)
-    rows[0:0] = personal_rows(state.person(request), titles)
+    if prefs["show_top10"]:
+        tops = await asyncio.gather(top_titles("series", titles), top_titles("movie", titles))
+        top = [t for pair in zip(*tops) for t in pair] + tops[0][len(tops[1]):] + tops[1][len(tops[0]):]
+        if len(top) >= 3:
+            rows.insert(0, {"name": "טופ 10 השבוע", "keys": [t["key"] for t in top[:10]], "top": True})
+    rows[0:0] = personal_rows(person, titles, prefs["show_foryou"])
     shown = {k for row in rows for k in row["keys"]}
     on_home = [t for t in titles if t["key"] in shown]
     want_posters(on_home)
@@ -631,7 +638,7 @@ async def browse(request: Request):
             "shelves": library_cache.get("shelves") or [], **reading_status()}
 
 
-def personal_rows(person: dict, titles: list[dict]) -> list[dict]:
+def personal_rows(person: dict, titles: list[dict], guesses: bool = True) -> list[dict]:
     """Rows made for the profile: what others recommended to it, what it would like, and more
     like the last thing it watched."""
     by_key = library_cache.get("by_key") or {}
@@ -645,6 +652,8 @@ def personal_rows(person: dict, titles: list[dict]) -> list[dict]:
     if inbox:
         rows.append({"name": "המלצות בשבילך", "keys": [r["key"] for r in inbox], "inbox": True,
                      "from": {r["key"]: r["from"] for r in inbox}})
+    if not guesses:
+        return rows
     try:
         picks = foryou.for_you(person, titles)
         if len(picks) >= 4:
@@ -672,10 +681,10 @@ def shelf_rows(titles: list[dict]) -> list[dict]:
             by_tag.setdefault(tag, []).append(t["key"])
     big = [s for s in FAVORITE_SHELVES if len(by_tag.get(s, [])) >= 6]
     others = [s for s in categories.INFO if s not in big[:2] and len(by_tag.get(s, [])) >= 6]
-    chosen = big[:2]
+    chosen = big[:1]
     if others:
         day = int(time.time() // 86400)
-        for i in range(min(2, len(others))):
+        for i in range(min(1, len(others))):
             pick = others[(day * 2 + i) % len(others)]
             if pick not in chosen:
                 chosen.append(pick)
@@ -685,11 +694,13 @@ def shelf_rows(titles: list[dict]) -> list[dict]:
 
 
 @app.get("/api/library")
-async def library(kind: str = "", chat: str = "", shelf: str = "", offset: int = 0, limit: int = 60):
+async def library(request: Request, kind: str = "", chat: str = "", shelf: str = "", offset: int = 0, limit: int = 60):
     """One page of the whole library: all series, all movies, one chat's or one shelf's titles."""
-    titles = await library_titles()
+    titles = visible_titles(state.person(request), await library_titles())
     if shelf:
         titles = [t for t in titles if shelf in (t.get("tags") or [])]
+        if shelf in CURRENT_SHELVES:  # What is on the air now first, newest first.
+            titles = sorted(sorted(titles, key=lambda t: str(t.get("latest") or ""), reverse=True), key=lambda t: not is_current(t))
     if kind in ("series", "movie"):
         titles = [t for t in titles if t["kind"] == kind]
     if chat:
@@ -699,24 +710,102 @@ async def library(kind: str = "", chat: str = "", shelf: str = "", offset: int =
     return {"titles": [card(t) for t in page], "total": len(titles), **reading_status()}
 
 
+CURRENT_SHELVES = ("shows", "reality", "cooking")  # Shelves where what is on the air now comes first.
+
+
+def is_current(t: dict) -> bool:
+    """A show still on the air, or aired in the last year and a half, or (with nothing known
+    about it) posted in the channels in the last half year."""
+    m = t.get("meta") or {}
+    if m.get("on_air"):
+        return True
+    cutoff = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 540 * 86400))
+    if m.get("last_aired"):
+        return m["last_aired"] >= cutoff
+    year = m.get("year") or t.get("year")
+    if year and year >= time.gmtime().tm_year - 1:
+        return True
+    if "last_aired" in m:  # Known, and not recent.
+        return False
+    return str(t.get("latest") or "") >= time.strftime("%Y-%m-%d", time.gmtime(time.time() - 180 * 86400))
+
+
+def year_of(t: dict) -> int:
+    return (t.get("meta") or {}).get("year") or t.get("year") or 0
+
+
+def length_of(t: dict) -> float:
+    return ((t.get("versions") or [{}])[0] or {}).get("duration") or 0
+
+
+async def top_titles(kind: str, titles: list[dict], limit: int = 10) -> list[dict]:
+    """The library's titles that are on this week's charts, in the charts' order."""
+    try:
+        chart = await asyncio.wait_for(meta.trending(kind), 6)
+    except asyncio.TimeoutError:
+        chart = []
+    by_meta = {}
+    for t in titles:
+        mid = (t.get("meta") or {}).get("id")
+        if mid:
+            by_meta.setdefault(mid, t)
+    return [by_meta[i] for i in chart if i in by_meta][:limit]
+
+
 @app.get("/api/kind")
-async def kind_page(kind: str):
-    """The series page or the movies page: rows by what is new, by kind of story and by studio,
-    like a streaming service's, rather than one long wall of posters."""
+async def kind_page(request: Request, kind: str):
+    """The series page or the movies page: rows like a streaming service's (top 10, new, for
+    you, on the air, by kind of story and studio), rather than one long wall of posters."""
     if kind not in ("series", "movie"):
         raise HTTPException(400)
-    titles = [t for t in await library_titles() if t["kind"] == kind]
+    person = state.person(request)
+    everything = visible_titles(person, await library_titles())
+    titles = [t for t in everything if t["kind"] == kind]
     size = catalog_module.ROW_SIZE
-    word = "סדרות" if kind == "series" else "סרטים"
+    series = kind == "series"
+    word = "סדרות" if series else "סרטים"
     this_year = time.gmtime().tm_year
     rows = []
-    year_of = lambda t: (t.get("meta") or {}).get("year") or t.get("year") or 0
+    used: dict[str, int] = {}  # How many rows each title is already in: the first rows of a page should differ.
+
+    def add(name: str, chosen: list[dict], least: int = 4, **extra):
+        if len(chosen) < least:
+            return
+        chosen = sorted(chosen[: size * 2], key=lambda t: used.get(t["key"], 0) > 1)[:size] if not extra.get("keep_order") else chosen[:size]
+        extra.pop("keep_order", None)
+        for t in chosen:
+            used[t["key"]] = used.get(t["key"], 0) + 1
+        rows.append({"name": name, "keys": [t["key"] for t in chosen], **extra})
+
+    top = await top_titles(kind, titles) if prefs_of(person)["show_top10"] else []
+    if len(top) >= 3:
+        add(f"טופ 10 {word} השבוע", top, least=3, top=True, keep_order=True)
+    try:
+        picks = [k for k in foryou.for_you(person, everything, limit=60)]
+        by_key = {t["key"]: t for t in titles}
+        add("מומלץ בשבילך", [by_key[k] for k in picks if k in by_key], keep_order=True)
+        last = next((p.get("key") for p in sorted((person.get("progress") or {}).values(), key=lambda p: -p.get("updated", 0))
+                     if p.get("key") in by_key), None)
+        if last:
+            seen_keys = {p.get("key") for p in (person.get("progress") or {}).values()}
+            similar = [by_key[k] for k in foryou.like(by_key[last], titles, skip=seen_keys)]
+            name = (by_key[last].get("meta") or {}).get("name") or by_key[last]["title"]
+            add(f"כי צפית ב{name}", similar, keep_order=True)
+    except Exception as error:  # Never let a guess break the page.
+        print(f"Could not make the personal rows: {error!r}")
     fresh = sorted([t for t in titles if year_of(t) >= this_year - 1], key=lambda t: (year_of(t), t["latest"]), reverse=True)
-    if len(fresh) >= 3:
-        rows.append({"name": f"{word} חדשות" if kind == "series" else "סרטים חדשים", "keys": [t["key"] for t in fresh[:size]]})
-    rows.append({"name": "נוספו לאחרונה", "keys": [t["key"] for t in titles[:size]]})
-    if kind == "movie":
-        # Series of movies: the first of each, in the order they came out.
+    add("סדרות חדשות" if series else "סרטים חדשים", fresh, least=3, keep_order=True)
+    newest = sorted(titles, key=lambda t: str(t.get("latest") or ""), reverse=True)
+    add("נוספו לאחרונה", newest, keep_order=True)
+    if series:
+        on_air = sorted([t for t in titles if (t.get("meta") or {}).get("on_air")], key=lambda t: str(t.get("latest") or ""), reverse=True)
+        add("ממשיכות לשדר: פרקים חדשים בדרך", on_air, keep_order=True)
+        shows = [t for t in titles if set(t.get("tags") or []) & set(CURRENT_SHELVES) and is_current(t)]
+        add("תוכניות שמשודרות עכשיו", sorted(shows, key=lambda t: str(t.get("latest") or ""), reverse=True), keep_order=True)
+        short = [t for t in titles if len(t.get("seasons") or []) == 1 and not (t.get("meta") or {}).get("on_air")
+                 and ((t.get("meta") or {}).get("rating") or 0) >= 7 and "kids" not in (t.get("tags") or [])]
+        add("סדרות קצרות: עונה אחת וזהו", short)
+    if not series:
         families: dict[str, list[dict]] = {}
         for t in titles:
             c = (t.get("meta") or {}).get("collection") or {}
@@ -725,25 +814,35 @@ async def kind_page(kind: str):
         firsts = [min(f, key=lambda t: ((t["meta"]["collection"].get("order") or 999), year_of(t) or 9999))
                   for f in families.values() if len(f) >= 2]
         firsts.sort(key=lambda t: -len(families[t["meta"]["collection"]["id"]]))
-        if firsts:
-            rows.append({"name": "סדרות סרטים", "keys": [t["key"] for t in firsts[:size]],
-                         "label": {t["key"]: f"{len(families[t['meta']['collection']['id']])} סרטים" for t in firsts}})
-    rated = sorted([t for t in titles if ((t.get("meta") or {}).get("rating") or 0) >= 7.5],
-                   key=lambda t: -t["meta"]["rating"])
-    if len(rated) >= 4:
-        rows.append({"name": "הכי מדורגים", "keys": [t["key"] for t in rated[:size]]})
-    by_tag: dict[str, list[str]] = {}
-    for t in titles:
+        add("סדרות סרטים", firsts, least=1, keep_order=True,
+            label={t["key"]: f"{len(families[t['meta']['collection']['id']])} סרטים" for t in firsts})
+    rated = sorted([t for t in titles if ((t.get("meta") or {}).get("rating") or 0) >= 7.5], key=lambda t: -t["meta"]["rating"])
+    add("הכי מדורגים" if not series else "הכי מדורגות", rated, keep_order=True)
+    israeli = [t for t in newest if "israeli" in (t.get("tags") or [])]
+    add("תוצרת הארץ", israeli, keep_order=True, more="#/c/israeli")
+    family = [t for t in newest if "kids" in (t.get("tags") or [])]
+    add("לכל המשפחה", family, keep_order=True, more="#/c/kids")
+    if not series:
+        quick = sorted([t for t in titles if 60 * 60 <= length_of(t) <= 95 * 60 and "kids" not in (t.get("tags") or [])],
+                       key=lambda t: -((t.get("meta") or {}).get("rating") or 0))
+        add("פחות משעה וחצי", quick)
+        classics = sorted([t for t in titles if 0 < year_of(t) < 2000 and ((t.get("meta") or {}).get("rating") or 0) >= 6.5],
+                          key=lambda t: -t["meta"]["rating"])
+        add("קלאסיקות", classics)
+    by_tag: dict[str, list[dict]] = {}
+    for t in newest:
         for tag in t.get("tags") or []:
-            by_tag.setdefault(tag, []).append(t["key"])
-    order = [g[0] for g in categories.GENRES] + [s[0] for s in categories.STUDIOS]
-    for sid in sorted(order, key=lambda s: -len(by_tag.get(s, []))):
-        if len(by_tag.get(sid, [])) >= 4:
-            rows.append({"name": categories.INFO[sid][0], "keys": by_tag[sid][:size], "more": f"#/c/{sid}"})
+            by_tag.setdefault(tag, []).append(t)
+    order = [g[0] for g in categories.GENRES if g[0] not in ("israeli", "kids")] + [x[0] for x in categories.STUDIOS]
+    for sid in sorted(order, key=lambda x: -len(by_tag.get(x, []))):
+        members = by_tag.get(sid, [])
+        if sid in CURRENT_SHELVES:
+            members = [t for t in members if is_current(t)] or members
+        add(categories.INFO[sid][0], members, more=f"#/c/{sid}")
     shown = {k for row in rows for k in row["keys"]}
     on_page = [t for t in titles if t["key"] in shown]
     want_posters(on_page)
-    with_picture = [t for t in fresh + titles if t.get("meta") and t["meta"].get("backdrop") and t["meta"].get("overview")]
+    with_picture = [t for t in top + fresh + newest if t.get("meta") and t["meta"].get("backdrop") and t["meta"].get("overview")]
     with_picture = list({t["key"]: t for t in with_picture}.values())
     on_page += [t for t in with_picture[:5] if t["key"] not in shown]
     heroes = {t["key"] for t in with_picture[:5]}
@@ -984,14 +1083,52 @@ async def cancel_invite(item_id: str):
 @app.get("/api/channels")
 async def list_channels():
     """The channels and groups the library reads, with how many videos each gave."""
+    await library_titles()
     counts: dict[str, int] = {}
     for vid in list(catalog.videos):
         peer = vid.split(":")[0]
         counts[peer] = counts.get(peer, 0) + 1
-    chats = [{"peer": peer, "name": c["name"], "videos": counts.get(peer, 0), "complete": c["complete"]}
+    titles_of: dict[str, int] = {}
+    latest: dict[str, str] = {}
+    for t in library_cache.get("titles") or []:
+        for chat in t.get("sources") or []:
+            titles_of[chat] = titles_of.get(chat, 0) + 1
+            latest[chat] = max(latest.get(chat, ""), str(t.get("latest") or ""))
+    chats = [{"peer": peer, "name": c["name"], "videos": counts.get(peer, 0), "complete": c["complete"],
+              "titles": titles_of.get(c["name"], 0), "latest": latest.get(c["name"], "")}
              for peer, c in catalog.chats.items()]
     chats.sort(key=lambda c: -c["videos"])
     return {"chats": chats}
+
+
+CHAT_PICTURES = DATA / "chatpics"
+chat_picture_failed: dict[str, float] = {}
+
+
+@app.get("/chatpic/{peer}")
+async def chat_picture(peer: str):
+    """A channel's or group's picture from Telegram, kept on the Mac after the first time."""
+    if not re.fullmatch(r"-?\d{1,20}", peer) or peer not in catalog.chats:
+        raise HTTPException(404)
+    path = CHAT_PICTURES / f"{peer}.jpg"
+    if not path.is_file():
+        if time.time() - chat_picture_failed.get(peer, 0) < 6 * 3600 or not telegram.connected():
+            raise HTTPException(404)
+        chat_picture_failed[peer] = time.time()
+        try:
+            CHAT_PICTURES.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f"{peer}.{os.getpid()}-{time.monotonic_ns()}.tmp.jpg")
+            saved = await asyncio.wait_for(telegram.client.download_profile_photo(int(peer), file=str(tmp), download_big=False), 15)
+            if not saved or not tmp.is_file():
+                raise HTTPException(404)
+            os.replace(tmp, path)
+        except HTTPException:
+            raise
+        except Exception as error:  # No picture, not reachable, or not connected: a letter is shown instead.
+            print(f"No picture for chat {peer}: {error!r}")
+            raise HTTPException(404)
+        chat_picture_failed.pop(peer, None)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/api/channels/{peer}/check")
@@ -1333,6 +1470,7 @@ async def home(request: Request):
         "recent": me["recent"][:12],
         "downloads": downloads.summary()["items"],
         "online": telegram.connected(),
+        "prefs": prefs_of(me),
     }
 
 
@@ -1472,14 +1610,82 @@ async def dismiss_recommendation(request: Request):
     return {"ok": True}
 
 
+PREFS = {
+    "player_skin": ("cinema", "capsule", "classic"),
+    "accent": ("gold", "red", "blue", "purple", "green", "pink"),
+    "autoplay": bool, "intro": bool, "kids_only": bool, "show_top10": bool, "show_foryou": bool, "show_new": bool,
+    "hide_tags": list,
+}
+
+
+def prefs_of(person: dict) -> dict:
+    return {"player_skin": "cinema", "accent": "gold", "autoplay": True, "intro": True, "kids_only": False,
+            "show_top10": True, "show_foryou": True, "show_new": True, "hide_tags": [], **(person.get("prefs") or {})}
+
+
+def visible_titles(person: dict, titles: list[dict]) -> list[dict]:
+    """What this profile wants to see: only children's titles for a kids' profile, and none of
+    the kinds it chose to hide."""
+    prefs = prefs_of(person)
+    hidden = set(prefs["hide_tags"])
+    if prefs["kids_only"]:
+        titles = [t for t in titles if "kids" in (t.get("tags") or []) and (t.get("meta") or {}).get("age") not in ("adult", "teen")]
+    if hidden:
+        titles = [t for t in titles if not hidden & set(t.get("tags") or [])]
+    return titles
+
+
+@app.get("/api/prefs")
+async def get_prefs(request: Request):
+    return prefs_of(state.person(request))
+
+
+@app.post("/api/prefs")
+async def set_prefs(request: Request):
+    """The profile's own settings: how the player looks, its color, what the home page shows."""
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400)
+    me = state.person(request)
+    prefs = me.setdefault("prefs", {})
+    for name, value in body.items():
+        allowed = PREFS.get(name)
+        if allowed is None:
+            continue
+        if allowed is bool:
+            prefs[name] = bool(value)
+        elif allowed is list:
+            if not isinstance(value, list):
+                raise HTTPException(400)
+            prefs[name] = [str(x) for x in value if str(x) in categories.INFO][:40]
+        elif value in allowed:
+            prefs[name] = value
+        else:
+            raise HTTPException(400)
+    state.save()
+    return prefs_of(me)
+
+
+@app.post("/api/news/dismiss")
+async def dismiss_news(request: Request):
+    """"סבבה" on a new episode: its note leaves the home page (the episode stays in the show)."""
+    key = str((await request.json()).get("key") or "")
+    me = state.person(request)
+    for item in me.get("news") or []:
+        if item.get("key") == key:
+            item["dismissed"] = True
+    state.save()
+    return {"ok": True}
+
+
 @app.get("/api/like")
-async def more_like(key: str):
+async def more_like(request: Request, key: str):
     """'More like this' for the title page."""
     await library_titles()
     by_key = library_cache.get("by_key") or {}
     if key not in by_key:
         return {"titles": []}
-    titles = [by_key[k] for k in foryou.like(by_key[key], library_cache["titles"])]
+    titles = [by_key[k] for k in foryou.like(by_key[key], visible_titles(state.person(request), library_cache["titles"]))]
     want_posters(titles)
     return {"titles": [card(t) for t in titles]}
 

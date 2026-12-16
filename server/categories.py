@@ -52,18 +52,18 @@ def _words(pattern: str) -> re.Pattern:
 STUDIOS = [
     ("marvel", "מארוול", "#c8102e", r"marvel", r"מארוול|מארבל|marvel", None),
     ("disney", "דיסני ופיקסאר", "#1d4fb8", r"disney|pixar", r"דיסני|פיקסאר|disney|pixar", r"דיסני|disney"),
-    ("dc", "DC", "#0476f2", r"dc comics|dc entertainment|dc films|dc studios|^dc$", r"dc comics|די ?סי קומיקס", None),
+    ("dc", "די.סי", "#0476f2", r"dc comics|dc entertainment|dc films|dc studios|^dc$", r"dc comics|די ?סי קומיקס", None),
     ("starwars", "מלחמת הכוכבים", "#2b2b2b", r"lucasfilm", r"מלחמת הכוכבים|star wars", None),
     ("netflix", "נטפליקס", "#b20710", r"netflix", r"נטפליקס|netflix", None),
-    ("hbo", "HBO", "#5b2bd6", r"hbo|^max$|^hbo max$", r"hbo", None),
-    ("apple", "Apple TV+", "#3a3a3c", r"apple tv", r"apple tv\+?|אפל טיוי", None),
+    ("hbo", "אייץ׳ בי או", "#5b2bd6", r"hbo|^max$|^hbo max$", r"hbo", None),
+    ("apple", "אפל טי.וי+", "#3a3a3c", r"apple tv", r"apple tv\+?|אפל טיוי", None),
     ("amazon", "פריים וידאו", "#0f79af", r"prime video|amazon", r"פריים וידאו|prime video|amazon prime", None),
     ("keshet", "קשת 12", "#e8a317", r"keshet|קשת|channel 12", r"קשת 12|קשת|ערוץ 12|מאקו|mako", r"קשת|ערוץ 12"),
     ("reshet", "רשת 13", "#e4002b", r"reshet|רשת|channel 13", r"רשת 13|ערוץ 13", r"רשת 13|ערוץ 13"),
     ("kan", "כאן 11", "#2f6db5", r"^kan\b|kan 11|כאן|israeli public broadcasting", r"כאן 11|כאן חינוכית", r"כאן 11|כאן חינוכית"),
-    ("yes", "yes", "#13a538", r"^yes\b|yes studios|yes tv|yes drama|yes oh", r"yes סטודיוס|yes studios", None),
-    ("hot", "HOT", "#d6001c", r"^hot\b|hot 3|hot studios|hot8|hot zone", r"הוט 3|hot 3", None),
-    ("bbc", "BBC", "#3d3d3d", r"\bbbc\b", r"bbc", None),
+    ("yes", "יס", "#13a538", r"^yes\b|yes studios|yes tv|yes drama|yes oh", r"yes סטודיוס|yes studios", None),
+    ("hot", "הוט", "#d6001c", r"^hot\b|hot 3|hot studios|hot8|hot zone", r"הוט 3|hot 3", None),
+    ("bbc", "בי.בי.סי", "#3d3d3d", r"\bbbc\b", r"bbc", None),
     ("natgeo", "נשיונל ג׳יאוגרפיק", "#c99a00", r"national geographic|nat geo", r"נשיונל ג'?יאוגרפיק|national geographic", None),
     ("nick", "ניקלודיאון", "#f26a00", r"nickelodeon|nick jr", r"ניקלודיאון|nickelodeon", r"ניקלודיאון"),
     ("cartoonnetwork", "קרטון נטוורק", "#1c1c1c", r"cartoon network", r"קרטון נטוורק|cartoon network", None),
@@ -146,10 +146,17 @@ def tags_for(t: dict) -> list[str]:
     if DUBBED.search(files) or DUBBED.search(names) or DUBBED.search(chats):
         tags.append("dubbed")
     anime = "anime" in genres or ("animation" in genres and lang in ("ja", "zh")) or ANIME.search(names) or ANIME.search(chats)
-    cartoon = not anime and ("animation" in genres or CARTOONS.search(names) or CARTOONS.search(chats))
-    if "kids" in genres or "family" in genres or KIDS.search(chats) or KIDS.search(names) or any(
+    age = m.get("age")
+    grown_up = age in ("adult", "teen")
+    for_children = "kids" in genres or "family" in genres or KIDS.search(chats) or KIDS.search(names) or any(
         s in tags for s in ("nick", "cartoonnetwork")
-    ):
+    )
+    # Cartoons for grown-ups (Family Guy, Rick and Morty…) are not on the cartoons shelf: a
+    # cartoon is there when it is rated for children, or made for families, or dubbed to Hebrew.
+    cartoon = not anime and ("animation" in genres or CARTOONS.search(names) or CARTOONS.search(chats)) and not grown_up and (
+        age in ("kids", "all") or for_children or "dubbed" in tags or "disney" in tags or (t.get("kind") == "movie" and age is None)
+    )
+    if for_children and age != "adult":
         tags.append("kids")
     if cartoon:
         tags.append("animation")

@@ -41,8 +41,7 @@ function toast(text) {
 function size(bytes) {
   if (!bytes) return "";
   const gb = bytes / 1024 ** 3;
-  // Isolated left-to-right, so "1.4 GB" is not flipped inside Hebrew text.
-  return `\u2066${gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`}\u2069`;
+  return gb >= 1 ? `${gb.toFixed(1)} ג׳יגה` : `${Math.round(bytes / 1024 ** 2)} מגה`;
 }
 
 function duration(seconds) {
@@ -138,6 +137,16 @@ function newsCard(t, label) {
     .replace(/<small>[^<]*<\/small>/, `<small>${esc(label)}</small>`);
 }
 
+/* A new episode on the home page, with "סבבה" to put the note away. */
+function newsNoteCard(t, label) {
+  return `<div class="news-item">${newsCard(t, label)}<button type="button" class="news-ok" data-news-ok="${esc(t.key)}">👍 סבבה</button></div>`;
+}
+
+/* A place in this week's top 10: the big number, then the poster. */
+function topCard(t, n) {
+  return `<div class="top-item"><span class="top-num" aria-hidden="true">${n}</span>${titleCard(t)}</div>`;
+}
+
 /* A title another profile recommended: who sent it, and ✕ to put it away. */
 function inboxCard(t, from) {
   return titleCard(t)
@@ -204,6 +213,7 @@ async function showHome() {
   const byKey = Object.fromEntries(browse.titles.map((t) => [t.key, t]));
   current = { query: "", titles: browse.titles };
   setMyList(home.mylist);
+  applyPrefs(home.prefs);
   seen = home.seen || {};
   dl = Object.fromEntries(home.downloads.map((i) => [i.id, i]));
   let html = home.online
@@ -260,16 +270,12 @@ async function showHome() {
     const cards = row.inbox
       ? titles.map((t) => inboxCard(t, row.from[t.key]))
       : row.news
-        ? titles.map((t) => newsCard(t, row.label[t.key]))
-        : titles.map(titleCard);
-    if (titles.length) html += `<section class="section${row.inbox ? " inbox" : ""}"><h2>${heading}</h2><div class="row">${cards.join("")}</div></section>`;
-    if (i === 0 && browse.shelves?.length) html += shelvesHtml(browse.shelves);
+        ? titles.map((t) => newsNoteCard(t, row.label[t.key]))
+        : row.top
+          ? titles.map((t, n) => topCard(t, n + 1))
+          : titles.map(titleCard);
+    if (titles.length) html += `<section class="section${row.inbox ? " inbox" : ""}${row.top ? " top10" : ""}"><h2>${heading}</h2><div class="row">${cards.join("")}</div></section>`;
   });
-  if (home.recent.length) {
-    html += `<section class="section"><h2>חיפושים אחרונים</h2><div class="chips">${home.recent
-      .map((q) => `<button class="chip" data-search="${esc(q)}">${esc(q)}</button>`)
-      .join("")}</div></section>`;
-  }
   if (!html.includes("<section")) {
     html += `<div class="empty welcome"><div class="brand-mark" aria-hidden="true"></div>
       <h2 class="wordmark" dir="ltr">SHAY’S TIME</h2>
@@ -346,8 +352,12 @@ async function showKind(kind) {
     const titles = row.keys.map((k) => byKey[k]).filter(Boolean);
     if (!titles.length) continue;
     const heading = row.more ? `<a href="${row.more}">${esc(row.name)} ›</a>` : esc(row.name);
-    const cards = row.label ? titles.map((t) => newsCard(t, row.label[t.key]).replace('class="badge news"', 'class="badge"').replace("🔔 חדש", "סדרת סרטים")) : titles.map(titleCard);
-    html += `<section class="section"><h2>${heading}</h2><div class="row">${cards.join("")}</div></section>`;
+    const cards = row.label
+      ? titles.map((t) => newsCard(t, row.label[t.key]).replace('class="badge news"', 'class="badge"').replace("🔔 חדש", "סדרת סרטים"))
+      : row.top
+        ? titles.map((t, n) => topCard(t, n + 1))
+        : titles.map(titleCard);
+    html += `<section class="section${row.top ? " top10" : ""}"><h2>${heading}</h2><div class="row">${cards.join("")}</div></section>`;
   }
   html += `<section class="section"><a class="btn kind-all" href="${all}">לכל ה${name} (${page.total}) ›</a></section>`;
   main.innerHTML = html;
@@ -357,6 +367,42 @@ async function showKind(kind) {
 async function showAllOfKind(kind) {
   const name = kind === "series" ? "סדרות" : "סרטים";
   return showList({ name: `כל ה${name}`, hash: `#/${kind === "series" ? "series" : "movies"}/all`, params: `kind=${kind}`, empty: `אין עדיין ${name}` });
+}
+
+/* The channels tab: every channel and group the library reads, with its picture. */
+async function showChannels() {
+  document.title = "ערוצים · Shay's Time";
+  $("#searchInput").value = "";
+  if (!main.querySelector(".channels-page")) main.innerHTML = `<div class="spinner"></div>`;
+  const { chats } = await api("/api/channels");
+  if (location.hash !== "#/channels") return;
+  const withTitles = chats.filter((c) => c.titles > 0).sort((a, b) => (b.latest || "").localeCompare(a.latest || "") || b.titles - a.titles);
+  if (!withTitles.length) {
+    main.innerHTML = `<div class="empty"><h2>עוד אין ערוצים</h2><p>הספרייה עדיין קוראת את הערוצים שלך בטלגרם.</p></div>`;
+    return;
+  }
+  const tile = (c) => {
+    const letter = esc([...(c.name || "?").replace(/^[^\p{L}\p{N}]+/u, "")][0] || "?");
+    return `<a class="channel-tile" href="#/ch/${encodeURIComponent(c.peer)}" data-name="${esc((c.name || "").toLowerCase())}">
+      <span class="channel-pic" style="--h:${[...c.peer].reduce((a, x) => (a * 31 + x.charCodeAt(0)) % 9973, 7) * 47 % 360}"><b>${letter}</b>
+        <img src="/chatpic/${encodeURIComponent(c.peer)}" alt="" loading="lazy" onerror="this.remove()"></span>
+      <span class="channel-name">${esc(c.name || c.peer)}</span>
+      <span class="small">${c.titles} כותרים</span></a>`;
+  };
+  main.innerHTML = `<section class="section page channels-page"><h2>הערוצים שלי</h2>
+    <input class="channel-filter" id="channelsFilter" placeholder="חיפוש ערוץ…" aria-label="חיפוש ערוץ">
+    <div class="channel-grid">${withTitles.map(tile).join("")}</div></section>`;
+  $("#channelsFilter").oninput = (event) => {
+    const q = event.target.value.trim().toLowerCase();
+    main.querySelectorAll(".channel-tile").forEach((a) => (a.hidden = q && !a.dataset.name.includes(q)));
+  };
+}
+
+let channelNames = {};
+async function showChannel(peer) {
+  if (!channelNames[peer]) channelNames = Object.fromEntries((await api("/api/channels")).chats.map((c) => [c.peer, c.name]));
+  const name = channelNames[peer] || peer;
+  return showList({ name, hash: `#/ch/${encodeURIComponent(peer)}`, params: `chat=${encodeURIComponent(name)}`, empty: `אין עדיין כותרים מ${name}`, filters: true });
 }
 
 let shelfCache = [];
@@ -507,10 +553,110 @@ async function showMarvel() {
   await render();
 }
 /* Settings: the TMDB key, pasted here instead of in a file. */
+/* ---------- each profile's own settings ---------- */
+
+let prefs = { player_skin: "cinema", accent: "gold", autoplay: true, intro: true, kids_only: false, show_top10: true, show_foryou: true, show_new: true, hide_tags: [] };
+
+function applyPrefs(p) {
+  if (!p) return;
+  prefs = { ...prefs, ...p };
+  document.body.className = document.body.className.replace(/\baccent-\w+/g, "").trim();
+  if (prefs.accent !== "gold") document.body.classList.add(`accent-${prefs.accent}`);
+  const player = $("#player");
+  player.classList.remove("skin-cinema", "skin-capsule", "skin-classic");
+  player.classList.add(`skin-${prefs.player_skin}`);
+  // The capsule look holds play and the skip buttons inside its bar.
+  const center = player.querySelector(".player-center");
+  const bottom = player.querySelector(".player-bottom");
+  if (prefs.player_skin === "capsule" && center.parentElement !== bottom) bottom.prepend(center);
+  if (prefs.player_skin !== "capsule" && center.parentElement === bottom) bottom.before(center);
+  localStorage.setItem(`prefs:${profileId()}`, JSON.stringify(prefs));
+}
+try { applyPrefs(JSON.parse(localStorage.getItem(`prefs:${localStorage.getItem("profile") || ""}`) || "null")); } catch {}
+
+async function savePrefs(change) {
+  applyPrefs(change);
+  try {
+    applyPrefs(await api("/api/prefs", { method: "POST", body: JSON.stringify(change) }));
+  } catch {
+    toast("ההגדרה לא נשמרה. נסו שוב.");
+  }
+}
+
+const SKINS = [
+  ["cinema", "קולנוע", "כותרת גדולה, פס מואר וכפתורים בזכוכית"],
+  ["capsule", "קפסולה", "הכול בפס צף אחד למטה, התמונה נקייה"],
+  ["classic", "קלאסי", "המראה הקודם, פשוט ומוכר"],
+];
+const ACCENTS = [["gold", "#c49a45", "זהב"], ["red", "#e0413a", "אדום"], ["blue", "#3d8bfd", "כחול"], ["purple", "#9b6bf2", "סגול"], ["green", "#2fb57c", "ירוק"], ["pink", "#e5487f", "ורוד"]];
+const TAG_NAMES = { horror: "אימה", anime: "אנימה", reality: "ריאליטי", romance: "רומנטיקה", documentary: "דוקו", korean: "קוריאני",
+  turkish: "טורקי", shows: "תוכניות ובידור", cooking: "בישול ואוכל", crime: "פשע ומתח", kids: "ילדים ומשפחה" };
+const HIDEABLE = ["horror", "anime", "reality", "romance", "documentary", "korean", "turkish", "shows", "cooking", "crime", "kids"];
+
+function prefSwitch(name, title, note = "") {
+  return `<label class="pref-row"><span><b>${title}</b>${note ? `<small>${note}</small>` : ""}</span>
+    <span class="switch"><input type="checkbox" data-pref="${name}" ${prefs[name] ? "checked" : ""}><i></i></span></label>`;
+}
+
+function personalSettings() {
+  const me = profiles.find((p) => p.id === profileId());
+  return `
+    <div class="setting-card"><h3>המראה שלי${me ? ` · ${esc(me.name)}` : ""}</h3>
+      <p class="small">הצבע של האפליקציה בפרופיל שלך.</p>
+      <div class="swatches">${ACCENTS.map(([id, color, name]) => `<button type="button" class="swatch${prefs.accent === id ? " on" : ""}" data-accent="${id}" style="background:${color}" aria-label="${name}" title="${name}"></button>`).join("")}</div>
+    </div>
+    <div class="setting-card"><h3>מראה הנגן</h3>
+      <div class="skins">${SKINS.map(([id, name, note]) => `<button type="button" class="skin${prefs.player_skin === id ? " on" : ""}" data-skin="${id}">
+        <span class="skin-pic ${id}" aria-hidden="true"><i class="t"></i><i class="p"></i><i class="b"></i></span><b>${name}</b><small>${note}</small></button>`).join("")}</div>
+    </div>
+    <div class="setting-card"><h3>צפייה</h3>
+      ${prefSwitch("autoplay", "הפרק הבא מתחיל לבד", "בסוף פרק הכפתור מתמלא, ואחרי 10 שניות הפרק הבא מתחיל")}
+      ${prefSwitch("intro", "פתיח באנימציה", "הפפיון והשם כשפותחים את האפליקציה")}
+    </div>
+    <div class="setting-card"><h3>דף הבית</h3>
+      ${prefSwitch("show_top10", "טופ 10 השבוע", "מה שכולם רואים עכשיו, מתוך הספרייה")}
+      ${prefSwitch("show_foryou", "מומלץ בשבילך", "לפי מה שצפית ושמרת")}
+      ${prefSwitch("show_new", "חדש בערוצים שלך", "מה שעלה לאחרונה בטלגרם")}
+    </div>
+    <div class="setting-card"><h3>מה להציג לי</h3>
+      ${prefSwitch("kids_only", "פרופיל ילדים", "רק סרטים וסדרות לילדים ולכל המשפחה")}
+      <p class="small">סוגים שלא מעניינים אותך. לחיצה מסתירה אותם מכל האפליקציה בפרופיל שלך:</p>
+      <div class="tag-chips">${HIDEABLE.map((id) => `<button type="button" class="chip${prefs.hide_tags.includes(id) ? " on" : ""}" data-hide-tag="${id}">${prefs.hide_tags.includes(id) ? "🚫 " : ""}${esc(TAG_NAMES[id] || id)}</button>`).join("")}</div>
+    </div>
+    <div class="setting-card" id="pushCard"></div>
+    <div class="setting-card"><h3>פרופילים</h3>
+      <p class="small">שם, תמונה, ומי עוד צופה כאן.</p>
+      <div class="row-buttons"><button type="button" class="btn" id="settingsProfiles">ניהול פרופילים</button><a class="btn" href="#/invite">✉️ הזמנת חבר</a></div>
+    </div>`;
+}
+
+function bindPersonalSettings() {
+  if ($("#settingsProfiles")) $("#settingsProfiles").onclick = () => showProfiles(true);
+  main.querySelectorAll("[data-accent]").forEach((b) => (b.onclick = () => {
+    main.querySelectorAll("[data-accent]").forEach((x) => x.classList.toggle("on", x === b));
+    savePrefs({ accent: b.dataset.accent });
+  }));
+  main.querySelectorAll("[data-skin]").forEach((b) => (b.onclick = () => {
+    main.querySelectorAll("[data-skin]").forEach((x) => x.classList.toggle("on", x === b));
+    savePrefs({ player_skin: b.dataset.skin });
+  }));
+  main.querySelectorAll("[data-pref]").forEach((input) => (input.onchange = () => savePrefs({ [input.dataset.pref]: input.checked })));
+  main.querySelectorAll("[data-hide-tag]").forEach((b) => (b.onclick = () => {
+    const id = b.dataset.hideTag;
+    const hide = prefs.hide_tags.includes(id) ? prefs.hide_tags.filter((x) => x !== id) : [...prefs.hide_tags, id];
+    b.classList.toggle("on", hide.includes(id));
+    b.textContent = `${hide.includes(id) ? "🚫 " : ""}${TAG_NAMES[id] || id}`;
+    savePrefs({ hide_tags: hide });
+  }));
+}
+
 async function showSettings() {
   document.title = "הגדרות · Shay's Time";
-  const st = await api("/api/settings");
+  const [st, mine] = await Promise.all([api("/api/settings"), api("/api/prefs").catch(() => null)]);
+  if (mine) applyPrefs(mine);
   main.innerHTML = `<section class="section page settings-page"><h2>הגדרות</h2>
+    ${personalSettings()}
+    <details class="advanced"><summary><span>הגדרות מתקדמות <small>· המק, טלגרם והחיבורים</small></span></summary>
     <div class="setting-card">
       <h3>פוסטרים ותקצירים בעברית ${st.tmdb ? `<span class="ok-mark">✓ מחובר</span>` : ""}</h3>
       ${st.tmdb
@@ -526,14 +672,13 @@ async function showSettings() {
       </form>
       <p class="small" id="tmdbNote"></p>
     </div>
-    <div class="setting-card" id="pushCard"></div>
     ${tvCard(st.tv)}
     <div class="setting-card" id="channelsCard">
       <h3>ערוצים</h3>
       <p class="small">כמה סרטונים נקראו מכל ערוץ. לוחצים על ערוץ כדי לראות את הפוסטים האחרונים שלו, ולמה כל אחד מופיע או לא מופיע באפליקציה.</p>
       <input id="channelFilter" class="channel-filter" placeholder="חיפוש ערוץ…" aria-label="חיפוש ערוץ">
       <ul class="channel-list" id="channelList"><li class="small">טוען…</li></ul>
-    </div></section>`;
+    </div></details></section>`;
   $("#tmdbForm").onsubmit = async (event) => {
     event.preventDefault();
     const key = $("#tmdbKey").value.trim();
@@ -549,6 +694,7 @@ async function showSettings() {
           : "לא הצלחתי לבדוק את המפתח. ודאו שהמחשב מחובר לאינטרנט ונסו שוב.";
     }
   };
+  bindPersonalSettings();
   bindTvCard();
   bindChannels().catch(() => {});
   bindPush().catch(() => {});
@@ -1154,7 +1300,18 @@ async function startDownloads(items) {
 }
 
 function qualityName(q) {
-  return q ? `\u2066${q}\u2069` : "לא ידועה";
+  return q ? qualityLabel(q) : "לא ידועה";
+}
+
+// "1080p" → "1080 · HD מלא" is still English; in Hebrew: what the picture is like.
+function qualityLabel(q) {
+  const n = parseInt(q || "", 10);
+  if (!n) return q || "";
+  if (n >= 2000) return "איכות על";
+  if (n >= 1000) return "איכות גבוהה מאוד";
+  if (n >= 700) return "איכות גבוהה";
+  if (n >= 470) return "איכות רגילה";
+  return "איכות נמוכה";
 }
 
 /* Downloads always take the best version found (see library.py). When even the best one is
@@ -1303,14 +1460,14 @@ function settingsPanel() {
     .map((v) => `<option value="${v}" ${v === auto ? "selected" : ""}>${AUTO_DELETE_NAMES[v]}</option>`)
     .join("");
   const limitOptions = dlSummary.choices.limit_gb
-    .map((g) => `<option value="${g}" ${g === st.limit_gb ? "selected" : ""}>${g ? `עד \u2066${g} GB\u2069` : "ללא מגבלה"}</option>`)
+    .map((g) => `<option value="${g}" ${g === st.limit_gb ? "selected" : ""}>${g ? `עד ${g} ג׳יגה` : "ללא מגבלה"}</option>`)
     .join("");
   const places = dlSummary.locations
     .map((l) => `<option value="${esc(l.folder)}" ${l.folder === st.folder ? "selected" : ""}>${esc(
       l.missing ? `${l.name} (לא מחובר)` : `${l.name}${l.free != null ? ` · ${size(l.free)} פנויים` : ""}`
     )}</option>`)
     .join("");
-  const usedText = `ההורדות תופסות ${size(dlSummary.used) || "0 MB"}${st.limit_gb ? ` מתוך \u2066${st.limit_gb} GB\u2069` : ""}`;
+  const usedText = `ההורדות תופסות ${size(dlSummary.used) || "0 מגה"}${st.limit_gb ? ` מתוך ${st.limit_gb} ג׳יגה` : ""}`;
   const freeText = dlSummary.free == null ? "🔌 הדיסק שנבחר לא מחובר" : `פנוי בדיסק: ${size(dlSummary.free)}`;
   const pct = st.limit_gb ? Math.min(100, (dlSummary.used / (st.limit_gb * 1024 ** 3)) * 100) : 0;
   return `<div class="settings">
@@ -1443,7 +1600,7 @@ function versionButtons(versions, always = false) {
     .map(
       (v, i) =>
         `<button class="version${v.low ? " is-low" : ""}" data-play="${esc(v.id)}" title="${esc(v.file_name)}">${v.lite ? "חסכוני · " : i === 0 ? "★ איכות גבוהה · " : ""}${v.low ? "⚠ " : ""}${esc(
-          [v.quality, size(v.size), v.chat].filter(Boolean).join(" · ")
+          [qualityLabel(v.quality), size(v.size), v.chat].filter(Boolean).join(" · ")
         )}</button>`
     )
     .join("")}</div>`;
@@ -1475,7 +1632,7 @@ const ICONS = {
 function qualityBadge(t) {
   const v = t.kind === "movie" ? t.versions[0] : t.seasons?.[0]?.episodes?.[0]?.versions?.[0];
   const q = parseInt(v?.quality || "", 10);
-  return q >= 2000 ? "4K" : q >= 720 ? "HD" : "";
+  return q >= 2000 ? "איכות על" : q >= 720 ? "איכות גבוהה" : "";
 }
 
 function titleFacts(t) {
@@ -1598,7 +1755,7 @@ async function openTitle(key, season) {
               <div class="small">${esc(duration(v.duration) || "")}</div></div>
             ${dlButton(v, episodeInfo(t, chosen.season, e.episode)).replace('class="dl"', 'class="dl ep-dl"')}
           </div>
-          <div class="small ep-info">${v.low ? `<span class="low">⚠ איכות ירודה</span> ` : ""}${esc([v.quality, size(v.size), v.chat].filter(Boolean).join(" · "))}</div>
+          <div class="small ep-info">${v.low ? `<span class="low">⚠ איכות ירודה</span> ` : ""}${esc([qualityLabel(v.quality), size(v.size), v.chat].filter(Boolean).join(" · "))}</div>
           ${versionButtons(e.versions)}
         </li>`;
       })
@@ -1686,7 +1843,7 @@ async function fixPicker(key) {
   box.className = "recommend-picker fix-picker";
   const videos = titleVideos(t);
   box.innerHTML = `
-    <p class="small">כפילויות מאחדים מהגלריה: לוחצים "בחירה" מעל רשימת הכותרים ובוחרים כמה.</p>
+    <p class="small">כפילויות מאחדים מהגלריה: לוחצים על החץ בצד המסך ← "בחירה", ובוחרים כמה כותרים.</p>
     ${videos.length > 1 ? `<h3>לא שייך לכאן</h3>
     <p class="small">סמנו פרקים או קבצים שהגיעו לכאן בטעות. הם יעברו לכותר משלהם.</p>
     <ul class="fix-videos">${videos
@@ -1755,6 +1912,11 @@ function setPicking(on) {
   document.querySelectorAll(".pick-toggle").forEach((b) => (b.textContent = on ? "סיום" : "בחירה"));
   if (on) pickBar().hidden = false;
   else if ($("#pickBar")) $("#pickBar").hidden = true;
+  const tab = $("#pickTab");
+  if (tab && !on) {
+    tab.classList.remove("open");
+    tab.querySelector(".pick-tab-arrow").textContent = "‹";
+  }
 }
 
 async function pickAction(what) {
@@ -1800,24 +1962,46 @@ function commonStart(names) {
   return shared.length >= 2 ? shared : names[0];
 }
 
-// A "בחירה" button over every gallery of titles.
-new MutationObserver(() => {
-  if (main.querySelector(".pick-toggle")) return;
-  // One "בחירה" button a page, over its first row or gallery of titles.
-  [...document.querySelectorAll("#main .section")].slice(0).some((section) => {
-    const h2 = section.querySelector(":scope > h2");
-    if (!h2 || !section.querySelector(".grid .card[data-open], .row .card[data-open]")) return false;
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "pick-toggle";
-    b.textContent = document.body.classList.contains("picking") ? "סיום" : "בחירה";
-    b.onclick = (event) => {
+// A tab on the side of the screen, there whenever the page has titles to pick (no scrolling back
+// up for it): folded it is a small arrow; open, it holds the "בחירה" button.
+function pickTab() {
+  let tab = $("#pickTab");
+  if (!tab) {
+    tab = document.createElement("div");
+    tab.id = "pickTab";
+    tab.className = "pick-tab";
+    tab.innerHTML = `<button type="button" class="pick-tab-arrow" aria-label="פתיחת כפתור הבחירה" aria-expanded="false">‹</button>
+      <button type="button" class="pick-toggle">בחירה</button>`;
+    tab.querySelector(".pick-tab-arrow").onclick = (event) => {
+      event.stopPropagation();
+      const open = !tab.classList.contains("open");
+      tab.classList.toggle("open", open);
+      event.currentTarget.setAttribute("aria-expanded", open);
+      event.currentTarget.textContent = open ? "›" : "‹";
+    };
+    tab.querySelector(".pick-toggle").onclick = (event) => {
       event.stopPropagation();
       setPicking(!document.body.classList.contains("picking"));
     };
-    h2.append(b);
-    return true;
-  });
+    document.body.append(tab);
+  }
+  return tab;
+}
+
+window.addEventListener("hashchange", () => {
+  const tab = $("#pickTab");
+  if (tab && !document.body.classList.contains("picking")) {
+    tab.classList.remove("open");
+    tab.querySelector(".pick-tab-arrow").textContent = "‹";
+  }
+});
+
+new MutationObserver(() => {
+  const has = !!main.querySelector(".grid .card[data-open], .row .card[data-open]");
+  const tab = pickTab();
+  if (tab.hidden === !has) return;
+  tab.hidden = !has;
+  if (!has && document.body.classList.contains("picking")) setPicking(false);
 }).observe(main, { childList: true, subtree: true });
 
 document.addEventListener(
@@ -2167,7 +2351,7 @@ function paintPlayer() {
       const fill = $("#upNextFill");
       fill.classList.remove("counting");
       void fill.offsetWidth; // Restart the countdown.
-      fill.classList.add("counting");
+      if (prefs.autoplay !== false) fill.classList.add("counting"); // Otherwise it waits for a tap.
     }
     card.classList.toggle("waiting", video.paused);
   } else if (!card.hidden) card.hidden = true;
@@ -2420,7 +2604,7 @@ $("#profiles").addEventListener("click", (event) => {
 
 document.addEventListener("click", (event) => {
   const el = event.target.closest(
-    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-stop],[data-phone-retry],[data-reconnect],[data-to-phone],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close],[data-recommend],[data-fix],[data-dismiss]"
+    "[data-watched],[data-forget],[data-profile],[data-add-profile],[data-manage-profiles],[data-del-profile],[data-avatar-emoji],[data-avatar-color],[data-avatar-clear],[data-avatar-save],[data-avatar-cancel],[data-dl],[data-dl-season],[data-dl-delete],[data-dl-stop],[data-phone-retry],[data-reconnect],[data-to-phone],[data-dl-retry],[data-play],[data-play-title],[data-open],[data-search],[data-resume],[data-mylist],[data-close],[data-recommend],[data-fix],[data-dismiss],[data-news-ok]"
   );
   if (!el) {
     if (event.target === $("#titleModal")) closeTitle();
@@ -2486,6 +2670,16 @@ document.addEventListener("click", (event) => {
   else if (d.mylist) toggleMyList(d.mylist);
   else if (d.recommend) recommendPicker(d.recommend);
   else if (d.fix) fixPicker(d.fix);
+  else if (d.newsOk) {
+    api("/api/news/dismiss", { method: "POST", body: JSON.stringify({ key: d.newsOk }) }).catch(() => {});
+    const item = el.closest(".news-item");
+    const row = item?.closest(".section");
+    item?.classList.add("going");
+    setTimeout(() => {
+      item?.remove();
+      if (row && !row.querySelector(".card")) row.remove();
+    }, 250);
+  }
   else if (d.dismiss) {
     api("/api/recommend/dismiss", { method: "POST", body: JSON.stringify({ key: d.dismiss }) }).catch(() => {});
     const card = el.closest(".card");
@@ -2720,6 +2914,8 @@ function route(event) {
   else if (hash === "#/movies/all") showAllOfKind("movie").catch(() => {});
   else if (hash === "#/movies") showKind("movie").catch(() => {});
   else if (hash === "#/shelves") showShelves().catch(() => {});
+  else if (hash === "#/channels") showChannels().catch(() => {});
+  else if (hash.startsWith("#/ch/")) showChannel(decodeURIComponent(hash.slice(5))).catch(() => {});
   else if (hash === "#/c/marvel-order") showMarvel().catch(() => {});
   else if (hash.startsWith("#/t/")) {
     // From a notification: the home page with the show open on it.
@@ -2750,7 +2946,7 @@ function playIntro() {
   const intro = $("#intro");
   if (!intro) return;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (reduced || sessionStorage.getItem("introShown")) return intro.remove();
+  if (reduced || sessionStorage.getItem("introShown") || prefs.intro === false) return intro.remove();
   sessionStorage.setItem("introShown", "1");
   intro.hidden = false;
   const done = () => intro.isConnected && intro.remove();
@@ -2772,6 +2968,7 @@ async function start() {
     renderProfileButton();
     const home = await api("/api/home");
     setMyList(home.mylist);
+    applyPrefs(home.prefs);
     seen = home.seen || {};
     refreshDownloads().catch(() => {});
     phoneUpdated();

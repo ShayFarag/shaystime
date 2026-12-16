@@ -39,6 +39,10 @@ def test_genres_and_words():
     assert "anime" in tags_for(title("Naruto", "series", studios=["TV Tokyo"], genres=["animation", "action"], lang="ja"))
     assert "animation" not in tags_for(title("Naruto", "series", genres=["animation"], lang="ja"))
     assert "animation" in tags_for(title("Shrek", genres=["animation", "comedy"], lang="en"))
+    # Cartoons for grown-ups are not on the cartoons shelf.
+    assert "animation" not in tags_for(title("Family Guy", "series", genres=["animation", "comedy"], lang="en"))
+    assert "animation" not in tags_for(title("Rick and Morty", "series", genres=["animation", "comedy"], lang="en", age="adult"))
+    assert "animation" in tags_for(title("Bluey", "series", genres=["animation", "kids"], lang="en"))
     assert "dubbed" in tags_for(title("שרק", files=["שרק מדובב 1080p.mp4"]))
     assert "dubbed" not in tags_for(title("שרק", files=["שרק 1080p.mp4"]))
     assert "kids" in tags_for(title("Bluey", "series", genres=["kids"]))

@@ -69,3 +69,13 @@ def test_removed_from_the_list_forgets_it():
     p["p1"]["mylist"] = []
     news.check(p, {"chef": show("chef", [(1, 1, 0)])})
     assert "chef" not in p["p1"]["episodes_known"]
+
+
+def test_ok_puts_the_note_away_until_a_newer_episode():
+    from server.news import unseen
+    by_key = {"show": {"key": "show"}}
+    person = {"progress": {}, "news": [{"key": "show", "season": 1, "episode": 2, "at": 2, "dismissed": True},
+                                       {"key": "show", "season": 1, "episode": 1, "at": 1}]}
+    assert unseen(person, by_key) == []
+    person["news"].append({"key": "show", "season": 1, "episode": 3, "at": 3})
+    assert [n["episode"] for n in unseen(person, by_key)] == [3]

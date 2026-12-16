@@ -202,12 +202,10 @@ def _message_id(video: dict) -> int:
     return int(str(video["id"]).rsplit(":", 1)[1])
 
 
-def rows(titles: list[dict], max_chats: int = 8) -> list[dict]:
+def rows(titles: list[dict], max_chats: int = 0) -> list[dict]:
     """The rows of the home page, as lists of title keys."""
     result = [
         {"name": "חדש בערוצים שלך", "keys": [t["key"] for t in titles[:ROW_SIZE]]},
-        {"name": "סדרות", "keys": [t["key"] for t in titles if t["kind"] == "series"][:ROW_SIZE], "more": "#/series"},
-        {"name": "סרטים", "keys": [t["key"] for t in titles if t["kind"] == "movie"][:ROW_SIZE], "more": "#/movies"},
     ]
     by_chat: dict[str, list[str]] = {}
     for t in titles:

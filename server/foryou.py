@@ -87,30 +87,93 @@ def for_you(person: dict, titles: list[dict], limit: int = 20) -> list[str]:
     if not picks:
         return []
     weights = taste(picks, by_key)
-    scored = [(s, t["key"]) for t in titles if t["key"] not in picks and (s := _score(t, weights)) > 0]
+    # What TMDB's viewers liked along with the titles this profile chose counts the most.
+    liked_with: dict[str, float] = {}
+    for key, weight in picks.items():
+        for rank, rid in enumerate((by_key[key].get("meta") or {}).get("related") or []):
+            liked_with[rid] = liked_with.get(rid, 0) + weight * (1 - rank / 40)
+    top = max(weights.values() or [1]) or 1
+    scored = []
+    for t in titles:
+        if t["key"] in picks:
+            continue
+        s = _score(t, weights) / top + 0.6 * liked_with.get((t.get("meta") or {}).get("id"), 0)
+        if s > 0.25:
+            scored.append((s, t["key"]))
     scored.sort(key=lambda x: -x[0])
     return [k for _, k in scored[:limit]]
 
 
+# How much sharing each kind of feature says about two titles being alike. Very common ones
+# (drama, Hebrew, a big network) say little; a series of movies or a studio's universe says a lot.
+WEIGHTS = {"collection": 6.0, "tag:marvel": 2.5, "tag:dc": 2.5, "tag:starwars": 2.5, "tag:disney": 1.2,
+           "tag:anime": 2.0, "tag:animation": 1.5, "tag:kids": 1.5, "tag:reality": 2.0, "tag:cooking": 2.5,
+           "tag:documentary": 1.5, "tag:shows": 1.2, "tag:korean": 1.5, "tag:turkish": 1.5, "tag:spanish": 1.2,
+           "tag:israeli": 0.6, "tag:dubbed": 0.5, "tag:drama": 0.3, "genre:drama": 0.2}
+FAMILY = {"tag:kids", "tag:animation", "tag:anime"}
+
+
+def _weight(f: str) -> float:
+    if f.startswith("collection:"):
+        return WEIGHTS["collection"]
+    if f in WEIGHTS:
+        return WEIGHTS[f]
+    if f.startswith("lang:"):
+        return 0.3 if f in ("lang:en", "lang:he") else 1.2
+    if f.startswith("genre:"):
+        return 0.5  # Its shelf (tag:…) already counts the same thing.
+    if f.startswith("tag:") and f[4:] in ("netflix", "hbo", "apple", "amazon", "keshet", "reshet", "kan", "yes", "hot", "bbc"):
+        return 0.4
+    return 1.0
+
+
+def compatible(a: dict, b: dict) -> bool:
+    """A cartoon for children and a crime drama for grown-ups are never alike."""
+    if bool(features(a) & FAMILY) != bool(features(b) & FAMILY):
+        return False
+    ages = {(a.get("meta") or {}).get("age"), (b.get("meta") or {}).get("age")}
+    return not {"adult", "kids"} <= ages
+
+
+def similarity(a: dict, b: dict) -> float:
+    """How alike two titles are, 0 and up."""
+    if not compatible(a, b):
+        return 0.0
+    mine, theirs = features(a) - {f"kind:{a.get('kind')}"}, features(b) - {f"kind:{b.get('kind')}"}
+    shared = mine & theirs
+    if not shared:
+        return 0.0
+    total = math.sqrt(sum(_weight(f) for f in mine) * sum(_weight(f) for f in theirs)) or 1
+    score = 3 * sum(_weight(f) for f in shared) / total
+    if a.get("kind") == b.get("kind"):
+        score *= 1.15
+    return score
+
+
 def like(title: dict, titles: list[dict], limit: int = 12, skip: set | None = None) -> list[str]:
-    """Titles most like this one: same collection first, then the most features in common."""
-    mine = features(title)
-    if not mine:
-        return []
+    """Titles most like this one: first those TMDB's viewers liked with it, then the same series
+    of movies, then the closest by kind of story, studio and language."""
     skip = (skip or set()) | {title["key"]}
+    by_meta = {}
+    for t in titles:
+        mid = (t.get("meta") or {}).get("id")
+        if mid and t["key"] not in skip:
+            by_meta.setdefault(mid, t)
+    out = []
+    for rid in (title.get("meta") or {}).get("related") or []:
+        t = by_meta.get(rid)
+        if t and t["key"] not in out and compatible(title, t):
+            out.append(t["key"])
     scored = []
     for t in titles:
-        if t["key"] in skip:
+        if t["key"] in skip or t["key"] in out:
             continue
-        theirs = features(t)
-        shared = mine & theirs - {f"kind:{title.get('kind')}"}
-        if not shared:
-            continue
-        score = len(shared) / math.sqrt(len(theirs)) + sum(3 for f in shared if f.startswith("collection:"))
-        score += 0.3 * (t.get("kind") == title.get("kind"))
-        scored.append((score, t["key"]))
+        score = similarity(title, t)
+        if score >= 1.0:
+            scored.append((score, t["key"]))
     scored.sort(key=lambda x: -x[0])
-    return [k for s, k in scored[:limit] if s >= 0.6]
+    out += [k for _, k in scored]
+    return out[:limit]
 
 
 def last_watched(person: dict, by_key: dict) -> str | None:

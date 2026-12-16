@@ -36,6 +36,28 @@ def needs_translation(text: str | None) -> bool:
     return bool(text) and not HEBREW.search(text) and bool(LATIN.search(text))
 
 
+DETAILS_VERSION = 2  # 2: recommendations, age rating and whether a show is still on the air.
+
+ADULT_RATINGS = {"TV-MA", "R", "NC-17", "18", "18+", "X"}
+TEEN_RATINGS = {"TV-14", "PG-13", "16", "15", "14"}
+KIDS_RATINGS = {"TV-Y", "TV-Y7", "TV-Y7-FV", "TV-G", "G", "0", "6", "7", "U"}
+
+
+def age_of(ratings: list[str]) -> str | None:
+    """'adult', 'teen', 'kids' or 'all' from the ratings a title got (the US one first)."""
+    ratings = [r.strip().upper() for r in ratings if r and r.strip()]
+    if not ratings:
+        return None
+    first = ratings[0]
+    if first in ADULT_RATINGS:
+        return "adult"
+    if first in TEEN_RATINGS:
+        return "teen"
+    if first in KIDS_RATINGS:
+        return "kids"
+    return "all"
+
+
 class Metadata:
     def __init__(self, cache_file: Path, tmdb_key: str | None):
         self.cache_file = cache_file
@@ -170,7 +192,7 @@ class Metadata:
 
     async def translate_known(self, limit: int = 60) -> int:
         """Translate descriptions looked up before translation existed. Returns how many are left."""
-        waiting = [k for k, r in self.cache.items() if r and not r.get("translated") and needs_translation(r.get("overview"))]
+        waiting = [k for k, r in self.cache.items() if isinstance(r, dict) and not r.get("translated") and needs_translation(r.get("overview"))]
         for key in waiting[:limit]:
             result = self.cache[key]
             hebrew = await self.translate(result["overview"])
@@ -182,14 +204,56 @@ class Metadata:
         self.save()
         return max(0, len(waiting) - limit)
 
+    async def trending(self, kind: str) -> list[str]:
+        """What people watch most this week (TMDB's weekly chart, and what is popular in Israel),
+        best first, as metadata ids. Asked again every six hours; empty without a TMDB key."""
+        if not self.tmdb_key:
+            return []
+        path = "tv" if kind == "series" else "movie"
+        cache_key = f"trending|{path}"
+        known = self.cache.get(cache_key)
+        if isinstance(known, dict) and time.time() - known.get("at", 0) < 6 * 3600:
+            return known.get("ids") or []
+        ids: list[str] = []
+        try:
+            requests = [
+                self.http.get(f"https://api.themoviedb.org/3/trending/{path}/week", params={"api_key": self.tmdb_key, "language": "he-IL"}),
+                # Watchable in Israel, most popular first.
+                self.http.get(f"https://api.themoviedb.org/3/discover/{path}", params={
+                    "api_key": self.tmdb_key, "language": "he-IL", "watch_region": "IL", "sort_by": "popularity.desc",
+                    "with_watch_monetization_types": "flatrate"}),
+            ]
+            answers = await asyncio.gather(*requests)
+            lists = []
+            for answer in answers:
+                answer.raise_for_status()
+                lists.append([f"tmdb:{path}:{r['id']}" for r in answer.json().get("results") or [] if r.get("id")])
+            # Taken in turns from the two charts.
+            for pair in zip(*lists):
+                for i in pair:
+                    if i not in ids:
+                        ids.append(i)
+            for rest in lists:
+                ids += [i for i in rest if i not in ids]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return (known or {}).get("ids") or [] if isinstance(known, dict) else []
+        if self.lock is None:
+            self.lock = asyncio.Lock()
+        async with self.lock:
+            self.cache[cache_key] = {"at": time.time(), "ids": ids}
+            self.dirty = True
+        return ids
+
     async def details(self, result: dict) -> None:
         """Adds the studios and channels, genres, original language and name, and (for a movie)
         the series of movies it is part of. Raises on a network error, so it can be tried again."""
         source, _, rest = str(result.get("id") or "").partition(":")
         if source == "tmdb" and self.tmdb_key:
             path, _, number = rest.partition(":")
+            extra = "recommendations,similar," + ("content_ratings" if path == "tv" else "release_dates")
             response = await self.http.get(
-                f"https://api.themoviedb.org/3/{path}/{number}", params={"api_key": self.tmdb_key, "language": "he-IL"}
+                f"https://api.themoviedb.org/3/{path}/{number}",
+                params={"api_key": self.tmdb_key, "language": "he-IL", "append_to_response": extra},
             )
             if response.status_code != 404:
                 response.raise_for_status()
@@ -204,6 +268,23 @@ class Metadata:
                 collection = item.get("belongs_to_collection")
                 if collection and collection.get("id"):
                     result["collection"] = {"id": collection["id"], "name": collection.get("name") or ""}
+                # Titles TMDB's viewers liked along with this one: "more like this" that really is.
+                related = []
+                for part in ("recommendations", "similar"):
+                    for r in ((item.get(part) or {}).get("results") or [])[:20]:
+                        rid = f"tmdb:{path}:{r.get('id')}"
+                        if r.get("id") and rid not in related:
+                            related.append(rid)
+                result["related"] = related[:30]
+                if path == "tv":
+                    ratings = sorted(item.get("content_ratings", {}).get("results") or [], key=lambda r: r.get("iso_3166_1") != "US")
+                    result["age"] = age_of([r.get("rating") or "" for r in ratings])
+                    result["on_air"] = bool(item.get("in_production")) or item.get("status") == "Returning Series"
+                    result["last_aired"] = item.get("last_air_date") or ""
+                else:
+                    dates = sorted(item.get("release_dates", {}).get("results") or [], key=lambda r: r.get("iso_3166_1") != "US")
+                    result["age"] = age_of([d.get("certification") or "" for r in dates for d in r.get("release_dates") or []])
+                result["popularity"] = item.get("popularity")
         elif source == "tvmaze":
             response = await self.http.get(f"https://api.tvmaze.com/shows/{rest}")
             if response.status_code != 404:
@@ -216,6 +297,8 @@ class Metadata:
                 result["lang"] = LANGUAGES.get(show.get("language") or "", "")
                 result["countries"] = [c for c in [(network.get("country") or {}).get("code")] if c]
                 result["original"] = show.get("name") or ""
+                result["on_air"] = show.get("status") == "Running"
+                result["last_aired"] = show.get("ended") or ""
         elif source == "itunes":
             response = await self.http.get("https://itunes.apple.com/lookup", params={"id": rest})
             response.raise_for_status()
@@ -223,12 +306,32 @@ class Metadata:
             if items:
                 result["genres"] = normalize_genres([items[0].get("primaryGenreName") or ""])
                 result["original"] = items[0].get("trackName") or ""
-        result["detailed"] = True
+        result["detailed"] = DETAILS_VERSION
+        await self.hebrew_names(result)
+
+    async def hebrew_names(self, result: dict) -> None:
+        """A Hebrew name where TMDB has only the English one ("The Bear" → "הדוב"); the English
+        one is kept in "original" for matching files."""
+        name = result.get("name") or ""
+        if name and not HEBREW.search(name) and LATIN.search(name) and not result.get("name_tried"):
+            result["name_tried"] = True
+            hebrew = await self.translate(name)
+            if hebrew and HEBREW.search(hebrew):
+                result.setdefault("original", name)
+                result["name_en"] = name
+                result["name"] = hebrew
+        collection = result.get("collection") or {}
+        cname = collection.get("name") or ""
+        if cname and not HEBREW.search(cname) and LATIN.search(cname) and not collection.get("tried"):
+            collection["tried"] = True
+            hebrew = await self.translate(re.sub(r"\s*[-–]?\s*Collection$", "", cname, flags=re.I))
+            if hebrew and HEBREW.search(hebrew):
+                collection["name"] = re.sub(r"^(?:אוסף|סדרת)\s+", "", hebrew)
 
     async def detail_known(self, limit: int = 200) -> int:
         """details() for titles looked up before it existed. Returns how many are left, or 0 when
         none could be done now (no internet?), so the caller waits before trying again."""
-        waiting = [r for r in self.cache.values() if r and not r.get("detailed")]
+        waiting = [r for r in self.cache.values() if isinstance(r, dict) and "id" in r and r.get("detailed") != DETAILS_VERSION]
         if not waiting:
             return 0
         semaphore = asyncio.Semaphore(6)

@@ -83,6 +83,9 @@ def unseen(person: dict, by_key: dict) -> list[dict]:
     for item in sorted(person.get("news") or [], key=lambda n: -n["at"]):
         if item["key"] in shows or item["key"] not in by_key:
             continue
+        if item.get("dismissed"):
+            shows.add(item["key"])  # "סבבה": nothing more about this show until a newer episode.
+            continue
         label = f"עונה {item['season']} · פרק {item['episode']}"
         if (item["key"], label) in started:
             continue

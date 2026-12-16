@@ -49,3 +49,31 @@ def test_like_this_puts_the_collection_first():
 def test_last_watched():
     person = {"progress": {"a": {"key": "thor", "updated": 1}, "b": {"key": "frozen", "updated": 5}}}
     assert last_watched(person, {x["key"]: x for x in LIB}) == "frozen"
+
+
+def _t(key, kind="series", tags=(), genres=(), lang="en", **meta):
+    return {"key": key, "title": key, "kind": kind, "tags": list(tags),
+            "meta": {"genres": list(genres), "lang": lang, "id": f"tmdb:tv:{key}", **meta}}
+
+
+def test_more_like_this_is_really_alike():
+    crime = _t("breaking", tags=["crime", "drama"], genres=["crime", "drama"])
+    titles = [
+        crime,
+        _t("ozark", tags=["crime", "drama"], genres=["crime", "drama"]),
+        _t("peppa", tags=["kids", "animation"], genres=["animation", "kids"]),
+        _t("bake", tags=["reality", "cooking"], genres=["reality"]),
+        _t("sopranos", tags=["crime", "drama"], genres=["crime", "drama"]),
+        _t("lovestory", tags=["romance", "drama"], genres=["romance", "drama"]),
+    ]
+    got = like(crime, titles)
+    assert got[:2] == ["ozark", "sopranos"] or set(got[:2]) == {"ozark", "sopranos"}
+    assert "peppa" not in got and "bake" not in got
+
+
+def test_tmdb_recommendations_come_first_but_never_a_cartoon_for_a_crime_show():
+    crime = _t("breaking", tags=["crime"], genres=["crime"], related=["tmdb:tv:better", "tmdb:tv:peppa"])
+    titles = [crime, _t("better", tags=["comedy"], genres=["comedy"]), _t("peppa", tags=["kids", "animation"]),
+              _t("ozark", tags=["crime"], genres=["crime"])]
+    got = like(crime, titles)
+    assert got[0] == "better" and "peppa" not in got and "ozark" in got
