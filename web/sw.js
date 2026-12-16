@@ -5,7 +5,7 @@
    piece by piece, with "Range"). */
 const SHELL = "shell-v1";
 const VIDEOS = "videos-v1";
-const SHELL_FILES = ["/", "/manifest.json", "/bow.svg", "/armchair.svg", "/logo.svg", "/icon.svg", "/icon-192.png", "/apple-touch-icon.png"];
+const SHELL_FILES = ["/", "/manifest.json", "/bow.svg", "/logo.svg", "/icon.svg", "/icon-192.png", "/apple-touch-icon.png"];
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();

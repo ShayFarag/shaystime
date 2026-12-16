@@ -651,41 +651,116 @@ select {
 }
 
 
-/* Profiles: each one a glass tile sitting in a cream baroque armchair. */
-.armchair {
-  position: relative; display: block; width: 176px; height: 150px; flex: none;
-  background: url("/armchair.svg") center bottom / contain no-repeat;
+/* Profiles: a theatre stage, red curtains on the sides, each profile a cinema sign of bulbs.
+   The pointer (or a tap) brings a spotlight on it; choosing one zooms into it. */
+.profiles.on-stage { background: radial-gradient(ellipse at 50% 100%, #1d1014 0%, #0a0a0c 55%), #0a0a0c; overflow-x: hidden; }
+.on-stage .profiles-inner { position: relative; z-index: 2; }
+.curtain {
+  position: fixed; top: 0; bottom: 0; width: clamp(46px, 13vw, 170px); z-index: 1; pointer-events: none;
+  background:
+    linear-gradient(90deg, rgba(0, 0, 0, .55), rgba(0, 0, 0, 0) 30%, rgba(0, 0, 0, .35) 52%, rgba(0, 0, 0, 0) 74%, rgba(0, 0, 0, .5)) 0 0 / 34px 100%,
+    linear-gradient(#7d1322, #5a0c18 70%, #3a0710);
+  box-shadow: inset 0 -40px 60px rgba(0, 0, 0, .6);
 }
-.armchair .cube { position: absolute; left: 50%; bottom: 36%; transform: translateX(-50%); }
-.armchair .avatar.large {
-  width: 78px; height: 78px; font-size: 38px; border-radius: 22px; color: #fff;
-  /* Liquid glass, tinted with the profile's own color (its plain color where color-mix is missing). */
-  background: linear-gradient(140deg, color-mix(in srgb, var(--c) 74%, rgba(255, 255, 255, .45)), color-mix(in srgb, var(--c) 48%, rgba(255, 255, 255, .06))) !important;
-  border: 1px solid rgba(255, 255, 255, .6);
-  -webkit-backdrop-filter: blur(12px) saturate(1.7); backdrop-filter: blur(12px) saturate(1.7);
-  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, .75), inset 0 -10px 18px rgba(0, 0, 0, .12), 0 10px 22px rgba(0, 0, 0, .5);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, .45);
-  transition: transform .2s;
+.curtain.left { left: 0; border-radius: 0 0 60% 0 / 0 0 8% 0; box-shadow: inset -18px 0 30px rgba(0, 0, 0, .65), inset 0 -40px 60px rgba(0, 0, 0, .6); }
+.curtain.right { right: 0; border-radius: 0 0 0 60% / 0 0 0 8%; box-shadow: inset 18px 0 30px rgba(0, 0, 0, .65), inset 0 -40px 60px rgba(0, 0, 0, .6); }
+.valance {
+  position: fixed; top: 0; left: 0; right: 0; height: 34px; z-index: 1; pointer-events: none;
+  background: radial-gradient(circle at 50% -10px, #8a1626 26px, transparent 27px) 0 0 / 64px 34px, linear-gradient(#6b0f1c, #6b0f1c) 0 0 / 100% 14px no-repeat;
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, .6));
 }
-.armchair .avatar.large::after {
-  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
-  background: linear-gradient(170deg, rgba(255, 255, 255, .45), rgba(255, 255, 255, 0) 42%);
+.valance::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 12px; height: 4px;
+  background: repeating-linear-gradient(90deg, #e2c37a 0 3px, #9c7430 3px 6px); opacity: .85;
 }
-.armchair .avatar.large.has-picture img { border-radius: 18px; width: calc(100% - 8px); height: calc(100% - 8px); margin: 4px; }
-.armchair .avatar.large.has-emoji { font-size: 46px; }
-.armchair.vacant .avatar.add {
-  background: rgba(255, 255, 255, .12) !important; border: 2px dashed rgba(255, 255, 255, .7); color: #fff; box-shadow: 0 8px 18px rgba(0, 0, 0, .35); font-size: 34px;
+.stage-floor {
+  position: fixed; left: 0; right: 0; bottom: 0; height: 26vh; z-index: 0; pointer-events: none;
+  background: linear-gradient(rgba(60, 34, 20, 0), rgba(60, 34, 20, .35)), repeating-linear-gradient(90deg, rgba(0, 0, 0, .25) 0 2px, transparent 2px 90px);
+  -webkit-mask: linear-gradient(transparent, #000 60%); mask: linear-gradient(transparent, #000 60%);
 }
-.profile:hover .armchair .avatar, .profile:focus-visible .armchair .avatar { transform: translateY(-6px); }
-.armchair .profile-edit-mark { top: 0; height: 100%; border-radius: 22px; font-size: 30px; z-index: 1; }
-.pname { margin-top: 4px; }
-.profile-list { gap: 10px 18px; }
+.on-stage .profile-list { gap: 18px 34px; }
+.on-stage .profile { --lit: 0; transition: opacity .4s, filter .4s; }
+
+/* The sign: a dark box in a gold frame, a row of bulbs around, the letter glowing in the profile's color. */
+.marquee {
+  position: relative; display: grid; place-items: center; width: 132px; height: 96px; border-radius: 14px;
+  background: linear-gradient(#2a1f12, #120d07); border: 3px solid #c49a45;
+  box-shadow: inset 0 0 18px rgba(0, 0, 0, .8), 0 12px 24px rgba(0, 0, 0, .6);
+  transition: transform .35s cubic-bezier(.3, 1.4, .5, 1), box-shadow .35s;
+}
+.bulbs {
+  position: absolute; inset: 3px; border-radius: 10px; pointer-events: none;
+  border: 4px dotted #ffe2a0; opacity: .35; transition: opacity .35s, filter .35s;
+}
+.marquee-face {
+  position: relative; font-size: 44px; font-weight: 800; line-height: 1;
+  color: color-mix(in srgb, var(--c, #e2c37a) 35%, #fff4d6);
+  text-shadow: 0 0 10px var(--c, #ffbf4d), 0 0 22px color-mix(in srgb, var(--c, #ffbf4d) 60%, transparent);
+  transition: text-shadow .35s, color .35s;
+}
+.marquee.has-emoji .marquee-face { font-size: 46px; text-shadow: 0 0 14px var(--c); }
+.marquee.has-picture .marquee-face { width: calc(100% - 26px); height: calc(100% - 26px); border-radius: 6px; overflow: hidden; box-shadow: 0 0 12px var(--c); }
+.marquee.has-picture img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.marquee.vacant { border-style: dashed; background: rgba(255, 255, 255, .03); }
+.marquee.vacant .marquee-face { color: #c49a45; text-shadow: none; font-weight: 300; }
+.marquee.vacant .bulbs { opacity: .15; }
+.marquee .profile-edit-mark { top: 0; height: 100%; border-radius: 11px; font-size: 30px; z-index: 2; }
+
+/* The spotlight: a cone from above and a pool of light on the floor, off until it finds you. */
+.on-stage .profile::before {
+  content: ""; position: absolute; left: 50%; bottom: -6px; width: 260px; height: 140vh; z-index: -1; pointer-events: none;
+  transform: translateX(-50%); clip-path: polygon(44% 0, 56% 0, 100% 100%, 0 100%);
+  background: linear-gradient(rgba(255, 244, 214, .03), rgba(255, 244, 214, .22));
+  -webkit-mask: linear-gradient(transparent, #000 35%, #000 88%, transparent); mask: linear-gradient(transparent, #000 35%, #000 88%, transparent);
+  filter: blur(5px); opacity: 0; transition: opacity .45s;
+}
+.on-stage .profile::after {
+  content: ""; position: absolute; left: 50%; bottom: -16px; width: 240px; height: 64px; z-index: -1; pointer-events: none;
+  transform: translateX(-50%); border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(255, 240, 200, .32), rgba(255, 240, 200, 0) 70%);
+  opacity: 0; transition: opacity .45s;
+}
+.on-stage .profile.picked::before, .on-stage .profile.picked::after,
+.on-stage .profile:focus-visible::before, .on-stage .profile:focus-visible::after { opacity: 1; }
+.on-stage .profile.picked .bulbs, .on-stage .profile:focus-visible .bulbs { opacity: 1; filter: drop-shadow(0 0 3px #ffcb5c); animation: twinkle 1.1s ease-in-out infinite alternate; }
+.on-stage .profile.picked .marquee, .on-stage .profile:focus-visible .marquee { transform: translateY(-6px) scale(1.06); box-shadow: inset 0 0 18px rgba(0, 0, 0, .8), 0 0 26px rgba(255, 200, 100, .35), 0 16px 30px rgba(0, 0, 0, .6); }
+.on-stage .profile.picked .marquee-face, .on-stage .profile:focus-visible .marquee-face { text-shadow: 0 0 12px var(--c, #ffbf4d), 0 0 30px var(--c, #ffbf4d), 0 0 50px color-mix(in srgb, var(--c, #ffbf4d) 50%, transparent); }
+.on-stage .profile.picked .pname, .on-stage .profile:focus-visible .pname { color: #fff; }
+@media (hover: hover) and (pointer: fine) {
+  .on-stage .profile:hover::before, .on-stage .profile:hover::after { opacity: 1; }
+  .on-stage .profile:hover .bulbs { opacity: 1; filter: drop-shadow(0 0 3px #ffcb5c); animation: twinkle 1.1s ease-in-out infinite alternate; }
+  .on-stage .profile:hover .marquee { transform: translateY(-6px) scale(1.06); box-shadow: inset 0 0 18px rgba(0, 0, 0, .8), 0 0 26px rgba(255, 200, 100, .35), 0 16px 30px rgba(0, 0, 0, .6); }
+  .on-stage .profile:hover .marquee-face { text-shadow: 0 0 12px var(--c, #ffbf4d), 0 0 30px var(--c, #ffbf4d), 0 0 50px color-mix(in srgb, var(--c, #ffbf4d) 50%, transparent); }
+}
+.on-stage .profile:hover .avatar, .on-stage .profile:focus-visible .avatar { outline: none; }
+@keyframes twinkle { from { opacity: .75; } to { opacity: 1; } }
+
+/* Chosen: the others step into the dark, then a close-up into the sign, and the home page behind. */
+.profiles.choosing .profile:not(.picked), .profiles.choosing .row-buttons, .profiles.choosing h1 { opacity: .25; filter: blur(1px); }
+.profiles.zoom { transition: transform .9s cubic-bezier(.55, 0, .75, .4), opacity .45s ease-in .45s; transform: scale(9); opacity: 0; pointer-events: none; }
 @media (max-width: 640px) {
-  .armchair { width: 150px; height: 128px; }
-  .armchair .avatar.large { width: 66px; height: 66px; font-size: 32px; }
-  .armchair .avatar.large.has-emoji { font-size: 38px; }
-  .armchair .profile-edit-mark { height: 100%; }
+  .marquee { width: 112px; height: 82px; }
+  .marquee-face { font-size: 36px; }
+  .on-stage .profile-list { gap: 26px 22px; }
 }
+@media (prefers-reduced-motion: reduce) {
+  .bulbs { animation: none !important; }
+  .marquee { transition: none; }
+}
+
+/* An iPad: the menu floats at the bottom in a glass capsule, with the names under the icons. */
+body.tablet .tabs {
+  position: fixed; left: 50%; right: auto; top: auto; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  z-index: 30; width: max-content; max-width: calc(100vw - 32px); display: flex; gap: 2px; padding: 6px; border-radius: 999px;
+  background: rgba(28, 28, 34, .55); border: 1px solid var(--glass-edge); border-top: 1px solid rgba(255, 255, 255, .2);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, .55), var(--glass-shine);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+}
+body.tablet .tabs a { flex-direction: column; gap: 3px; font-size: 12.5px; padding: 7px 20px; min-height: 0; border-radius: 999px; }
+body.tablet .tabs svg { display: block; width: 25px; height: 25px; }
+body.tablet .tabs span { display: inline; }
+body.tablet .tabs b { position: absolute; top: 0; inset-inline-end: 8px; font-size: 10px; padding: 0 5px; }
+body.tablet main { padding-bottom: calc(104px + env(safe-area-inset-bottom)); }
 
 /* The opening animation. */
 .intro {
@@ -1304,3 +1379,20 @@ body.offline-mode .search, body.offline-mode #searchForm { opacity: .4; pointer-
 .whats-new summary h3::after { content: " ›"; color: var(--muted, #999); }
 .whats-new[open] summary h3::after { content: " ⌄"; }
 .update-entry + .update-entry { border-top: 1px solid rgba(255, 255, 255, .1); margin-top: 12px; padding-top: 10px; }
+
+/* No room for the search box: a round glass button, which opens the box across the header. */
+body.search-compact:not(.search-open) .search { flex: none; width: 42px; height: 42px; }
+body.search-compact:not(.search-open) .search input { opacity: 0; pointer-events: none; padding: 0; width: 42px; border: 0; box-shadow: none; }
+body.search-compact:not(.search-open) .search > button {
+  inset-inline-start: 0; width: 42px; height: 42px; padding: 0; align-items: center; justify-content: center; border-radius: 50%;
+  color: var(--text); background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+}
+body.search-open .search {
+  position: absolute; inset-inline: 3vw; bottom: 10px; z-index: 50; max-width: none; margin: 0;
+  animation: search-open .28s cubic-bezier(.3, 1.2, .5, 1) both; transform-origin: right center;
+}
+[dir="ltr"] body.search-open .search { transform-origin: left center; }
+body.search-open .search input { background: #16161b; border-color: rgba(255, 255, 255, .22); }
+@keyframes search-open { from { opacity: 0; transform: scaleX(.15); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { body.search-open .search { animation: none; } }

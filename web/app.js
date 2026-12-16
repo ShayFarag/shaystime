@@ -30,6 +30,14 @@ async function api(path, options = {}) {
 }
 
 const APPLE_TOUCH = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+// An iPad (or another tablet): the menu floats at the bottom like on the phone, with its names.
+const TABLET = (APPLE_TOUCH || /Android/.test(navigator.userAgent)) && navigator.maxTouchPoints > 0 && Math.min(screen.width, screen.height) >= 700;
+if (TABLET) {
+  document.body.classList.add("tablet");
+  // Out of the header: a blurred header would hold a fixed bar inside it.
+  const tabs = document.querySelector(".tabs");
+  if (tabs) document.body.append(tabs);
+}
 
 // A question in the app's own glass, instead of the browser's grey box. Resolves true or false.
 function askConfirm(title, text, ok = "אישור", danger = false) {
@@ -2615,7 +2623,42 @@ $("#backButton").onclick = () => {
 /* The highlight slides from tab to tab. */
 /* On the home page of a phone the picture runs up behind the header, which turns to glass
    only once the page is scrolled (as in the Apple TV app). */
+/* Where the header has no room for the search box (a narrow window, a small phone), it is a round
+   button that opens the box across the header, and closes again once the search is done. */
+function fitSearch() {
+  const body = document.body;
+  if (body.classList.contains("search-open")) return;
+  body.classList.remove("search-compact");
+  const room = $("#searchInput").getBoundingClientRect().width;
+  if (room && room < 200) body.classList.add("search-compact");
+}
+function openSearch() {
+  document.body.classList.add("search-open");
+  $("#searchInput").focus();
+}
+function closeSearch() {
+  if (!document.body.classList.contains("search-open")) return;
+  document.body.classList.remove("search-open");
+  fitSearch();
+}
+window.addEventListener("resize", fitSearch);
+// Reached with the keyboard while it is a button: open it.
+$("#searchInput").addEventListener("focus", () => {
+  if (document.body.classList.contains("search-compact")) document.body.classList.add("search-open");
+});
+$("#searchInput").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    $("#searchInput").value = "";
+    $("#searchInput").blur();
+    closeSearch();
+  }
+});
+$("#searchInput").addEventListener("blur", () => setTimeout(() => {
+  if (document.activeElement !== $("#searchInput") && !$("#searchInput").value.trim()) closeSearch();
+}, 250));
+
 function markHome() {
+  requestAnimationFrame(fitSearch);
   const home = !location.hash || location.hash === "#/";
   document.body.classList.toggle("home", home);
   document.documentElement.style.setProperty("--top-h", `${$(".top").offsetHeight}px`);
@@ -3017,6 +3060,7 @@ function editProfile(id) {
 function renderEditor() {
   const e = editing;
   const preview = { name: e.name || "?", color: e.color, emoji: e.emoji, picture: e.newPicture || e.picture };
+  $("#profiles").classList.remove("on-stage");
   $("#profiles").innerHTML = `<div class="profiles-inner profile-editor">
     <h1>עריכת פרופיל</h1>
     <div class="editor-top">
@@ -3119,21 +3163,37 @@ function renderProfileButton() {
   $("#profileButton").setAttribute("aria-label", p ? `פרופיל: ${p.name}. החלפת פרופיל` : "בחירת פרופיל");
 }
 
+/* A profile on the stage: its letter (or emoji, or picture) lit up in a cinema sign of bulbs. */
+function marquee(p) {
+  const face = p.picture
+    ? `<img src="${esc(p.picture)}" alt="">`
+    : esc(p.emoji || [...p.name][0] || "?");
+  return `<span class="marquee${p.picture ? " has-picture" : p.emoji ? " has-emoji" : ""}" style="--c:${esc(p.color)}">` +
+    `<span class="bulbs" aria-hidden="true"></span><span class="marquee-face">${face}</span>` +
+    `<span class="profile-edit-mark" aria-hidden="true">✎</span></span>`;
+}
+
+const STAGE = `<div class="curtain left" aria-hidden="true"></div><div class="curtain right" aria-hidden="true"></div>
+  <div class="valance" aria-hidden="true"></div><div class="stage-floor" aria-hidden="true"></div>`;
+
 function showProfiles(managing = false) {
   const box = $("#profiles");
   editing = null;
   box.classList.toggle("managing", managing === true);
-  box.innerHTML = `<div class="profiles-inner">
+  box.classList.add("on-stage");
+  box.classList.remove("choosing", "zoom");
+  box.style.transformOrigin = "";
+  box.innerHTML = STAGE + `<div class="profiles-inner">
     <h1>מי צופה?</h1>
     <div class="profile-list">${profiles
       .map(
         (p) => `<div class="profile-item">
-          <button class="profile" data-profile="${esc(p.id)}"><span class="armchair"><span class="cube">${avatar(p, "large")}<span class="profile-edit-mark" aria-hidden="true">✎</span></span></span><span class="pname">${esc(p.name)}</span></button>
+          <button class="profile" data-profile="${esc(p.id)}">${marquee(p)}<span class="pname">${esc(p.name)}</span></button>
           ${profiles.length > 1 ? `<button class="profile-del" data-del-profile="${esc(p.id)}" aria-label="מחיקת ${esc(p.name)}">✕</button>` : ""}
         </div>`
       )
       .join("")}
-      <div class="profile-item"><button class="profile" data-add-profile><span class="armchair vacant"><span class="cube"><span class="avatar large add">＋</span></span></span><span class="pname">פרופיל חדש</span></button></div>
+      <div class="profile-item"><button class="profile" data-add-profile><span class="marquee vacant"><span class="bulbs" aria-hidden="true"></span><span class="marquee-face">＋</span></span><span class="pname">פרופיל חדש</span></button></div>
     </div>
     <p class="manage-hint">לחצו על פרופיל כדי לשנות שם, אווטאר, תמונה או צבע</p>
     <div class="row-buttons center"><button class="btn" data-manage-profiles>${managing === true ? "סיום" : "ניהול פרופילים"}</button>
@@ -3143,9 +3203,34 @@ function showProfiles(managing = false) {
   box.hidden = false;
 }
 
-function chooseProfile(id) {
+let choosing = false;
+async function chooseProfile(id, button) {
+  const box = $("#profiles");
+  // The spotlight finds the chosen one, then a close-up into it, and the home page behind it.
+  if (button && !choosing && !matchMedia("(prefers-reduced-motion: reduce)").matches && box.classList.contains("on-stage")) {
+    choosing = true;
+    box.querySelectorAll(".profile.picked").forEach((b) => b.classList.remove("picked"));
+    button.classList.add("picked");
+    box.classList.add("choosing");
+    await new Promise((r) => setTimeout(r, 650));
+    const face = (button.querySelector(".marquee") || button).getBoundingClientRect();
+    box.style.transformOrigin = `${face.left + face.width / 2}px ${face.top + face.height / 2}px`;
+    localStorage.setItem("profile", id);
+    current = { query: "", titles: [] };
+    myList.clear();
+    if (location.hash.startsWith("#/search/")) location.hash = "#/";
+    box.classList.add("zoom");
+    start();
+    await new Promise((r) => setTimeout(r, 900));
+    box.hidden = true;
+    box.classList.remove("choosing", "zoom");
+    box.style.transformOrigin = "";
+    button.classList.remove("picked");
+    choosing = false;
+    return;
+  }
   localStorage.setItem("profile", id);
-  $("#profiles").hidden = true;
+  box.hidden = true;
   current = { query: "", titles: [] };
   myList.clear();
   if (location.hash.startsWith("#/search/")) location.hash = "#/";
@@ -3188,7 +3273,7 @@ document.addEventListener("click", (event) => {
     forgetProgress(d.watched || d.forget, Boolean(d.watched));
     return;
   }
-  if (d.profile) return $("#profiles").classList.contains("managing") ? editProfile(d.profile) : chooseProfile(d.profile);
+  if (d.profile) return $("#profiles").classList.contains("managing") ? editProfile(d.profile) : chooseProfile(d.profile, el);
   if (d.avatarEmoji !== undefined && editing) {
     editing.emoji = d.avatarEmoji;
     editing.picture = editing.newPicture = "";
@@ -3348,8 +3433,12 @@ $("#suggest").addEventListener("click", (event) => {
 
 $("#searchForm").addEventListener("submit", (event) => {
   event.preventDefault();
+  const body = document.body;
+  if (body.classList.contains("search-compact") && !body.classList.contains("search-open") && !$("#searchInput").value.trim()) return openSearch();
   $("#suggest").hidden = true;
   const q = $("#searchInput").value.trim();
+  if (!q) return closeSearch();
+  setTimeout(closeSearch, 50);
   if (q) location.hash = `#/search/${encodeURIComponent(q)}`;
   $("#searchInput").value = "";
   $("#searchInput").blur();
