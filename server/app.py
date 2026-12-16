@@ -1156,8 +1156,19 @@ async def revoke_share(request: Request, invite_id: str):
 
 
 @app.delete("/api/invites/{item_id}")
-async def cancel_invite(request: Request, item_id: str):
-    invites.cancel(item_id)
+async def cancel_invite(request: Request, item_id: str, remove: int = 0):
+    """Cancel a request that waits, or with remove=1 take it off the list (any request)."""
+    if remove:
+        invites.remove(item_id)
+    else:
+        invites.cancel(item_id)
+    return await invites_answer(request)
+
+
+@app.delete("/api/invites")
+async def clear_invites(request: Request):
+    """Empty the list of requests, to start again."""
+    invites.remove()
     return await invites_answer(request)
 
 

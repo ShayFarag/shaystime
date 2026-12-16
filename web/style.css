@@ -588,7 +588,7 @@ select {
 .invite-row { display: flex; align-items: center; gap: 12px; }
 .invite-mark { font-size: 20px; width: 26px; text-align: center; }
 .invite-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.invite-text b { overflow-wrap: anywhere; text-align: right; direction: ltr; unicode-bidi: plaintext; }
+.invite-text b { overflow-wrap: break-word; text-align: right; direction: ltr; unicode-bidi: plaintext; }
 .invite-text small { color: var(--muted, #aaa); font-size: 13px; }
 .invite-item.declined, .invite-item.cancelled { opacity: .55; }
 .invite-share { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; padding-inline-start: 38px; }
@@ -1220,3 +1220,13 @@ details.advanced > summary small { font-weight: 400; color: var(--muted); }
 .key-card > summary { list-style: none; cursor: pointer; }
 .key-card > summary::-webkit-details-marker { display: none; }
 .key-card > summary h3 { margin-bottom: 4px; }
+
+/* Invite page: a title with an action beside it, and the delete button of each request. */
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.card-head h3 { margin: 0; }
+.invite-remove { flex: none; width: 36px; height: 36px; display: grid; place-items: center; color: var(--muted, #aaa); }
+.invite-remove svg { width: 18px; height: 18px; }
+.invite-remove:hover { color: #ff6b6b; }
+.invite-list { margin-top: 12px; }
+
+#sharesCard .invite-row .btn { flex: none; padding: 8px 14px; font-size: 14px; }

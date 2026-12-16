@@ -303,6 +303,17 @@ class Invites:
                 return True
         return False
 
+    def remove(self, item_id: str | None = None) -> int:
+        """Take friend requests off the list, to start again: one, or with no id all of them.
+        A request still waiting is dropped with it; an invite already sent stays valid at
+        Tailscale (taking that access back is in "who is connected")."""
+        keep = [i for i in self.items if i["kind"] != "invite" or (item_id is not None and i["id"] != item_id)]
+        gone = len(self.items) - len(keep)
+        if gone:
+            self.items[:] = keep
+            self.state.save()
+        return gone
+
     async def answer_in_app(self, item_id: str, yes: bool) -> bool:
         """The owner's answer from the app (he is recognized by his Tailscale account)."""
         item = next((i for i in self.items if i["id"] == item_id and i["status"] == "pending"), None)

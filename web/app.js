@@ -873,16 +873,23 @@ function inviteItem(i, owner = false) {
     : "";
   return `<li class="invite-item ${esc(i.status)}">
     <div class="invite-row"><span class="invite-mark">${mark}</span>
-      <div class="invite-text"><b dir="ltr">${esc(i.email)}</b><small>${esc(text)}${i.error ? ` · ${esc(i.error)}` : ""} · ביקש/ה: ${esc(i.by || "")}</small></div>
-      ${i.status === "pending" && !owner ? `<button class="p-round small" data-invite-cancel="${esc(i.id)}" aria-label="ביטול">✕</button>` : ""}
+      <div class="invite-text"><b dir="ltr">${esc(i.email).replace("@", "<wbr>@")}</b><small>${esc(text)}${i.error ? ` · ${esc(i.error)}` : ""} · ביקש/ה: ${esc(i.by || "")}</small></div>
+      <button class="p-round small invite-remove" data-invite-remove="${esc(i.id)}" aria-label="מחיקת הבקשה" title="מחיקה"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4zm-3 6h12l-1 12H7zm4 2v8h1.5v-8zm3.5 0v8H15v-8z"/></svg></button>
     </div>${i.status === "pending" && owner ? `<div class="invite-share"><button class="btn primary" data-invite-answer="${esc(i.id)}" data-yes="1">✓ אישור</button><button class="btn" data-invite-answer="${esc(i.id)}" data-yes="0">דחייה</button></div>` : ""}${share}</li>`;
 }
 
-async function showInvite() {
+let inviteShown = "", sharesShown = "";
+async function showInvite(quiet = false) {
   document.title = "הזמנת חבר · Shay's Time";
   clearTimeout(invitePoll);
   const st = await api("/api/invites");
   if (location.hash !== "#/invite") return;
+  // Checked again in the background: the page is drawn again only if something changed,
+  // so it does not jump while it is read.
+  const shown = JSON.stringify(st);
+  if (quiet && shown === inviteShown && $(".invite-page")) return pollInvite(st);
+  inviteShown = shown;
+  const scroll = window.scrollY;
   const keyForm = (replace) => `
     <ol>
       <li>נכנסים ל<a href="https://login.tailscale.com/admin/settings/oauth" target="_blank" rel="noopener"><u>דף ה-OAuth של Tailscale</u></a> ולוחצים <b dir="ltr">Generate OAuth client…</b>.</li>
@@ -920,10 +927,13 @@ async function showInvite() {
       <p class="small" id="inviteNote">${st.telegram || st.owner ? "" : "טלגרם לא מחובר כרגע, אז אי אפשר לשלוח בקשה."}</p>
     </div>
     ${keyCard}
-    ${st.items.length ? `<div class="setting-card"><h3>בקשות</h3><ul class="invite-list">${st.items.map((i) => inviteItem(i, st.owner)).join("")}</ul></div>` : ""}
-    ${st.owner && st.ready ? `<div class="setting-card" id="sharesCard"><h3>מי מחובר למק</h3><p class="small">טוען…</p></div>` : ""}
+    ${st.items.length ? `<div class="setting-card"><div class="card-head"><h3>בקשות</h3><button class="link-button" data-invite-clear>מחיקת הכל</button></div>
+      <ul class="invite-list">${st.items.map((i) => inviteItem(i, st.owner)).join("")}</ul></div>` : ""}
+    ${st.owner && st.ready ? `<div class="setting-card" id="sharesCard">${sharesShown || `<h3>מי מחובר למק</h3><p class="small">טוען…</p>`}</div>` : ""}
   </section>`;
-  if ($("#sharesCard")) loadShares().catch(() => {});
+  if (quiet) window.scrollTo(0, scroll);
+  if ($("#sharesCard") && !quiet) loadShares().catch(() => {});
+  else if ($("#sharesCard")) bindShares();
   const fail = (id, error, texts) => {
     $(id).textContent = texts[error.message] || "משהו לא הצליח. נסו שוב עוד מעט.";
   };
@@ -966,12 +976,23 @@ async function showInvite() {
       showInvite();
     };
   });
-  main.querySelectorAll("[data-invite-cancel]").forEach((b) => {
+  main.querySelectorAll("[data-invite-remove]").forEach((b) => {
     b.onclick = async () => {
-      await api(`/api/invites/${encodeURIComponent(b.dataset.inviteCancel)}`, { method: "DELETE" }).catch(() => {});
+      const item = st.items.find((i) => i.id === b.dataset.inviteRemove);
+      const sent = item && (item.status === "approved" || item.status === "sent" || item.url);
+      if (!confirm(`למחוק את הבקשה של ${item?.email || "החבר"}?${sent ? "\nההזמנה שכבר נשלחה נשארת בתוקף. לביטול הגישה: \"מי מחובר למק\"." : ""}`)) return;
+      await api(`/api/invites/${encodeURIComponent(b.dataset.inviteRemove)}?remove=1`, { method: "DELETE" })
+        .then(() => toast("הבקשה נמחקה ✓"), () => toast("המחיקה לא עברה. נסו שוב."));
       showInvite();
     };
   });
+  const clear = main.querySelector("[data-invite-clear]");
+  if (clear)
+    clear.onclick = async () => {
+      if (!confirm("למחוק את כל הבקשות ולהתחיל מחדש?\nהזמנות שכבר נשלחו נשארות בתוקף. לביטול גישה: \"מי מחובר למק\".")) return;
+      await api("/api/invites", { method: "DELETE" }).then(() => toast("כל הבקשות נמחקו ✓"), () => toast("המחיקה לא עברה. נסו שוב."));
+      showInvite();
+    };
   main.querySelectorAll("[data-invite-copy]").forEach((b) => {
     b.onclick = async () => {
       const item = st.items.find((i) => i.id === b.dataset.inviteCopy);
@@ -983,9 +1004,14 @@ async function showInvite() {
       }
     };
   });
-  // While something waits for Shay, refresh quietly so his answer shows up here.
+  pollInvite(st);
+}
+
+// While something waits for Shay, check quietly so his answer shows up here.
+function pollInvite(st) {
+  clearTimeout(invitePoll);
   if (st.key_pending || st.items.some((i) => i.status === "pending" || i.status === "waiting_key"))
-    invitePoll = setTimeout(() => location.hash === "#/invite" && !document.activeElement?.matches("input") && showInvite().catch(() => {}), 4000);
+    invitePoll = setTimeout(() => location.hash === "#/invite" && !document.activeElement?.matches("input") && showInvite(true).catch(() => {}), 4000);
 }
 
 /* Who the Mac is shared with, for the owner: each friend, and a button to take the access back. */
@@ -995,14 +1021,20 @@ async function loadShares() {
   try {
     r = await api("/api/invites/shares");
   } catch (error) {
-    card.innerHTML = `<h3>מי מחובר למק</h3><p class="small">לא הצלחתי לקבל את הרשימה מ-Tailscale. נסו שוב עוד מעט.</p>`;
+    if (card) card.innerHTML = sharesShown || `<h3>מי מחובר למק</h3><p class="small">לא הצלחתי לקבל את הרשימה מ-Tailscale. נסו שוב עוד מעט.</p>`;
     return;
   }
   const rows = r.shares.map((x) => `<li class="invite-item"><div class="invite-row"><span class="invite-mark">${x.accepted ? "✅" : "✉️"}</span>
-      <div class="invite-text"><b dir="ltr">${esc(x.login || x.email || "קישור הזמנה")}</b><small>${x.accepted ? "מחובר/ת" : "הוזמן/ה, עוד לא אישר/ה"}</small></div>
+      <div class="invite-text"><b dir="ltr">${esc(x.login || x.email || "קישור הזמנה").replace("@", "<wbr>@")}</b><small>${x.accepted ? "מחובר/ת" : "הוזמן/ה, עוד לא אישר/ה"}</small></div>
       <button class="btn" data-revoke="${esc(x.id)}">${x.accepted ? "ביטול גישה" : "ביטול הזמנה"}</button></div></li>`);
-  card.innerHTML = `<h3>מי מחובר למק</h3>${rows.length ? `<ul class="invite-list">${rows.join("")}</ul>` : `<p class="small">עוד לא שיתפת את המק עם אף אחד.</p>`}`;
-  card.querySelectorAll("[data-revoke]").forEach((b) => {
+  sharesShown = `<h3>מי מחובר למק</h3>${rows.length ? `<ul class="invite-list">${rows.join("")}</ul>` : `<p class="small">עוד לא שיתפת את המק עם אף אחד.</p>`}`;
+  if (!$("#sharesCard")) return;
+  $("#sharesCard").innerHTML = sharesShown;
+  bindShares();
+}
+
+function bindShares() {
+  $("#sharesCard").querySelectorAll("[data-revoke]").forEach((b) => {
     b.onclick = async () => {
       if (!confirm("לבטל את הגישה? החבר לא יוכל להיכנס יותר ל-Shay's Time.")) return;
       b.disabled = true;
