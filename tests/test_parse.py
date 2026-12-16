@@ -262,3 +262,12 @@ def test_marked_files_stay_one_title_when_names_change():
     together = {"1:1": "j1", "1:2": "j1", "1:3": "j1"}
     merged = merge_same_titles([dict(v) for v in videos], groups, None, together)
     assert len(merged) == 1 and sorted(merged[0]["aliases"]) == ["avengers", "ironman"]  # People said they are one.
+
+
+def test_episode_number_followed_by_underscore():
+    from server.parse import parse_name
+    p = parse_name("kitchen-nightmares-israel.S2E10_480P.mp4", "מהפכה במטבח עונה 2 פרק 7_480P")
+    assert (p["title"], p["season"], p["episode"]) == ("מהפכה במטבח", 2, 10)
+    p = parse_name("kitchen-nightmares-israel.S1E1_480P.mp4")
+    assert (p["title"], p["season"], p["episode"]) == ("kitchen nightmares israel", 1, 1)
+    assert parse_name("Show_S01E02_720p.mkv")["episode"] == 2

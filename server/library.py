@@ -300,8 +300,8 @@ def _words(text: str) -> list[str]:
 def matches(query: str, text: str) -> bool:
     """Every word of the query is in the text, ignoring spaces, dashes and case."""
     haystack = compact(text)
-    if not haystack:
-        return False
+    if not haystack or not compact(query):
+        return False  # A search of only signs ("😀", "!!") names nothing.
     return compact(query) in haystack or all(w in haystack for w in _words(query))
 
 
