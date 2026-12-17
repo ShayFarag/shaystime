@@ -118,6 +118,7 @@ async function setPoster(key, clear) {
     current.titles = (current.titles || []).filter((x) => x.key !== key && x.key !== r.key);
     current.query = null;
     pageStale = true;
+    upcomingCache = null; // The "coming soon" cards too.
     toast(clear ? "התמונה המקורית חזרה ✓" : "התמונה נשמרה ✓");
     openTitle(r.key || key);
   } catch {
@@ -515,7 +516,7 @@ function setMyList(items) {
 
 function listCard(m, byKey) {
   return cardHtml({
-    poster: m.poster || (m.thumb_id ? `/thumb/${encodeURIComponent(m.thumb_id)}` : null),
+    poster: byKey?.[m.key]?.meta?.poster || m.poster || (m.thumb_id ? `/thumb/${encodeURIComponent(m.thumb_id)}` : null),
     title: m.title,
     attrs: `data-open="${esc(m.key)}"`,
     actions: `<span class="card-actions"><span class="card-action on" role="button" tabindex="0" data-mylist="${esc(m.key)}" title="הסר מהרשימה שלי" aria-label="הסר מהרשימה שלי">✓</span></span>`,

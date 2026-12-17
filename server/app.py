@@ -416,7 +416,7 @@ async def found_titles():
         groups = group_results(videos)
         for group in groups:
             group["meta"] = meta.cached(group["title"], group["kind"], group.get("year"))[1]
-        found_cache.update(version=found.version, data={"titles": merge_same_titles(videos, groups)})
+        found_cache.update(version=found.version, data={"titles": with_own_posters(merge_same_titles(videos, groups))})
     return found_cache["data"]
 
 
@@ -1495,6 +1495,14 @@ async def set_poster(request: Request):
     else:
         for vid in vids:
             posters.pop(vid, None)
+    # By key too: My List and Continue Watching keep only a title's key.
+    by_key = state.data["fixes"].setdefault("poster_keys", {})
+    keys = {str(body.get("key") or "")} | ({t["key"], *(t.get("aliases") or [])} if t else set())
+    for k in filter(None, keys):
+        if picture:
+            by_key[k] = posters[vids[0]]["url"]
+        else:
+            by_key.pop(k, None)
     state.save()
     catalog.version += 1
     found_cache["version"] = None
@@ -1761,11 +1769,15 @@ async def home(request: Request):
     if refresh_mylist(me):
         state.save()
     progress = sorted(me["progress"].values(), key=lambda p: p["updated"], reverse=True)
+    def pictured(item: dict) -> dict:
+        # A picture added to the title since this was saved.
+        url = own_poster_of({"key": item.get("key"), "id": item.get("id")}) or own_poster_of(library_title(item.get("key") or "") or {})
+        return {**item, "poster": url} if url else item
     return {
-        "continue": continue_watching(progress),
+        "continue": [pictured(c) for c in continue_watching(progress)],
         # How far each video was watched (0 to 1), for the bars on episodes and the "resume" button.
         "seen": {p["id"]: round(min(1, p["position"] / p["duration"]), 3) for p in progress if p["duration"]},
-        "mylist": me["mylist"],
+        "mylist": [pictured(m) for m in me["mylist"]],
         "recent": me["recent"][:12],
         "downloads": downloads.summary()["items"],
         "online": telegram.connected(),
@@ -1928,9 +1940,40 @@ def prefs_of(person: dict) -> dict:
             "show_top10": True, "show_foryou": True, "show_new": True, "hide_tags": [], **(person.get("prefs") or {})}
 
 
+def own_poster_of(t: dict) -> str | None:
+    """The picture someone added to this title, if any: by its videos, else by its key."""
+    fixes = state.data["fixes"]
+    posters, by_key = fixes.get("posters") or {}, fixes.get("poster_keys") or {}
+    if not posters and not by_key:
+        return None
+    if posters:
+        for vid in video_ids(t, set()):
+            if vid in posters:
+                return posters[vid]["url"]
+    for k in (t.get("key"), *(t.get("aliases") or [])):
+        if k and k in by_key:
+            return by_key[k]
+    return None
+
+
+def with_own_posters(titles: list[dict]) -> list[dict]:
+    """The titles, each with the picture added to it (copied, so the lists kept stay as they are)."""
+    fixes = state.data["fixes"]
+    if not fixes.get("posters") and not fixes.get("poster_keys"):
+        return titles
+    out = []
+    for t in titles:
+        url = own_poster_of(t)
+        if url and (t.get("meta") or {}).get("poster") != url:
+            t = {**t, "meta": {**(t.get("meta") or {}), "poster": url, "own_poster": True}}
+        out.append(t)
+    return out
+
+
 def visible_titles(person: dict, titles: list[dict]) -> list[dict]:
     """What this profile wants to see: only children's titles for a kids' profile, and none of
     the kinds it chose to hide."""
+    titles = with_own_posters(titles)
     prefs = prefs_of(person)
     hidden = set(prefs["hide_tags"])
     if prefs["kids_only"]:
@@ -2035,7 +2078,7 @@ async def upcoming(request: Request):
         out.append({**card(t), "next": nxt})
     out.sort(key=lambda x: x["next"]["date"])
     want_posters([by_key[x["key"]] for x in out if x["key"] in by_key])
-    return {"titles": out}
+    return {"titles": with_own_posters(out)}
 
 
 # ---------- watching together ----------
