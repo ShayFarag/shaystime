@@ -13,11 +13,23 @@ function esc(value) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    ...options,
-    headers: { ...(options.body ? { "Content-Type": "application/json" } : {}), "X-Profile": profileId() },
-    credentials: "same-origin",
-  });
+  // A Mac that never answers must not leave a page spinning forever (the waiting room of
+  // "watch together" waits on purpose, so it is left alone).
+  // Searches (the bots answer slowly) and watching together wait as long as it takes.
+  const wait = options.body || /^\/api\/(together|search)/.test(path) ? 0 : 40000;
+  const stop = wait && !options.signal ? new AbortController() : null;
+  const timer = stop && setTimeout(() => stop.abort(), wait);
+  let response;
+  try {
+    response = await fetch(path, {
+      ...options,
+      ...(stop ? { signal: stop.signal } : {}),
+      headers: { ...(options.body ? { "Content-Type": "application/json" } : {}), "X-Profile": profileId() },
+      credentials: "same-origin",
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   if (response.status === 401) {
     showPin();
     throw new Error("pin");
@@ -413,8 +425,11 @@ async function showHome() {
   document.title = "Shay's Time";
   clearTimeout(homeTimer);
   if (!main.querySelector(".hero, .section")) main.innerHTML = `<div class="spinner"></div>`;
-  const [home, shelf] = await Promise.all([api("/api/home"), api("/api/browse").catch(() => null)]);
+  let browseError = null;
+  const [home, shelf] = await Promise.all([api("/api/home"), api("/api/browse").catch((e) => { browseError = e; return null; })]);
   if (location.hash && location.hash !== "#/") return; // Moved to another page meanwhile.
+  // The library did not answer: say so, never "your library is empty".
+  if (!shelf && home.online && browseError?.message !== "pin") throw browseError || new Error("browse");
   const browse = shelf || { titles: [], rows: [], hero: null, scanning: false };
   const byKey = Object.fromEntries(browse.titles.map((t) => [t.key, t]));
   current = { query: "", titles: browse.titles };
@@ -873,7 +888,9 @@ function bindPersonalSettings() {
 
 async function showSettings() {
   document.title = "הגדרות · Shay's Time";
+  const page = location.hash;
   const [st, mine] = await Promise.all([api("/api/settings"), api("/api/prefs").catch(() => null)]);
+  if (location.hash !== page) return; // Moved to another page meanwhile.
   if (mine) applyPrefs(mine);
   main.innerHTML = `<section class="section page settings-page"><h2>הגדרות</h2>
     <div id="healthNote"></div>
@@ -1977,13 +1994,17 @@ async function showSearch(query, openKey) {
   if (document.activeElement !== $("#searchInput")) $("#searchInput").value = ""; // The page says what was searched.
   if (current.query !== query) {
     main.innerHTML = `<div class="spinner"></div><p class="empty" style="padding-top:0">מחפש בספרייה של שי…</p>`;
+    const page = location.hash;
     try {
-      current = await api(`/api/search?q=${encodeURIComponent(query)}`);
+      const found = await api(`/api/search?q=${encodeURIComponent(query)}`);
+      if (location.hash !== page) return; // Moved to another page meanwhile.
+      current = found;
     } catch (error) {
+      if (location.hash !== page) return;
       if (error.message === "HTTP 503") {
         main.innerHTML = `<div class="empty"><h2>אין חיבור לספרייה</h2><p>החיפוש יחזור כשהאינטרנט יחזור. בינתיים אפשר לצפות ב<a href="#/downloads"><u>הורדות</u></a>.</p></div>`;
       } else if (error.message !== "pin") {
-        main.innerHTML = `<div class="empty"><h2>החיפוש נכשל</h2><p>בדקו שהמחשב מחובר ונסו שוב.</p></div>`;
+        main.innerHTML = `<div class="empty page-failed"><h2>החיפוש נכשל</h2><p>בדקו שהמחשב מחובר ונסו שוב.</p><button type="button" class="btn primary" data-retry-page>לנסות שוב</button></div>`;
       }
       return;
     }
@@ -3717,6 +3738,35 @@ async function showTogetherJoin(code) {
 /* ---------- routing ---------- */
 
 let pendingOpen = null;
+let routeSeq = 0, routeHash = "";
+
+/* A page that could not load: say so, with a way to try again, instead of a page that hangs. */
+function pageFailed(seq, error) {
+  if (seq !== routeSeq || error?.message === "pin") return; // Moved on meanwhile, or the PIN screen is up.
+  console.warn("page failed", error);
+  main.innerHTML = `<div class="empty page-failed"><h2>הדף לא נטען</h2>
+    <p>${error instanceof TypeError || error?.name === "AbortError" ? "המק לא ענה בזמן. בדקו שהוא דלוק ומחובר." : "משהו השתבש בדרך."}</p>
+    <button type="button" class="btn primary" data-retry-page>לנסות שוב</button></div>`;
+}
+document.addEventListener("click", (event) => {
+  if (event.target.closest("[data-retry-page]")) {
+    routeHash = "";
+    route();
+  }
+});
+
+// The tab of the page already open: back to its top, and loaded again (also after a failure).
+document.addEventListener("click", (event) => {
+  const a = event.target.closest(".tabs a");
+  if (!a || a.getAttribute("href") !== (location.hash || "#/")) return;
+  event.preventDefault();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (main.querySelector(".page-failed, .spinner:only-child") || offlineMode) {
+    routeHash = "";
+    route();
+  } else if (a.getAttribute("href") === "#/") showHome().catch((e) => pageFailed(routeSeq, e));
+});
+
 function route(event) {
   hideTitle();
   if (offlineMode && location.hash !== "#/downloads" && location.hash !== "#/" && location.hash !== "") {
@@ -3729,6 +3779,14 @@ function route(event) {
     return offlineHome();
   }
   const hash = location.hash;
+  const seq = ++routeSeq;
+  // Another page: the one before goes at once, so it never stays under the new tab while this loads.
+  if ((hash || "#/") !== routeHash) {
+    main.innerHTML = `<div class="spinner"></div>`;
+    window.scrollTo(0, 0);
+  }
+  routeHash = hash || "#/";
+  const failed = (error) => pageFailed(seq, error);
   if (event) pagesVisited = Math.max(0, pagesVisited + 1);
   $("#backButton").hidden = !hash || hash === "#/";
   main.classList.remove("page-in");
@@ -3737,38 +3795,41 @@ function route(event) {
   moveTabMarker();
   markHome();
   document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === (hash || "#/") || (a.getAttribute("href") === "#/" && hash === "")));
-  if (hash === "#/settings") showSettings().catch(() => {});
-  else if (hash === "#/invite") showInvite().catch(() => {});
-  else if (hash === "#/mylist") showMyList().catch(() => {});
-  else if (hash === "#/series") showKind("series").catch(() => {});
-  else if (hash === "#/series/all") showAllOfKind("series").catch(() => {});
-  else if (hash === "#/movies/all") showAllOfKind("movie").catch(() => {});
-  else if (hash === "#/movies") showKind("movie").catch(() => {});
-  else if (hash === "#/shelves") showShelves().catch(() => {});
-  else if (hash === "#/channels") showChannels().catch(() => {});
-  else if (hash.startsWith("#/together/")) showTogetherJoin(hash.slice(11)).catch(() => {});
-  else if (hash.startsWith("#/ch/")) showChannel(decodeURIComponent(hash.slice(5))).catch(() => {});
-  else if (hash === "#/c/marvel-order") showMarvel().catch(() => {});
+  if (hash === "#/settings") showSettings().catch(failed);
+  else if (hash === "#/invite") showInvite().catch(failed);
+  else if (hash === "#/mylist") showMyList().catch(failed);
+  else if (hash === "#/series") showKind("series").catch(failed);
+  else if (hash === "#/series/all") showAllOfKind("series").catch(failed);
+  else if (hash === "#/movies/all") showAllOfKind("movie").catch(failed);
+  else if (hash === "#/movies") showKind("movie").catch(failed);
+  else if (hash === "#/shelves") showShelves().catch(failed);
+  else if (hash === "#/channels") showChannels().catch(failed);
+  else if (hash.startsWith("#/together/")) showTogetherJoin(hash.slice(11)).catch(failed);
+  else if (hash.startsWith("#/ch/")) showChannel(decodeURIComponent(hash.slice(5))).catch(failed);
+  else if (hash === "#/c/marvel-order") showMarvel().catch(failed);
   else if (hash.startsWith("#/t/")) {
     // From a notification: the home page with the show open on it.
     const key = decodeURIComponent(hash.slice(4));
     history.replaceState(null, "", "#/");
     showHome()
       .then(() => openTitle(key))
-      .catch(() => {});
-  } else if (hash.startsWith("#/c/")) showShelf(decodeURIComponent(hash.slice(4))).catch(() => {});
+      .catch(failed);
+  } else if (hash.startsWith("#/c/")) showShelf(decodeURIComponent(hash.slice(4))).catch(failed);
   else if (hash === "#/downloads") {
     main.innerHTML = `<div class="spinner"></div>`;
     $("#searchInput").value = "";
     phoneShape = "";
     if (ON_PHONE || offlineMode) renderDownloads();
-    if (!offlineMode) refreshDownloads().catch(() => {});
+    if (!offlineMode) refreshDownloads().catch(failed);
   } else if (hash.startsWith("#/search/")) {
     const open = pendingOpen;
     pendingOpen = null;
-    showSearch(decodeURIComponent(hash.slice(9)), open).catch(() => {});
+    showSearch(decodeURIComponent(hash.slice(9)), open).catch(failed);
   } else {
-    showHome().catch(() => {});
+    // An address the app does not know: the home page, under its own address.
+    if (hash && hash !== "#/") history.replaceState(null, "", "#/");
+    routeHash = "#/";
+    showHome().catch(failed);
   }
 }
 
