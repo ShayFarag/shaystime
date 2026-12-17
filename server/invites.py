@@ -225,8 +225,9 @@ class Invites:
                 if item.get("url"):
                     one["share"] = guest_message(item["url"], self.host)
                 shown.append(one)
-        key_wait = any(i["kind"] == "key" and i["status"] == "pending" for i in self.items)
-        return {"items": shown, "ready": bool(self.key), "key_pending": key_wait, "host": self.host,
+        key_wait = next((i for i in self.items if i["kind"] == "key" and i["status"] == "pending"), None)
+        return {"items": shown, "ready": bool(self.key), "key_pending": bool(key_wait), "host": self.host,
+                "key_id": key_wait["id"] if key_wait and owner else None,
                 "telegram": bool(self.telegram() and self.telegram().connected()), "owner": owner,
                 "key_kind": ("oauth" if self.key.startswith("tskey-client-") else "api") if self.key else None,
                 "key_days_left": self.key_days_left}
@@ -237,6 +238,29 @@ class Invites:
         if not tg or not tg.connected():
             raise TailscaleError("טלגרם לא מחובר כרגע, אז אי אפשר לבקש אישור. נסו שוב עוד מעט.")
         item["msg"] = await tg.tell_owner(text)
+
+    @staticmethod
+    def _question(item: dict) -> str:
+        if item["kind"] == "key":
+            return ("🔑 חיבור Tailscale ל-Shay's Time\n\n"
+                    f"{item.get('by', '')} הדביק/ה מפתח Tailscale שמסתיים ב-…{item.get('key', '')[-4:]}.\n"
+                    "בזכותו תוכל לאשר הזמנות לחברים ישר מכאן.\n\n"
+                    "לאישור: השיבו להודעה הזו (Reply) במילה כן. לדחייה: לא.")
+        return ("📨 בקשת הזמנה ל-Shay's Time\n\n"
+                f"מי ביקש: {item.get('by', '')}\n"
+                f"להזמין את: {item['email']}\n\n"
+                "המוזמן יקבל גישה רק למק הזה, לא לשאר המכשירים שלך.\n"
+                "לאישור: השיבו להודעה הזו (Reply) במילה כן. לדחייה: לא.")
+
+    async def _ask_again(self, item: dict, tg=None):
+        """The same question in a new message; a reply to it (or to the old one) answers it."""
+        tg = tg or self.telegram()
+        if not tg:
+            return
+        msg = await tg.tell_owner(self._question(item))
+        if item.get("msg"):
+            item.setdefault("old_msgs", []).append(item["msg"])
+        item["msg"] = msg
 
     async def request_invite(self, email: str, by: str, owner: bool = False) -> dict:
         email = email.strip().lower()
@@ -257,12 +281,7 @@ class Invites:
             return same
         item = {"id": secrets.token_hex(4), "kind": "invite", "email": email, "by": by,
                 "status": "pending", "at": time.time()}
-        await self._ask_owner(item,
-            "📨 בקשת הזמנה ל-Shay's Time\n\n"
-            f"מי ביקש: {by}\n"
-            f"להזמין את: {email}\n\n"
-            "המוזמן יקבל גישה רק למק הזה, לא לשאר המכשירים שלך.\n"
-            "לאישור: השיבו להודעה הזו (Reply) במילה כן. לדחייה: לא.")
+        await self._ask_owner(item, self._question(item))
         self.items.append(item)
         del self.items[:-60]
         self.state.save()
@@ -285,11 +304,7 @@ class Invites:
                 old["status"] = "replaced"
                 old.pop("key", None)
         item = {"id": secrets.token_hex(4), "kind": "key", "key": key, "by": by, "status": "pending", "at": time.time()}
-        await self._ask_owner(item,
-            "🔑 חיבור Tailscale ל-Shay's Time\n\n"
-            f"{by} הדביק/ה מפתח Tailscale שמסתיים ב-…{key[-4:]}.\n"
-            "בזכותו תוכל לאשר הזמנות לחברים ישר מכאן.\n\n"
-            "לאישור: השיבו להודעה הזו (Reply) במילה כן. לדחייה: לא.")
+        await self._ask_owner(item, self._question(item))
         self.items.append(item)
         self.state.save()
         return item
@@ -340,12 +355,20 @@ class Invites:
         if answer is None:
             return
         pending = [i for i in self.items if i["status"] == "pending"]
-        item = next((i for i in pending if reply_to and i.get("msg") == reply_to), None)
+        item = next((i for i in pending if reply_to and (i.get("msg") == reply_to or reply_to in i.get("old_msgs", []))), None)
         if item is None and not reply_to and len(pending) == 1:
             item = pending[0]  # A plain "כן" when only one request waits.
-        if item is None:
-            return
         tg = self.telegram()
+        if item is None:
+            # Unclear which request is meant: never guess (each one gives access), but say so,
+            # and ask each waiting one again in a message of its own, to reply to.
+            if pending and tg:
+                await tg.tell_owner(f"🤔 לא ברור על מה התשובה. מחכות {len(pending)} בקשות; "
+                                    "שלחתי כל אחת שוב בהודעה נפרדת. משיבים (Reply) להודעה הנכונה במילה כן או לא.")
+                for one in pending:
+                    await self._ask_again(one)
+                self.state.save()
+            return
         if not answer:
             item["status"] = "declined"
             item.pop("key", None)
@@ -368,6 +391,14 @@ class Invites:
         if not self.key:
             item["status"] = "waiting_key"
             self.state.save()
+            key_wait = next((i for i in self.items if i["kind"] == "key" and i["status"] == "pending"), None)
+            if key_wait:
+                # The key is already waiting for the owner: ask for it right here, as the next step.
+                await tg.tell_owner("ℹ️ ההזמנה אושרה. נשאר לאשר את מפתח ה-Tailscale: "
+                                    "משיבים (Reply) במילה כן להודעה הבאה, וההזמנה תישלח מיד.", reply_to=item.get("msg"))
+                await self._ask_again(key_wait, tg)
+                self.state.save()
+                return
             await tg.tell_owner("ℹ️ אושר, אבל עוד לא חובר מפתח Tailscale. חברו אותו בעמוד ההזמנות באפליקציה, "
                                 "וההזמנה תישלח מיד אחרי שתאשרו גם אותו.", reply_to=item.get("msg"))
             return

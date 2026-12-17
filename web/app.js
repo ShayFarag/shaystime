@@ -1199,7 +1199,7 @@ async function showInvite(quiet = false) {
   let keyCard = "";
   if (!st.ready) {
     keyCard = st.key_pending
-      ? `<div class="setting-card"><h3>חיבור Tailscale</h3><p>⏳ המפתח מחכה לאישור של שי: בטלגרם, ב"הודעות שמורות", משיבים להודעה במילה <b>כן</b>.</p></div>`
+      ? `<div class="setting-card"><h3>חיבור Tailscale</h3><p>⏳ המפתח מחכה לאישור של שי: בטלגרם, ב"הודעות שמורות", משיבים (Reply) להודעה על המפתח במילה <b>כן</b>.</p>${st.key_id ? `<div class="invite-share"><button class="btn primary" data-invite-answer="${esc(st.key_id)}" data-yes="1">✓ אישור המפתח</button><button class="btn" data-invite-answer="${esc(st.key_id)}" data-yes="0">דחייה</button></div>` : ""}</div>`
       : `<div class="setting-card"><h3>חיבור חד־פעמי ל-Tailscale</h3><p class="small">כדי שהאפליקציה תוכל לשתף את המק בעצמה. עושים את זה פעם אחת.</p>${keyForm(false)}</div>`;
   } else if (st.owner && st.key_kind === "api") {
     keyCard = `<details class="setting-card key-card"${st.key_days_left <= 7 ? " open" : ""}><summary><h3>🔑 המפתח יפוג בעוד ${st.key_days_left} ימים</h3>

@@ -252,3 +252,35 @@ def test_shares_and_revoke():
     assert got == [{"id": "i1", "email": "dana@gmail.com", "accepted": True, "login": "dana@gmail.com", "created": ""}]
     run(ts.revoke(KEY, "i1"))
     assert ("DELETE", "/api/v2/device-invites/i1") in calls
+
+
+def test_an_unclear_yes_asks_each_request_again_and_a_reply_to_either_copy_answers():
+    inv, state, tg, calls = setup()
+    run(inv.request_invite("dana@gmail.com", "ספיר"))
+    run(inv.request_key(KEY, "ספיר"))
+    first = inv.items[1]["msg"]
+    run(inv.on_owner_message("כן", None))  # Two wait: nothing approved, but the owner is told.
+    assert not inv.key and inv.items[0]["status"] == "pending"
+    assert "לא ברור" in tg.sent[-3][0] and "🔑" in tg.sent[-1][0] and "📨" in tg.sent[-2][0]
+    assert KEY not in tg.sent[-1][0]
+    run(inv.on_owner_message("כן", first))  # The old copy of the key question still counts.
+    assert inv.key == KEY
+
+
+def test_invite_approved_while_the_key_waits_asks_for_the_key_next():
+    inv, state, tg, calls = setup()
+    run(inv.request_key(KEY, "שי"))
+    run(inv.request_invite("ron@gmail.com", "שי"))
+    run(inv.on_owner_message("כן", inv.items[1]["msg"]))
+    assert inv.items[1]["status"] == "waiting_key"
+    assert "🔑" in tg.sent[-1][0] and inv.items[0]["msg"] == 100 + len(tg.sent)
+    run(inv.on_owner_message("כן", None))  # Only the key waits now: a plain yes is enough.
+    assert inv.key == KEY and inv.items[1]["status"] == "approved"
+
+
+def test_the_owner_sees_the_waiting_key_to_approve_it_in_the_app():
+    inv, state, tg, calls = setup()
+    run(inv.request_key(KEY, "שי"))
+    assert inv.public()["key_id"] is None and inv.public(owner=True)["key_id"] == inv.items[0]["id"]
+    run(inv.answer_in_app(inv.items[0]["id"], True))
+    assert inv.key == KEY
