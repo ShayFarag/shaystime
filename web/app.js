@@ -12,6 +12,23 @@ function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+/* An error on the phone is written to the Mac's log (data/background.log), to be found and fixed. */
+let errorsSent = 0;
+function reportError(message, where) {
+  if (errorsSent++ >= 5) return;
+  fetch("/api/client-error", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Profile": localStorage.getItem("profile") || "" },
+    body: JSON.stringify({ message: String(message || "").slice(0, 600), where: String(where || "").slice(0, 600), page: location.hash, agent: navigator.userAgent }),
+  }).catch(() => {});
+}
+window.addEventListener("error", (e) => reportError(e.message, `${e.filename || ""}:${e.lineno || ""}`));
+window.addEventListener("unhandledrejection", (e) => {
+  const r = e.reason;
+  if (r?.message === "pin" || r?.name === "AbortError") return;
+  reportError(r?.message || r, r?.stack);
+});
+
 async function api(path, options = {}) {
   // A Mac that never answers must not leave a page spinning forever (the waiting room of
   // "watch together" waits on purpose, so it is left alone).
@@ -2303,7 +2320,10 @@ async function openTitle(key, season) {
   if (t.kind === "series") findMoreEpisodes(t, chosen?.season);
   if ($("#titleModal").hidden && !titleInHistory) {
     // The phone's back gesture (and a home-screen app, which has no back button) closes the title.
-    history.pushState({ title: true }, "");
+    // A step left by a title or a player closed before is used again, so steps do not pile up.
+    if (history.state?.spent) history.replaceState({ title: true }, "");
+    else history.pushState({ title: true }, "");
+    leftSpent = "";
     titleInHistory = true;
   }
   $("#titleModal").hidden = false;
@@ -2609,9 +2629,16 @@ function episodeInfo(t, season, episode) {
   return { ...titleInfo(t), subtitle: `עונה ${season} · פרק ${episode}`, season, episode };
 }
 
-let titleInHistory = false;
+let titleInHistory = false, playerInHistory = false;
+let leftSpent = ""; // The address of a step whose title or player was closed with a button.
+/* Closed here, never with history.back(): Safari may skip an entry the page added and go back
+   one page too far (to the home page, or out of the app). The entry stays, marked as spent. */
 function closeTitle() {
-  if (titleInHistory && !$("#titleModal").hidden) return history.back(); // popstate hides it.
+  if (titleInHistory && !$("#titleModal").hidden) {
+    history.replaceState({ spent: true }, "");
+    titleInHistory = false;
+    leftSpent = location.href;
+  }
   hideTitle();
 }
 
@@ -2627,8 +2654,19 @@ function hideTitle() {
 }
 
 window.addEventListener("popstate", () => {
-  if (titleInHistory) hideTitle();
+  // The phone's back gesture: closes the player or the title that took that step.
+  if (playerInHistory && !$("#player").hidden) {
+    playerInHistory = false;
+    return closePlayer();
+  }
+  if (titleInHistory) return hideTitle();
+  // Back from a spent step (its title or player was closed with a button): that step showed
+  // nothing any more, so straight on to the page before.
+  const spent = leftSpent;
+  leftSpent = "";
+  if (spent && spent === location.href && !history.state?.spent && !history.state?.title) history.back();
 });
+
 
 /* Back: in the app, not only in the browser (a home-screen app has no back button). */
 let pagesVisited = 0;
@@ -2716,9 +2754,11 @@ function episodeList(t) {
   );
 }
 
+let playHint = null; // The whole title being played, to name its episodes in the player.
 async function playTitle(key) {
   const t = await fullTitle(key);
   if (!t) return;
+  playHint = t;
   if (t.kind === "movie") return playVideo(t.versions[0].id);
   // Pick up the show where it was left: the last episode watched, or the next one.
   playVideo(resumePoint(t).id);
@@ -2743,9 +2783,12 @@ function resumePoint(t) {
 }
 
 function describe(id) {
-  for (const t of current.titles) {
+  // Pages list titles in short (no episodes): only whole titles can name an episode.
+  for (const t of [playHint, openedTitle, ...current.titles]) {
+    if (!t) continue;
     const name = t.meta?.name || t.title;
     if (t.kind === "series") {
+      if (!Array.isArray(t.seasons)) continue;
       const list = episodeList(t);
       const index = list.findIndex((e) => e.versions.some((v) => v.id === id));
       if (index >= 0) {
@@ -2760,8 +2803,8 @@ function describe(id) {
           nextSubtitle: after ? `עונה ${after.season} · פרק ${after.episode}` : null,
         };
       }
-      if (t.extras.some((v) => v.id === id)) return { title: name, subtitle: "", poster: t.meta?.poster || null, key: t.key, next: null };
-    } else if (t.versions.some((v) => v.id === id)) {
+      if ((t.extras || []).some((v) => v.id === id)) return { title: name, subtitle: "", poster: t.meta?.poster || null, key: t.key, next: null };
+    } else if ((t.versions || []).some((v) => v.id === id)) {
       return { title: name, subtitle: t.meta?.year || t.year || "", poster: t.meta?.poster || null, key: t.key, next: null };
     }
   }
@@ -2775,7 +2818,12 @@ function describe(id) {
 }
 
 async function playVideo(id, startAt = null, startPlaying = true) {
-  closeTitle();
+  // The title's step in the history now belongs to the player: back closes the player.
+  if (titleInHistory && !$("#titleModal").hidden) {
+    history.replaceState({ player: true }, "");
+    playerInHistory = true;
+  }
+  hideTitle();
   const info = describe(id);
   playing = { id, query: current.query || resumeIndex[id]?.query || "", ...info };
   const video = $("#video");
@@ -2910,6 +2958,11 @@ function saveProgress(force) {
 }
 
 function closePlayer() {
+  if (playerInHistory) {
+    history.replaceState({ spent: true }, "");
+    leftSpent = location.href;
+  }
+  playerInHistory = false;
   saveProgress(true);
   leaveRoom(false);
   const video = $("#video");

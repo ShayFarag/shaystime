@@ -1849,6 +1849,28 @@ async def poster(vid: str):
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
 
 
+client_errors: list[float] = []
+
+
+@app.post("/api/client-error")
+async def client_error(request: Request):
+    """An error on a phone or tablet, written to the Mac's log so it can be found and fixed.
+    Short and rate-limited: a page in a loop cannot fill the disk."""
+    now = time.time()
+    client_errors[:] = [t for t in client_errors if now - t < 60]
+    if len(client_errors) >= 20:
+        return {"ok": False}
+    client_errors.append(now)
+    try:
+        body = await request.json()
+    except Exception:
+        return {"ok": False}
+    text = " | ".join(str(body.get(k) or "")[:600] for k in ("message", "where", "page", "agent"))
+    who = re.sub(r"[^\w-]", "", request.headers.get("x-profile", ""))[:12] or "?"
+    print(f"[app error] profile={who} {text}", flush=True)
+    return {"ok": True}
+
+
 @app.post("/api/progress")
 async def save_progress(request: Request):
     body = await request.json()
