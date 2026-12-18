@@ -453,6 +453,7 @@ async function showHome() {
   setMyList(home.mylist);
   applyPrefs(home.prefs);
   seen = home.seen || {};
+  wantedList = home.wanted || [];
   dl = Object.fromEntries(home.downloads.map((i) => [i.id, i]));
   let html = home.online
     ? ""
@@ -466,6 +467,7 @@ async function showHome() {
   const heroes = (browse.heroes || []).map((k) => byKey[k]).filter(Boolean);
   if (heroes.length > 1) html += carouselHtml(heroes);
   else if (hero) html += heroHtml(hero);
+  html += arrivedHtml(); // What a search was waiting for, right under the big pictures.
   if (browse.scanning && browse.titles.length < 20) {
     const progress = browse.chats_total ? ` (${browse.chats_done} מתוך ${browse.chats_total} ערוצים וקבוצות)` : "";
     html += `<div class="scanning"><span class="dot"></span>מכינים את הספרייה מהערוצים שלך${progress}…</div>`;
@@ -872,6 +874,7 @@ function personalSettings() {
       <div class="tag-chips">${HIDEABLE.map((id) => `<button type="button" class="chip${prefs.hide_tags.includes(id) ? " on" : ""}" data-hide-tag="${id}">${prefs.hide_tags.includes(id) ? "🚫 " : ""}${esc(TAG_NAMES[id] || id)}</button>`).join("")}</div>
     </div>
     <div class="setting-card" id="pushCard"></div>
+    <div class="setting-card" id="wantedCard"></div>
     <div class="setting-card"><h3>פרופילים</h3>
       <p class="small">שם, תמונה, ומי עוד צופה כאן.</p>
       <div class="row-buttons"><button type="button" class="btn" id="settingsProfiles">ניהול פרופילים</button><a class="btn" href="#/invite">✉️ הזמנת חבר</a></div>
@@ -958,6 +961,7 @@ async function showSettings() {
   bindTvCard();
   bindChannels().catch(() => {});
   bindPush().catch(() => {});
+  bindWanted().catch(() => {});
   loadBackups().catch(() => {});
   loadHidden().catch(() => {});
 }
@@ -1035,6 +1039,17 @@ function keyBytes(b64) {
   const pad = "=".repeat((4 - (b64.length % 4)) % 4);
   const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+
+async function bindWanted() {
+  const card = $("#wantedCard");
+  if (!card) return;
+  wantedList = (await api("/api/wanted")).wanted || [];
+  card.innerHTML = `<h3>🔔 מחכים שיגיעו</h3>${wantedList.length
+    ? `<p class="small">חיפושים שעוד לא נמצאו. המק מחפש אותם שוב כל שעתיים, ומודיע כשהם מגיעים.</p><ul class="wanted-list">${wantedList.map((w) => `<li class="wanted-item">
+        <span>${w.found ? "🎉" : "⏳"} <b>${esc(w.q)}</b><small>${w.found ? ` · הגיע: ${esc(w.found.name)}` : ` · מאז ${new Date(w.at * 1000).toLocaleDateString("he-IL")}`}</small></span>
+        <button type="button" class="p-round small" data-unwant="${esc(w.q)}" aria-label="הסרה" title="הסרה">✕</button></li>`).join("")}</ul>`
+    : `<p class="small">כשחיפוש לא מוצא כלום, לוחצים שם "🔔 תודיעו לי כשזה יגיע", והוא יופיע כאן עד שיגיע.</p>`}`;
 }
 
 async function bindPush() {
@@ -2006,6 +2021,52 @@ function nextDownloaded(item) {
   return index >= 0 ? same[index + 1]?.id || null : null;
 }
 
+/* "Tell me when it arrives": searches that found nothing yet, asked again by the Mac. */
+let wantedList = [];
+function isWanted(query) {
+  return wantedList.some((w) => w.q.toLowerCase() === query.trim().toLowerCase() && !w.found);
+}
+function wantButton(query, small = false) {
+  const on = isWanted(query);
+  return `<button type="button" class="btn${small ? " want-small" : " primary"} want-btn${on ? " on" : ""}" data-want="${esc(query)}"${on ? " disabled" : ""}>${
+    on ? "✓ נודיע לך כשזה יגיע" : "🔔 תודיעו לי כשזה יגיע"}</button>`;
+}
+function arrivedHtml() {
+  const arrived = wantedList.filter((w) => w.found);
+  if (!arrived.length) return "";
+  return `<div class="arrived">${arrived.map((w) => `<div class="arrived-item">
+    ${w.found.poster ? `<img src="${esc(w.found.poster)}" alt="" loading="lazy">` : `<span class="arrived-icon">🎉</span>`}
+    <a class="arrived-text" href="#/search/${encodeURIComponent(w.q)}"><b>הגיע: ${esc(w.found.name)}</b><small>חיפשת "${esc(w.q)}", ועכשיו זה זמין לצפייה ›</small></a>
+    <button type="button" class="p-round small" data-unwant="${esc(w.q)}" aria-label="הסרה" title="הסרה">✕</button></div>`).join("")}</div>`;
+}
+async function setWanted(query, on) {
+  const r = on
+    ? await api("/api/wanted", { method: "POST", body: JSON.stringify({ q: query }) })
+    : await api(`/api/wanted?q=${encodeURIComponent(query)}`, { method: "DELETE" });
+  wantedList = r.wanted || [];
+}
+document.addEventListener("click", async (event) => {
+  const want = event.target.closest("[data-want]");
+  const unwant = event.target.closest("[data-unwant]");
+  if (!want && !unwant) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const query = (want || unwant).dataset.want ?? unwant.dataset.unwant;
+  try {
+    await setWanted(query, Boolean(want));
+  } catch (_) {
+    return toast("לא הצלחתי לשמור. נסו שוב.", "error");
+  }
+  if (want) {
+    want.outerHTML = wantButton(query, want.classList.contains("want-small"));
+    const pushOn = localStorage.getItem(pushFlag()) === "1";
+    toast(pushOn ? "נחפש שוב כל שעתיים, ונשלח התראה כשזה יגיע ✓" : "נחפש שוב כל שעתיים. כשזה יגיע זה יופיע בדף הבית. להתראה לטלפון: הגדרות ← התראות ✓");
+  } else {
+    unwant.closest(".arrived-item, .wanted-item")?.remove();
+    if (!main.querySelector(".arrived-item")) main.querySelector(".arrived")?.remove();
+  }
+});
+
 async function showSearch(query, openKey) {
   document.title = `${query} · Shay's Time`;
   if (document.activeElement !== $("#searchInput")) $("#searchInput").value = ""; // The page says what was searched.
@@ -2030,13 +2091,15 @@ async function showSearch(query, openKey) {
   if (!titles.length) {
     main.innerHTML = current.more
       ? `<div class="spinner"></div><p class="empty" style="padding-top:0">עוד מחפש בספרייה של שי…</p>`
-      : `<div class="empty"><h2>לא נמצאו סרטונים</h2>${maybeHtml(current.maybe)}<p>נסו שם אחר, באנגלית או בעברית.</p></div>`;
+      : `<div class="empty"><h2>לא נמצאו סרטונים</h2>${maybeHtml(current.maybe)}<p>נסו שם אחר, באנגלית או בעברית.</p>
+        <p class="small">אם זה חדש ועוד לא עלה לטלגרם, נחפש בשבילך שוב כל שעתיים ונודיע כשזה יגיע.</p>${wantButton(query)}</div>`;
     if (current.more) addBotResults(query);
     return;
   }
   main.innerHTML = `${heroHtml(titles[0])}
     <section class="section"><h2>תוצאות עבור: <bdi>${esc(query)}</bdi> (${titles.length})</h2>
       <div class="grid">${titles.map(titleCard).join("")}</div>
+      <p class="want-line small">לא מה שחיפשת? ${wantButton(query, true)}</p>
     </section>`;
   if (openKey) openTitle(openKey);
   if (current.more) addBotResults(query);
@@ -3916,6 +3979,7 @@ async function start() {
     setMyList(home.mylist);
     applyPrefs(home.prefs);
     seen = home.seen || {};
+    wantedList = home.wanted || [];
     refreshDownloads().catch(() => {});
     phoneUpdated();
     phoneNext();

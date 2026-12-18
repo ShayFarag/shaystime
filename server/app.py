@@ -41,6 +41,7 @@ from .library import group_results, matches, merge_same_titles, relevant
 from .meta import Metadata
 from .parse import compact, title_key
 from .tg import Telegram
+from .wanted import Wanted
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
@@ -169,6 +170,18 @@ async def keep_watch():
         await asyncio.sleep(60)
 
 
+async def keep_looking():
+    """Searches that found nothing: asked again every couple of hours (see wanted.py)."""
+    await asyncio.sleep(120)
+    while True:
+        if telegram and telegram.connected():
+            try:
+                await wanted.check()
+            except Exception as error:
+                print(f"Could not look again for the searches waiting: {error!r}")
+        await asyncio.sleep(15 * 60)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global telegram
@@ -195,6 +208,7 @@ async def lifespan(app: FastAPI):
     connector = asyncio.create_task(telegram.keep_connected(downloads.retry_waiting))
     browser = asyncio.create_task(keep_catalog_fresh())
     watcher = asyncio.create_task(keep_watch())
+    waiter = asyncio.create_task(keep_looking())
     downloads.start()
     if not transcoder.available:
         print("ffmpeg was not found: AVI and MKV files will open only in another player.")
@@ -203,6 +217,7 @@ async def lifespan(app: FastAPI):
     connector.cancel()
     browser.cancel()
     watcher.cancel()
+    waiter.cancel()
     await downloads.stop()
     meta.save()
     await meta.close()
@@ -357,6 +372,53 @@ async def titles_for(query: str, videos: list[dict], names: list[str] | None = N
     return merge_same_titles(videos, groups, None, catalog.together)
 
 
+async def look_for(query: str) -> list[dict]:
+    """A search made again by the Mac itself, for a profile waiting for something to arrive:
+    the chats and the search bots, remembered like any search."""
+    names = await other_names(query)
+    videos = await search_chats(query, names)
+    asked_bots = False
+    if telegram.bots:
+        try:
+            videos = unique(videos + await telegram.bots.search(query))
+            asked_bots = True
+        except Exception as error:
+            print(f"The search bots did not answer for {query!r}: {error!r}")
+    found.put(query, videos, bots=asked_bots)
+    return await titles_for(query, videos, names)
+
+
+async def tell_arrived(pid: str, item: dict):
+    name = item["found"]["name"]
+    await push_to(pid, {"title": f"🎉 הגיע: {name}", "body": f"חיפשת \"{item['q']}\", ועכשיו זה זמין לצפייה",
+                        "url": "/#/search/" + quote(item["q"], safe=""), "tag": "wanted-" + item["q"]})
+
+
+wanted = Wanted(state, lambda q: look_for(q), lambda pid, item: tell_arrived(pid, item), lambda person, titles: visible_titles(person, titles))
+
+
+@app.get("/api/wanted")
+async def get_wanted(request: Request):
+    return {"wanted": Wanted.public(state.person(request))}
+
+
+@app.post("/api/wanted")
+async def add_wanted(request: Request):
+    """"Tell me when it arrives": the Mac searches again every couple of hours."""
+    body = await request.json()
+    me = state.person(request)
+    if not wanted.add(me, str(body.get("q") or "")):
+        raise HTTPException(400)
+    return {"wanted": Wanted.public(me)}
+
+
+@app.delete("/api/wanted")
+async def remove_wanted(request: Request, q: str):
+    me = state.person(request)
+    wanted.remove(me, q)
+    return {"wanted": Wanted.public(me)}
+
+
 @app.get("/api/search")
 async def search(request: Request, q: str, bots: int = 0):
     """Search the account's chats. With bots=1 the search bots are asked too; that is slower,
@@ -369,6 +431,7 @@ async def search(request: Request, q: str, bots: int = 0):
     if not bots:
         recent = [r for r in me["recent"] if r.lower() != query.lower()]
         me["recent"] = [query] + recent[:19]
+        wanted.opened(me, query)
         state.save()
     known = found.get(query)
     names = await other_names(query)
@@ -1774,6 +1837,7 @@ async def home(request: Request):
         url = own_poster_of({"key": item.get("key"), "id": item.get("id")}) or own_poster_of(library_title(item.get("key") or "") or {})
         return {**item, "poster": url} if url else item
     return {
+        "wanted": Wanted.public(me),
         "continue": [pictured(c) for c in continue_watching(progress)],
         # How far each video was watched (0 to 1), for the bars on episodes and the "resume" button.
         "seen": {p["id"]: round(min(1, p["position"] / p["duration"]), 3) for p in progress if p["duration"]},
