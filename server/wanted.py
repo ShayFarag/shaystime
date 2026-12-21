@@ -44,7 +44,8 @@ class Wanted:
                 same.pop("found", None)
                 same["checked"] = 0
             return same
-        item = {"q": query, "at": time.time(), "checked": time.time()}
+        now = time.time()
+        item = {"q": query, "at": now, "checked": now}
         items.insert(0, item)
         del items[MAX_ITEMS:]
         self.state.save()

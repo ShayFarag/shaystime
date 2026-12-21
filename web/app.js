@@ -2894,9 +2894,10 @@ async function playVideo(id, startAt = null, startPlaying = true) {
   $("#playerNext").hidden = !info.next;
   $("#upNext").hidden = true;
   upNextDismissed = false;
-  $("#playerLoading").hidden = false;
+  $("#playerLoading").hidden = true;
   $("#playerError").hidden = true;
   $("#player").hidden = false;
+  startIntro(info);
   document.body.style.overflow = "hidden";
   $("#player").classList.add("paused");
   // Safari on the iPhone starts a video only straight from the tap, so play() runs now,
@@ -2915,6 +2916,7 @@ async function playVideo(id, startAt = null, startPlaying = true) {
   video.load();
   video.play().catch(() => {
     // Blocked or not ready: show the big play button instead of an endless spinner.
+    endIntro(true);
     $("#playerLoading").hidden = true;
     $("#player").classList.add("paused");
     $("#player").classList.remove("idle");
@@ -2936,14 +2938,16 @@ async function playVideo(id, startAt = null, startPlaying = true) {
     // Safari could not play it as it is (an unusual format inside an MP4): convert it on the Mac.
     if (!offlineCopy && HLS_OK && !converting && playing?.id === id) {
       converting = true;
-      $("#playerLoading").hidden = false;
+      introConverting();
       video.src = playUrl(id, true);
       video.play().catch(() => {
+        endIntro(true);
         $("#playerLoading").hidden = true;
         $("#player").classList.add("paused");
       });
       return;
     }
+    endIntro(true);
     showExternal(true);
   };
   video.onended = () => {
@@ -3020,7 +3024,72 @@ function saveProgress(force) {
   }).catch(() => {});
 }
 
+/* The opening of every video: the bow tie, and a bar that fills as the video arrives from
+   Telegram (how much is ready ahead of the start, and time, so it never stands still). */
+let introTimer = null, introAt = 0, introShown = 0, introSlow = false;
+function introNote(text) {
+  const note = $("#introNote");
+  if (note.textContent !== text) note.textContent = text;
+}
+function startIntro(info) {
+  const box = $("#playerIntro");
+  clearInterval(introTimer);
+  clearTimeout(box.endTimer);
+  box.classList.remove("run", "done");
+  void box.offsetWidth; // Start the animation from the beginning.
+  box.classList.add("run");
+  box.hidden = false;
+  $("#player").classList.add("intro");
+  $("#introName").textContent = [info?.title, info?.subtitle].filter(Boolean).join(" · ");
+  introAt = performance.now();
+  introShown = 0;
+  introSlow = false;
+  $("#introFill").style.width = "0%";
+  introNote("מתחבר לספרייה…");
+  introTimer = setInterval(tickIntro, 120);
+}
+function introConverting() {
+  introSlow = true;
+  introNote("מכין את הקובץ שיתנגן כאן…");
+}
+function tickIntro() {
+  const video = $("#video");
+  const seconds = (performance.now() - introAt) / 1000;
+  // Time alone takes the bar most of the way, slower when the Mac converts the file.
+  const byTime = 85 * (1 - Math.exp(-seconds / (introSlow ? 16 : 6)));
+  let ahead = 0;
+  const b = video.buffered;
+  for (let i = 0; i < b.length; i++) {
+    if (b.start(i) <= video.currentTime + 1 && b.end(i) > video.currentTime) ahead = Math.max(ahead, b.end(i) - video.currentTime);
+  }
+  const byData = Math.min(95, (ahead / 6) * 100);
+  introShown = Math.min(97, Math.max(introShown, byTime, byData, video.readyState >= 3 ? 94 : 0));
+  $("#introFill").style.width = `${introShown.toFixed(1)}%`;
+  if (!introSlow) {
+    if (video.readyState >= 2) introNote("כמעט מוכן…");
+    else if (seconds > 1.2) introNote("מביא את הסרטון מטלגרם…");
+  }
+}
+function endIntro(quick = false) {
+  const box = $("#playerIntro");
+  if (box.hidden || box.classList.contains("done")) return;
+  clearInterval(introTimer);
+  const finish = () => {
+    $("#introFill").style.width = "100%";
+    box.classList.add("done"); // The bow tie flies at the screen and the picture comes through.
+    $("#player").classList.remove("intro");
+    box.endTimer = setTimeout(() => (box.hidden = true), quick ? 0 : 650);
+  };
+  if (quick) return finish();
+  // A video that was ready at once still gets its short opening.
+  const wait = Math.max(0, 900 - (performance.now() - introAt));
+  $("#introFill").style.width = "100%";
+  clearTimeout(box.endTimer);
+  box.endTimer = setTimeout(finish, wait + 180);
+}
+
 function closePlayer() {
+  endIntro(true);
   if (playerInHistory) {
     history.replaceState({ spent: true }, "");
     leftSpent = location.href;
@@ -3599,7 +3668,9 @@ $("#errCopy").onclick = async () => {
 };
 $("#video").addEventListener("timeupdate", () => saveProgress(false));
 ["timeupdate", "play", "pause", "progress", "loadedmetadata", "durationchange"].forEach((e) => $("#video").addEventListener(e, paintPlayer));
-$("#video").addEventListener("waiting", () => ($("#playerLoading").hidden = false));
+$("#video").addEventListener("waiting", () => ($("#playerLoading").hidden = !$("#playerIntro").hidden));
+$("#video").addEventListener("playing", () => endIntro());
+$("#video").addEventListener("canplay", () => $("#video").paused && endIntro()); // Starts paused (watch together).
 ["playing", "canplay", "error", "pause"].forEach((e) => $("#video").addEventListener(e, () => ($("#playerLoading").hidden = true)));
 $("#video").addEventListener("pause", idle);
 $("#playerPlay").onclick = togglePlay;
