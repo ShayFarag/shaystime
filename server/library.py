@@ -297,17 +297,30 @@ def _words(text: str) -> list[str]:
     return [compact(w) for w in (text or "").split() if compact(w)]
 
 
+HEBREW_PREFIX = re.compile(r"^[הו](?=[\u05d0-\u05ea]{3})")
+
+
+def _word_in(word: str, haystack: str) -> bool:
+    # "הפרלמנט" finds "פרלמנט", "והכס" finds "הכס": Hebrew glues "the" and "and" to the word.
+    return word in haystack or bool(HEBREW_PREFIX.match(word)) and word[1:] in haystack
+
+
 def matches(query: str, text: str) -> bool:
     """Every word of the query is in the text, ignoring spaces, dashes and case."""
     haystack = compact(text)
     if not haystack or not compact(query):
         return False  # A search of only signs ("😀", "!!") names nothing.
-    return compact(query) in haystack or all(w in haystack for w in _words(query))
+    return compact(query) in haystack or all(_word_in(w, haystack) for w in _words(query))
+
+
+LETTER = re.compile(r"[A-Za-z\u05d0-\u05ea]")
 
 
 def relevant(query: str, video: dict) -> bool:
     """Was this video found because of its name, rather than a word somewhere in a long post?"""
     # Hashtags, mentions and links ("#ספיידרמן #מארוול") say what a post is about, not its name.
     caption = re.sub(r"[#@]\w+|https?://\S+|t\.me/\S+", " ", video.get("caption") or "")
-    lines = [line for line in caption.splitlines() if line.strip()][:2]
+    # The name is in the first lines that have words: a line of only emoji ("🔥🔥🔥") or dots
+    # above it does not count.
+    lines = [line for line in caption.splitlines() if LETTER.search(line)][:3]
     return any(matches(query, text) for text in [video.get("title"), video.get("file_name"), *lines])

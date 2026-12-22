@@ -370,12 +370,25 @@ def unique(videos: list[dict]) -> list[dict]:
     return out
 
 
+def search_words(query: str, names: list[str]) -> tuple[list[str], list[str]]:
+    """What to ask Telegram: what was typed and its English names, also written the way file
+    names are ("Game.of.Thrones"), which a search with spaces does not find. The second list is
+    asked again inside each chat with results (fewer, so it stays quick)."""
+    asked = list(dict.fromkeys(q for q in [query, *names] if q.strip()))
+    dotted = [q.replace(" ", ".") for q in asked if " " in q.strip()]
+    everything = list(dict.fromkeys(asked + dotted))
+    deep = list(dict.fromkeys([query, *names[:1], *[q.replace(" ", ".") for q in names[:1] if " " in q]]))
+    return everything, deep
+
+
 async def search_chats(query: str, names: list[str]) -> list[dict]:
     """The chats searched for what was typed and for its English names."""
-    found_lists = await asyncio.gather(*(telegram.search(q) for q in [query, *names]), return_exceptions=True)
-    if isinstance(found_lists[0], BaseException):
-        raise found_lists[0]
-    return unique([v for r in found_lists if not isinstance(r, BaseException) for v in r])
+    everything, deep = search_words(query, names)
+    videos = await telegram.search_many(everything, deep)
+    stats = getattr(telegram, "last_search", None) or {}
+    print(f"[search] {query!r} asked={everything} global={stats.get('global')} deep+={stats.get('deep')} "
+          f"chats={stats.get('from')} added={stats.get('added')}")
+    return videos
 
 
 async def titles_for(query: str, videos: list[dict], names: list[str] | None = None) -> list[dict]:
@@ -488,6 +501,10 @@ async def search(request: Request, q: str, bots: int = 0):
         videos = await search_chats(query, names)
         found.put(query, videos, bots=False)
     titles = await titles_for(query, videos, names)
+    print(f"[search] {query!r} {'with bots ' if bots else ''}found={len(videos)} titles: " + "; ".join(
+        f"{t.get('meta', {}).get('name') or t['title']}"
+        + (f" seasons {[s['season'] for s in t.get('seasons', [])]}" if t.get("kind") == "series" else "")
+        for t in titles[:6]))
     more = bool(telegram.bots) and not bots
     return {"query": query, "titles": visible_titles(me, titles), "more": more, "maybe": None if titles or more else await did_you_mean(query)}
 
@@ -1080,15 +1097,15 @@ async def more_of_title(key: str):
     m = t.get("meta") or {}
     names = list(dict.fromkeys(n for n in (t["title"], m.get("name"), m.get("original")) if n))
     new: dict[str, dict] = {}
-    for name in names:
-        try:
-            found_videos = await telegram.search(name)
-        except Exception:
-            continue
-        for v in found_videos:
-            vid = str(v["id"])
-            if vid.split(":")[0] in catalog.chats and vid not in catalog.videos and relevant(name, v):
-                new[vid] = v
+    everything, deep = search_words(names[0], names[1:])
+    try:
+        found_videos = await telegram.search_many(everything, list(dict.fromkeys(deep + names)))
+    except Exception:
+        found_videos = []
+    for v in found_videos:
+        vid = str(v["id"])
+        if vid.split(":")[0] in catalog.chats and vid not in catalog.videos and any(relevant(n, v) for n in names):
+            new[vid] = v
     if not new:
         return {"added": 0}
     catalog.add(list(new.values()))

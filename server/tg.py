@@ -19,6 +19,8 @@ from .parse import parse_name
 VIDEO_EXT = re.compile(r"\.(mkv|mp4|avi|mov|m4v|webm|ts|wmv|flv)$", re.IGNORECASE)
 QUALITY = re.compile(r"\b(2160p|4k|1080p|720p|576p|480p|360p)\b", re.IGNORECASE)
 CHUNK = 512 * 1024  # Telegram serves files in parts; this is the largest part it allows.
+DEEP_CHATS = 10  # A search looks again inside the chats with the most results...
+DEEP_SECONDS = 20.0  # ...for at most this long.
 
 
 def quality_from_size(width: int | None, height: int | None) -> str | None:
@@ -214,15 +216,63 @@ class Telegram:
         return list(found.values()), go_on
 
     async def search(self, query: str, limit: int = 1000) -> list[dict]:
-        found: dict[str, dict] = {}
+        return await self.search_many([query], limit=limit)
 
-        async def run(filter_type):
+    async def search_many(self, queries: list[str], deep: list[str] | None = None, limit: int = 1000,
+                          chats: int = DEEP_CHATS, wait: float = DEEP_SECONDS) -> list[dict]:
+        """Every query in all the account's chats at once (Telegram's global search), then the
+        `deep` queries again inside each chat that had results. The global search returns only
+        part of what there is (one season of a show, not all seven); inside a chat Telegram
+        finds everything. self.last_search says what came from where."""
+        found: dict[str, dict] = {}
+        where: dict[int, dict] = {}  # Chat id -> {"peer", "name", "hits"}
+
+        async def run_global(query, filter_type):
             async for message in self.client.iter_messages(None, search=query, filter=filter_type, limit=limit):
                 video = self.video(message)
-                if video:
-                    found[video["id"]] = video
+                if not video:
+                    continue
+                found[video["id"]] = video
+                chat_id = message.chat_id
+                if chat_id is not None:
+                    entry = where.setdefault(chat_id, {"peer": None, "name": video["chat"], "hits": 0})
+                    entry["hits"] += 1
+                    if entry["peer"] is None:
+                        try:
+                            entry["peer"] = await message.get_input_chat()
+                        except Exception:
+                            pass
 
-        await asyncio.gather(run(InputMessagesFilterVideo()), run(InputMessagesFilterDocument()))
+        jobs = [run_global(q, f) for q in queries for f in (InputMessagesFilterVideo(), InputMessagesFilterDocument())]
+        results = await asyncio.gather(*jobs, return_exceptions=True)
+        if all(isinstance(r, BaseException) for r in results):
+            raise results[0]
+        first = len(found)
+
+        deep = queries if deep is None else deep
+        busiest = sorted((c for c in where.values() if c["peer"] is not None), key=lambda c: -c["hits"])[:chats]
+        gate = asyncio.Semaphore(4)
+        added: dict[str, int] = {}
+
+        async def run_deep(chat, query, filter_type):
+            async with gate:
+                async for message in self.client.iter_messages(chat["peer"], search=query, filter=filter_type, limit=limit * 3):
+                    video = self.video(message, chat["name"])
+                    if video and video["id"] not in found:
+                        found[video["id"]] = video
+                        added[chat["name"]] = added.get(chat["name"], 0) + 1
+
+        tasks = [asyncio.ensure_future(run_deep(c, q, f)) for c in busiest for q in deep
+                 for f in (InputMessagesFilterVideo(), InputMessagesFilterDocument())]
+        if tasks:
+            done, pending = await asyncio.wait(tasks, timeout=wait)
+            for task in pending:  # A slow chat does not hold the page up: what came in is shown.
+                task.cancel()
+            for task in done:
+                if not task.cancelled() and task.exception():
+                    print(f"A chat could not be searched: {task.exception()!r}")
+        self.last_search = {"global": first, "deep": len(found) - first, "chats": len(busiest),
+                            "from": {c["name"]: c["hits"] for c in busiest}, "added": added}
         return list(found.values())
 
     async def message(self, vid: str, refresh: bool = False) -> Message:

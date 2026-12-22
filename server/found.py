@@ -12,6 +12,7 @@ from pathlib import Path
 
 MAX_SEARCHES = 300  # The least recent are forgotten beyond this.
 FRESH_SECONDS = 60 * 60  # Older answers are shown, then asked of the chats again in the background.
+DEPTH = 2  # Searches remembered from before each chat was also searched inside are made again.
 
 
 def normal(query: str) -> str:
@@ -30,7 +31,8 @@ class Found:
                 self.searches = {}
 
     def get(self, query: str) -> dict | None:
-        return self.searches.get(normal(query))
+        entry = self.searches.get(normal(query))
+        return entry if entry and entry.get("depth") == DEPTH else None
 
     def stale(self, query: str) -> bool:
         entry = self.get(query)
@@ -44,7 +46,7 @@ class Found:
         if old and not bots and old.get("bots"):
             videos = videos + [v for v in old["videos"] if str(v["id"]).startswith("bot~")]
             bots = True
-        self.searches[key] = {"when": time.time(), "videos": videos, "bots": bots}
+        self.searches[key] = {"when": time.time(), "videos": videos, "bots": bots, "depth": DEPTH}
         if len(self.searches) > MAX_SEARCHES:
             for oldest in sorted(self.searches, key=lambda k: self.searches[k]["when"])[: len(self.searches) - MAX_SEARCHES]:
                 del self.searches[oldest]
