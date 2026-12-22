@@ -917,6 +917,8 @@ async function showSettings() {
     ${personalSettings()}
     ${(window.UPDATES || []).length ? `<details class="setting-card whats-new"><summary><h3>מה חדש באפליקציה</h3></summary>
       ${window.UPDATES.slice(0, 8).map((u) => `<div class="update-entry"><div class="small">${esc(u.id.split("-").reverse().join("."))} · ${esc(u.title || "")}</div>${updateHtml(u)}</div>`).join("")}</details>` : ""}
+    ${bigScreenCard(st.tv)}
+    <div class="setting-card" id="macCard"><h3>מצב המק</h3><p class="small">טוען…</p></div>
     <details class="advanced"><summary><span>הגדרות מתקדמות <small>· המק, טלגרם והחיבורים</small></span></summary>
     <div class="setting-card">
       <h3>פוסטרים ותקצירים בעברית ${st.tmdb ? `<span class="ok-mark">✓ מחובר</span>` : ""}</h3>
@@ -959,11 +961,60 @@ async function showSettings() {
   };
   bindPersonalSettings();
   bindTvCard();
+  bindBigScreen();
   bindChannels().catch(() => {});
   bindPush().catch(() => {});
   bindWanted().catch(() => {});
   loadBackups().catch(() => {});
+  loadMac().catch(() => {});
   loadHidden().catch(() => {});
+}
+
+/* ---------- the Mac: free space, what takes room, and cleaning what can be made again ---------- */
+function macCard(r) {
+  const d = r.disk;
+  const pct = d ? Math.round((d.used / d.total) * 100) : 0;
+  const level = !d ? "" : d.free < 3 * 1024 ** 3 ? "bad" : d.free < r.low ? "warn" : "ok";
+  const ago = (s) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} דקות` : s < 86400 ? `${Math.round(s / 3600)} שעות` : `${Math.round(s / 86400)} ימים`);
+  const cleanable = r.parts.filter((p) => p.clean).reduce((n, p) => n + p.size, 0);
+  const parts = r.parts.filter((p) => p.size > 0).sort((a, b) => b.size - a.size);
+  const other = r.downloads_disk;
+  return `<div class="card-head"><h3>מצב המק</h3><button class="link-button" id="macRefresh">רענון</button></div>
+    <div class="mac-facts">
+      <span class="mac-chip ${r.telegram ? "ok" : "bad"}">${r.telegram ? "✓ טלגרם מחובר" : "⚠ טלגרם מנותק"}</span>
+      <span class="mac-chip">פועל ${ago(r.uptime)}</span>
+      ${r.warming ? `<span class="mac-chip">⏳ מכין פרק מראש</span>` : ""}
+    </div>
+    ${d ? `<div class="mac-disk ${level}">
+      <div class="mac-disk-line"><b>${size(d.free)} פנויים</b><span>מתוך ${size(d.total)}</span></div>
+      <div class="mac-meter"><i style="width:${pct}%"></i></div>
+      ${level === "bad" ? `<p class="small">⚠ המק כמעט מלא: הורדות חדשות ייעצרו. כדאי למחוק הורדות שכבר נצפו.</p>` : level === "warn" ? `<p class="small">המקום מתחיל להיגמר. מה שאפשר ליצור מחדש מתנקה מעצמו.</p>` : ""}
+    </div>` : ""}
+    ${other?.total ? `<div class="mac-disk"><div class="mac-disk-line"><b>דיסק ההורדות: ${size(other.free)} פנויים</b><span>מתוך ${size(other.total)}</span></div>
+      <div class="mac-meter"><i style="width:${Math.round((other.used / other.total) * 100)}%"></i></div></div>` : ""}
+    <ul class="mac-parts">${parts.map((p) => `<li><span>${esc(p.name)}${p.clean ? ` <small>· מתנקה</small>` : ""}</span><b>${size(p.size)}</b></li>`).join("")}</ul>
+    <button class="btn" id="macClean" ${cleanable < 1024 ** 2 ? "disabled" : ""}>🧹 ניקוי ${cleanable >= 1024 ** 2 ? size(cleanable) : ""}</button>
+    <p class="small">הניקוי מוחק רק מה שנוצר מחדש לבד: פרקים שהוכנו מראש, המרות ויומן ישן. הורדות וגיבויים לא נמחקים.
+    ${r.auto_clean ? ` ניקוי אוטומטי אחרון: לפני ${ago(Date.now() / 1000 - r.auto_clean.at)} (${size(r.auto_clean.freed) || "0 מגה"}).` : ""}</p>`;
+}
+
+async function loadMac() {
+  const card = $("#macCard");
+  if (!card) return;
+  const r = await api("/api/mac");
+  if (!$("#macCard")) return;
+  card.innerHTML = macCard(r);
+  $("#macRefresh").onclick = () => loadMac().catch(() => toast("לא הצלחתי לטעון. נסו שוב."));
+  $("#macClean").onclick = async () => {
+    $("#macClean").disabled = true;
+    try {
+      const done = await api("/api/mac/clean", { method: "POST" });
+      toast(`פונו ${size(done.freed) || "0 מגה"} ✓`);
+    } catch {
+      toast("הניקוי לא עבר. נסו שוב.");
+    }
+    loadMac().catch(() => {});
+  };
 }
 
 async function loadHidden() {
@@ -1372,6 +1423,35 @@ function bindShares() {
       loadShares().catch(() => {});
     };
   });
+}
+
+/* The big screen: this device's TV mode, and the ways to watch on a TV. */
+function bigScreenCard(tv) {
+  const mode = localStorage.getItem("tvMode") || "auto";
+  return `<div class="setting-card" id="bigScreenCard">
+    <h3>📺 צפייה בטלוויזיה</h3>
+    <label class="tv-toggle"><input type="checkbox" id="tvModeOn" ${tvMode ? "checked" : ""}> מצב טלוויזיה במכשיר הזה</label>
+    <p class="small">ממשק גדול שנשלט בשלט: חיצים לתנועה, OK לבחירה, "חזרה" לחזרה. ${mode === "auto" ? "נדלק לבד בטלוויזיה חכמה." : ""}</p>
+    <ol class="tv-steps">
+      <li><b>מהאייפון לאפל TV:</b> מנגנים סרטון ולוחצים בנגן על כפתור AirPlay.</li>
+      <li><b>טלוויזיה חכמה (LG, סמסונג, אנדרואיד):</b> פותחים את הדפדפן של הטלוויזיה, כשהיא מחוברת לרשת של הבית, ונכנסים לכתובת:
+        ${tv?.app_address ? `<code dir="ltr" class="copy" data-copy="${esc(tv.app_address)}">${esc(tv.app_address)}</code>` : ""}</li>
+      <li><b>מק או מחשב מחובר לטלוויזיה:</b> מדליקים כאן "מצב טלוויזיה", ומשתמשים בחיצים במקלדת.</li>
+    </ol>
+  </div>`;
+}
+
+function bindBigScreen() {
+  const card = $("#bigScreenCard");
+  if (!card) return;
+  card.querySelectorAll("[data-copy]").forEach((el) => {
+    el.onclick = () => navigator.clipboard?.writeText(el.dataset.copy).then(() => toast("הועתק"), () => {});
+  });
+  $("#tvModeOn").onchange = (e) => {
+    localStorage.setItem("tvMode", e.target.checked ? "on" : "off");
+    setTvMode(e.target.checked);
+    toast(e.target.checked ? "מצב טלוויזיה פועל ✓" : "מצב טלוויזיה כבוי");
+  };
 }
 
 /* The library in the Jellyfin apps: Swiftfin on Apple TV, iPhone and iPad. */
@@ -2287,6 +2367,7 @@ async function openTitle(key, season) {
   const name = t.meta?.name || t.title;
   const backdrop = t.meta?.backdrop || posterOf(t);
   const resume = resumePoint(t);
+  warmUp(resume.id, true); // The page is open: the first seconds get ready while it is read.
   if (season === undefined && t.kind === "series") {
     season = t.seasons.find((s) => s.episodes.some((e) => e.versions.some((v) => v.id === resume.id)))?.season;
   }
@@ -2818,6 +2899,14 @@ function episodeList(t) {
 }
 
 let playHint = null; // The whole title being played, to name its episodes in the player.
+/* Asks the Mac to fetch the start of a video before it is played (light: only a few seconds' worth). */
+const warmed = new Set();
+function warmUp(id, light = false) {
+  if (!id || phone[id]?.status === "done" || warmed.has(`${id}|${light}`)) return;
+  warmed.add(`${id}|${light}`);
+  api(`/api/warm/${encodeURIComponent(id)}${light ? "?light=1" : ""}`, { method: "POST" }).catch(() => {});
+}
+
 async function playTitle(key) {
   const t = await fullTitle(key);
   if (!t) return;
@@ -3158,9 +3247,14 @@ function paintPlayer() {
   let end = 0;
   for (let i = 0; i < b.length; i++) if (b.start(i) <= video.currentTime + 1) end = Math.max(end, b.end(i));
   $("#playerBuffered").style.width = `${Math.min(100, (end / d) * 100)}%`;
+  const left = d - video.currentTime;
+  // A few minutes before the end, the Mac starts fetching the next episode, so it starts at once.
+  if (playing?.next && !playing.warmed && d > 120 && (left < 240 || video.currentTime / d > 0.85)) {
+    playing.warmed = true;
+    warmUp(playing.next);
+  }
   // Netflix-style "next episode" card when the credits start: it counts down 10 seconds (the
   // button fills up) and then plays the next episode by itself.
-  const left = d - video.currentTime;
   const card = $("#upNext");
   if (playing?.next && !upNextDismissed && d > 60 && left <= creditsLength(d) && left > 0.5) {
     if (card.hidden) {
@@ -4087,3 +4181,163 @@ setInterval(() => {
     input.classList.remove("wink-out");
   }, 250);
 }, 5000);
+
+/* ---------- the big screen: TV mode and a remote control ----------
+   On a smart TV (or with ?tv=1, or the switch in Settings) everything is larger, and the arrows
+   move a golden frame between whatever is on screen, by where things are. OK opens, Back goes back. */
+const TV_BROWSER = /SMART-?TV|SmartTV|Tizen|Web0S|webOS|NetCast|BRAVIA|AFT[A-Z]|Android TV|GoogleTV|CrKey|HbbTV|VIDAA|Opera TV|Viera|PhilipsTV|Roku/i;
+let tvMode = false;
+function setTvMode(on) {
+  tvMode = !!on;
+  document.body.classList.toggle("tv", tvMode);
+  if (tvMode && !document.activeElement?.closest?.("#main, header, .modal, .profiles")) setTimeout(() => tvFocusFirst(), 300);
+}
+(() => {
+  const asked = new URLSearchParams(location.search).get("tv");
+  if (asked === "1" || asked === "0") localStorage.setItem("tvMode", asked === "1" ? "on" : "off");
+  const saved = localStorage.getItem("tvMode");
+  setTvMode(saved === "on" || (saved !== "off" && TV_BROWSER.test(navigator.userAgent)));
+})();
+
+const TV_TARGETS = "a[href], button:not([disabled]), input:not([type=hidden]), select, [data-open], [data-play], [tabindex]:not([tabindex='-1'])";
+function tvLayer() {
+  if (!$("#player").hidden) return $("#player");
+  for (const id of ["#pinModal", "#qualityModal", "#titleModal", "#profiles"]) {
+    const el = $(id);
+    if (el && !el.hidden) return el;
+  }
+  return document.body;
+}
+function tvCandidates() {
+  const layer = tvLayer();
+  return [...layer.querySelectorAll(TV_TARGETS)].filter((el) => {
+    // Section titles ("my list ›") are not stops on a TV: the frame goes from row to row.
+    if (el.closest("[hidden], .card-actions, .suggest, #main .section h2") || el.matches(".skip-link")) return false;
+    if (layer === document.body && el.closest(".modal, .player, .profiles")) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4 && getComputedStyle(el).visibility !== "hidden";
+  });
+}
+function tvFocus(el) {
+  if (!el) return;
+  if (!el.matches("a[href], button, input, select, textarea, [tabindex]")) el.tabIndex = -1;
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+  // Rows scroll sideways on their own; the page keeps the frame away from the very edges.
+  const r = el.getBoundingClientRect();
+  const layer = tvLayer();
+  const scroller = layer === document.body ? document.scrollingElement : layer;
+  if (r.top < 110) scroller.scrollBy({ top: r.top - 140, behavior: "smooth" });
+  else if (r.bottom > innerHeight - 40) scroller.scrollBy({ top: r.bottom - innerHeight + 80, behavior: "smooth" });
+}
+function tvFocusFirst() {
+  if (!$("#player").hidden) return document.activeElement?.blur(); // OK plays and pauses; up brings the buttons.
+  const list = tvCandidates();
+  tvFocus(list.find((el) => el.closest("#main .card, .modal [data-play-title], .profiles [data-profile]")) || list.find((el) => el.closest("#main")) || list[0]);
+}
+function tvMove(direction) {
+  const from = document.activeElement;
+  const list = tvCandidates();
+  if (!from || from === document.body || !list.includes(from)) return tvFocusFirst();
+  const a = from.getBoundingClientRect();
+  const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
+  let best = null, bestScore = Infinity;
+  for (const el of list) {
+    if (el === from || from.contains(el) || el.contains(from)) continue;
+    const b = el.getBoundingClientRect();
+    const bx = b.left + b.width / 2, by = b.top + b.height / 2;
+    const dx = bx - ax, dy = by - ay;
+    let main, side;
+    if (direction === "left") { if (b.right > a.left + 2 && dx >= -4) continue; main = -dx; side = Math.abs(dy); }
+    else if (direction === "right") { if (b.left < a.right - 2 && dx <= 4) continue; main = dx; side = Math.abs(dy); }
+    else if (direction === "up") { if (b.bottom > a.top + 2 && dy >= -4) continue; main = -dy; side = Math.abs(dx); }
+    else { if (b.top < a.bottom - 2 && dy <= 4) continue; main = dy; side = Math.abs(dx); }
+    // In a row, stay in the row; between rows, prefer what is straight above or below.
+    const overlap = direction === "left" || direction === "right"
+      ? Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+      : Math.min(a.right, b.right) - Math.max(a.left, b.left);
+    if ((direction === "left" || direction === "right") && overlap <= Math.min(a.height, b.height) * 0.3) continue; // Sideways stays on its line.
+    const score = main + side * (overlap > 0 ? 0.3 : 3);
+    if (score < bestScore) { bestScore = score; best = el; }
+  }
+  if (best) tvFocus(best);
+}
+function tvBack() {
+  if (!$("#player").hidden) return closePlayer();
+  if (!$("#qualityModal").hidden) return $("#qualityModal [data-close], #qualityModal .close")?.click();
+  if (!$("#titleModal").hidden) return closeTitle();
+  if (location.hash && location.hash !== "#/") history.back();
+}
+const TV_KEYS = { 37: "ArrowLeft", 38: "ArrowUp", 39: "ArrowRight", 40: "ArrowDown", 13: "Enter", 461: "Back", 10009: "Back", 8: "Back", 27: "Back",
+  179: "MediaPlayPause", 415: "MediaPlay", 19: "MediaPause", 417: "MediaFastForward", 412: "MediaRewind", 413: "MediaStop" };
+document.addEventListener("keydown", (e) => {
+  if (!tvMode) return;
+  let key = TV_KEYS[e.keyCode] || e.key;
+  if (["Escape", "Backspace", "GoBack", "BrowserBack", "XF86Back"].includes(e.key)) key = "Back";
+  const typing = e.target.closest?.("input:not([type=range]):not([type=checkbox]), textarea, select");
+  const inPlayer = !$("#player").hidden;
+  if (key.startsWith("Media")) {
+    if (!inPlayer) return;
+    e.preventDefault();
+    if (key === "MediaFastForward") skip(10);
+    else if (key === "MediaRewind") skip(-10);
+    else if (key === "MediaStop") closePlayer();
+    else if (key === "MediaPlay") $("#video").play();
+    else if (key === "MediaPause") $("#video").pause();
+    else togglePlay();
+    return;
+  }
+  if (key === "Back") {
+    if (typing && e.key === "Backspace" && e.target.value) return; // Deleting a letter.
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (typing) return e.target.blur();
+    return tvBack();
+  }
+  if (inPlayer) {
+    // Left and right jump (handled by the player); up and down bring the buttons; OK plays or pauses.
+    const onButton = document.activeElement?.closest?.("#player button, #player input");
+    if (key === "ArrowUp" || key === "ArrowDown") {
+      e.preventDefault();
+      idle();
+      if ($("#player").classList.contains("idle") || !onButton) return tvFocus($("#playerPlay"));
+      return tvMove(key === "ArrowUp" ? "up" : "down");
+    }
+    if (onButton && (key === "ArrowLeft" || key === "ArrowRight")) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      idle();
+      return tvMove(key === "ArrowLeft" ? "left" : "right");
+    }
+    if (onButton && $("#player").classList.contains("idle") && key === "Enter") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      document.activeElement.blur();
+      return togglePlay();
+    }
+    if (key === "Enter" && !onButton) {
+      e.preventDefault();
+      togglePlay();
+    }
+    return;
+  }
+  if (typing && (key === "ArrowLeft" || key === "ArrowRight")) return; // Moving inside the text.
+  const direction = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" }[key];
+  if (direction) {
+    e.preventDefault();
+    tvMove(direction);
+  } else if (key === "Enter" && !typing && document.activeElement && !document.activeElement.matches("a, button, input, select")) {
+    e.preventDefault();
+    document.activeElement.click();
+  }
+}, true);
+// A new page or an opened title: the frame lands on something at once.
+new MutationObserver(() => {
+  if (!tvMode) return;
+  clearTimeout(tvFocusFirst.timer);
+  tvFocusFirst.timer = setTimeout(() => {
+    const now = document.activeElement;
+    if (!$("#player").hidden && !now?.closest?.("#player")) return;
+    if (!now || now === document.body || !tvCandidates().includes(now)) tvFocusFirst();
+  }, 250);
+}).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });

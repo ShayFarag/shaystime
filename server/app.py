@@ -28,6 +28,7 @@ from . import tvlibrary
 from . import foryou
 from . import news
 from . import health
+from . import mac
 from .backup import Backups
 from . import spelling
 from .bots import BUILTIN_BOTS, SearchBots
@@ -42,6 +43,7 @@ from .meta import Metadata
 from .parse import compact, title_key
 from .tg import Telegram
 from .wanted import Wanted
+from .warm import Warm
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
@@ -120,6 +122,7 @@ downloads = Downloads(DATA / "downloads", state, lambda: telegram,
                       jellyfin=Jellyfin.from_env())
 invites = Invites(state, lambda: telegram)
 transcoder = Transcoder(DATA / "converting")
+warm = Warm(DATA / "warm", lambda vid, start, end: telegram.stream(vid, start, end))
 push = news.Push(DATA)
 backups = Backups(state, DATA / "backups", lambda: downloads.settings.get("folder") or None)
 library_read_at = {"at": time.time()}
@@ -156,9 +159,34 @@ def problems_now() -> set[str]:
     return seen
 
 
+auto_clean = {"at": 0.0, "freed": 0}
+
+
+def clean_mac() -> int:
+    """Removes what can be made again: videos made ready early, converted pieces, an old log."""
+    freed = warm.clear()
+    freed += mac.clear_folder(transcoder.work, {transcoder.folder(v) for v in transcoder.jobs})
+    freed += mac.trim_log(DATA / "background.log", over=mac.LOG_KEEP)
+    return freed
+
+
+def look_after_disk():
+    """The log never grows without end, and a Mac short of room is cleaned before anything stops."""
+    mac.trim_log(DATA / "background.log")
+    space = mac.disk(DATA)
+    if space and space["free"] < mac.LOW and time.time() - auto_clean["at"] > 600:
+        freed = clean_mac()
+        auto_clean.update(at=time.time(), freed=freed)
+        print(f"Little room left on the Mac: cleaned {freed / 1024 ** 2:.0f} MB")
+
+
 async def keep_watch():
     """Every minute: today's backup, and whether anything is stuck."""
     while True:
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, look_after_disk)
+        except Exception as error:
+            print(f"Could not check the Mac's disk: {error!r}")
         try:
             await asyncio.get_running_loop().run_in_executor(None, backups.make)
         except Exception as error:
@@ -1127,7 +1155,8 @@ async def get_settings():
         "tmdb": bool(meta.tmdb_key),
         "tv": {**tv_settings(), "files": tv_status["files"], "error": tv_status["error"],
                "folder": str(downloads.new_folder()), "jellyfin": bool(jellyfin and jellyfin.enabled),
-               "jellyfin_address": f"http://{tvlibrary.lan_address() or 'localhost'}:8096"},
+               "jellyfin_address": f"http://{tvlibrary.lan_address() or 'localhost'}:8096",
+               "app_address": f"http://{tvlibrary.lan_address() or 'localhost'}:{os.environ.get('PORT', '8080')}/?tv=1"},
     }
 
 
@@ -1204,6 +1233,46 @@ async def may_restore(request: Request) -> bool:
     if client in ("127.0.0.1", "::1") and not request.headers.get("tailscale-user-login"):
         return True
     return await is_owner(request)
+
+
+def mac_status() -> dict:
+    parts = [
+        {"id": "downloads", "name": "הורדות במק", "size": downloads._used()},
+        {"id": "backups", "name": "גיבויים", "size": mac.folder_size(DATA / "backups")},
+        {"id": "library", "name": "הספרייה וההגדרות", "size": sum(mac.folder_size(DATA / n) for n in ("library.db", "state.json", "searches.json", "bot_files.json"))},
+        {"id": "pictures", "name": "פוסטרים ותמונות", "size": mac.folder_size(POSTERS) + mac.folder_size(DATA / "avatars")},
+        {"id": "warm", "name": "פרקים שהוכנו מראש", "size": warm.size(), "clean": True},
+        {"id": "converting", "name": "המרות לאייפון", "size": mac.folder_size(transcoder.work), "clean": True},
+        {"id": "log", "name": "יומן פעולות", "size": mac.folder_size(DATA / "background.log"), "clean": True},
+    ]
+    here = mac.disk(DATA)
+    other = None
+    folder = downloads.new_folder()
+    try:
+        if downloads.folder_available(folder) and folder.stat().st_dev != DATA.stat().st_dev:
+            other = {**(mac.disk(folder) or {}), "path": str(folder)}
+    except OSError:
+        pass
+    return {
+        "disk": here, "downloads_disk": other, "parts": parts, "low": mac.LOW,
+        "telegram": bool(telegram and telegram.connected()),
+        "uptime": time.time() - mac.STARTED,
+        "problems": watch.problems(),
+        "auto_clean": auto_clean if auto_clean["at"] else None,
+        "warming": len(warm.jobs),
+    }
+
+
+@app.get("/api/mac")
+async def get_mac_status():
+    return await asyncio.get_running_loop().run_in_executor(None, mac_status)
+
+
+@app.post("/api/mac/clean")
+async def clean_mac_now():
+    loop = asyncio.get_running_loop()
+    freed = await loop.run_in_executor(None, clean_mac)
+    return {"freed": freed, **(await loop.run_in_executor(None, mac_status))}
 
 
 @app.get("/api/backups")
@@ -2398,7 +2467,7 @@ async def stream(vid: str, request: Request, save: int = 0):
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     if request.method == "HEAD":
         return Response(status_code=status, headers=headers, media_type=mime)
-    return StreamingResponse(telegram.stream(vid, start, end), status_code=status, headers=headers, media_type=mime)
+    return StreamingResponse(warm.read(vid, start, end, size), status_code=status, headers=headers, media_type=mime)
 
 
 def file_name(vid: str) -> str | None:
@@ -2420,6 +2489,25 @@ def convert_source(vid: str) -> str:
         return str(local)
     port = os.environ.get("PORT", "8080")
     return f"http://127.0.0.1:{port}" + with_token(f"/stream/{quote(vid, safe='')}")
+
+
+@app.post("/api/warm/{vid}")
+async def warm_up(vid: str, light: int = 0):
+    """Starts fetching the beginning of a video before it is played (see warm.py)."""
+    if downloads.path(vid) or not telegram or not telegram.connected():
+        return {"started": False}
+    space = mac.disk(DATA)
+    if space and space["free"] < mac.LOW:
+        return {"started": False}  # The Mac is short of room: not now.
+    if light and telegram.bots and telegram.bots.is_bot_result(vid):
+        return {"started": False}  # Not worth asking a bot for a file only because a page opened.
+    try:
+        message = await telegram.message(vid)
+    except (KeyError, ValueError):
+        raise HTTPException(404)
+    except Exception:
+        return {"started": False}
+    return {"started": warm.start(vid, message.document.size, full=not light)}
 
 
 @app.get("/play/{vid}")

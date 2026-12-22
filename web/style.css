@@ -1464,3 +1464,39 @@ body.search-open .search input { background: #16161b; border-color: rgba(255, 25
   .player-intro.run *, .player-intro.done, .player-intro.done * { animation: none !important; }
   .player-intro .pi-name, .player-intro .pi-bar { opacity: 1; }
 }
+
+/* The Mac's state, in Settings. */
+.mac-facts { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 12px; }
+.mac-chip { font-size: .8rem; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,.08); }
+.mac-chip.ok { color: #9fe0a8; }
+.mac-chip.bad { color: #ff9b8f; background: rgba(255,80,60,.14); }
+.mac-disk { margin: 4px 0 12px; }
+.mac-disk-line { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 6px; }
+.mac-disk-line span { font-size: .85rem; opacity: .65; }
+.mac-meter { height: 8px; border-radius: 999px; background: rgba(255,255,255,.1); overflow: hidden; }
+.mac-meter i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #a07a2e, #e8c06a); }
+.mac-disk.warn .mac-meter i { background: linear-gradient(90deg, #c77a1e, #f0a43a); }
+.mac-disk.bad .mac-meter i { background: linear-gradient(90deg, #b3261e, #ff6b5e); }
+.mac-parts { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 2px; }
+.mac-parts li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid rgba(255,255,255,.06); font-size: .92rem; }
+.mac-parts small { opacity: .55; }
+
+/* TV mode: larger, and a golden frame that the remote moves. */
+body.tv { font-size: 19px; }
+body.tv .row { grid-auto-columns: clamp(190px, 13vw, 260px); gap: 18px; }
+body.tv .card .card-actions { display: none; }
+body.tv :focus { outline: none; }
+body.tv :focus-visible, body.tv a:focus, body.tv button:focus, body.tv [data-open]:focus, body.tv [data-play]:focus,
+body.tv [tabindex]:focus, body.tv input:focus, body.tv select:focus {
+  outline: 4px solid var(--accent-2); outline-offset: 3px; border-radius: 10px;
+  box-shadow: 0 0 0 8px rgba(217,181,106,.22), 0 14px 40px rgba(0,0,0,.6);
+}
+body.tv .card { transition: transform .18s ease, box-shadow .18s ease; }
+body.tv .card:focus { transform: scale(1.08); z-index: 3; position: relative; }
+body.tv .episode:focus { transform: scale(1.015); }
+body.tv .tabs a:focus { background: rgba(217,181,106,.18); }
+body.tv .player .p-round:focus, body.tv .player .p-act:focus, body.tv .player button:focus { transform: scale(1.12); }
+body.tv ::-webkit-scrollbar { display: none; }
+body.tv .row { scrollbar-width: none; }
+body.tv .row { padding: 16px 12px 20px; margin: -16px -12px 0; scroll-padding-inline: 40px; }
+body.tv .row.wide { grid-auto-columns: clamp(300px, 22vw, 420px); }
