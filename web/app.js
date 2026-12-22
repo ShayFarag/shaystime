@@ -1430,14 +1430,24 @@ function bigScreenCard(tv) {
   const mode = localStorage.getItem("tvMode") || "auto";
   return `<div class="setting-card" id="bigScreenCard">
     <h3>📺 צפייה בטלוויזיה</h3>
-    <label class="tv-toggle"><input type="checkbox" id="tvModeOn" ${tvMode ? "checked" : ""}> מצב טלוויזיה במכשיר הזה</label>
-    <p class="small">ממשק גדול שנשלט בשלט: חיצים לתנועה, OK לבחירה, "חזרה" לחזרה. ${mode === "auto" ? "נדלק לבד בטלוויזיה חכמה." : ""}</p>
+    <h4 class="tv-sub">יש אפל TV</h4>
     <ol class="tv-steps">
-      <li><b>מהאייפון לאפל TV:</b> מנגנים סרטון ולוחצים בנגן על כפתור AirPlay.</li>
-      <li><b>טלוויזיה חכמה (LG, סמסונג, אנדרואיד):</b> פותחים את הדפדפן של הטלוויזיה, כשהיא מחוברת לרשת של הבית, ונכנסים לכתובת:
+      <li><b>AirPlay, הכי פשוט:</b> מנגנים באייפון ולוחצים בנגן על <span class="airplay-mark" aria-label="כפתור AirPlay"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 4h18v12h-4l-1.6-2H19V6H5v8h2.6L6 16H3zm9 9 6 7H6z"/></svg></span> ובוחרים את האפל TV.
+        הסרט עובר לטלוויזיה באיכות מלאה, והאייפון נהיה שלט. אפשר לנעול אותו.
+        <span class="small">צריך שהאייפון והאפל TV יהיו על ה-Wi-Fi של הבית.</span></li>
+      <li><b>אפליקציה על האפל TV:</b> כל הספרייה באפליקציית Swiftfin, עם השלט של האפל TV. התקנה חד-פעמית:
+        <button class="link-button" id="toTvApp">איך מתקינים ›</button></li>
+      <li><b>מחוץ לבית:</b> אפל TV של מישהו אחר? שיקוף מסך מהאייפון עובד מכל מקום.
+        אפל TV שלכם? מתקינים עליו <a href="https://apps.apple.com/app/tailscale/id1470499037" target="_blank" rel="noopener"><u>Tailscale</u></a>, ואז AirPlay עובד גם משם.</li>
+    </ol>
+    <h4 class="tv-sub">טלוויזיה חכמה או מחשב</h4>
+    <ol class="tv-steps">
+      <li><b>טלוויזיה עם דפדפן (LG, סמסונג, אנדרואיד):</b> פותחים את הדפדפן כשהיא על הרשת של הבית, ונכנסים לכתובת:
         ${tv?.app_address ? `<code dir="ltr" class="copy" data-copy="${esc(tv.app_address)}">${esc(tv.app_address)}</code>` : ""}</li>
       <li><b>מק או מחשב מחובר לטלוויזיה:</b> מדליקים כאן "מצב טלוויזיה", ומשתמשים בחיצים במקלדת.</li>
     </ol>
+    <label class="tv-toggle"><input type="checkbox" id="tvModeOn" ${tvMode ? "checked" : ""}> מצב טלוויזיה במכשיר הזה</label>
+    <p class="small">ממשק גדול שנשלט בשלט: חיצים לתנועה, OK לבחירה, "חזרה" לחזרה. ${mode === "auto" ? "נדלק לבד בטלוויזיה חכמה." : ""}</p>
   </div>`;
 }
 
@@ -1447,6 +1457,11 @@ function bindBigScreen() {
   card.querySelectorAll("[data-copy]").forEach((el) => {
     el.onclick = () => navigator.clipboard?.writeText(el.dataset.copy).then(() => toast("הועתק"), () => {});
   });
+  $("#toTvApp").onclick = () => {
+    const box = $("details.advanced");
+    if (box) box.open = true;
+    $("#tvCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   $("#tvModeOn").onchange = (e) => {
     localStorage.setItem("tvMode", e.target.checked ? "on" : "off");
     setTvMode(e.target.checked);
@@ -3179,6 +3194,7 @@ function endIntro(quick = false) {
 
 function closePlayer() {
   endIntro(true);
+  tvBeforeSwitch = false;
   if (playerInHistory) {
     history.replaceState({ spent: true }, "");
     leftSpent = location.href;
@@ -3216,7 +3232,8 @@ function idle() {
   const player = $("#player");
   player.classList.remove("idle");
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => !$("#video").paused && !seeking && player.classList.add("idle"), 3500);
+  // On the TV the buttons stay: the phone is the remote.
+  idleTimer = setTimeout(() => !$("#video").paused && !seeking && !onTv && player.classList.add("idle"), 3500);
 }
 
 /* ---------- player controls ---------- */
@@ -3812,6 +3829,56 @@ if (window.WebKitPlaybackTargetAvailabilityEvent) {
   });
   $("#playerAirplay").onclick = () => $("#video").webkitShowPlaybackTargetPicker();
 }
+
+/* ---------- AirPlay: playing on the TV ----------
+   The phone shows what is playing and stays a remote. If the TV gets nothing for a while (it cannot
+   reach the Mac: another network, or the app opened through Tailscale), it says what to do. */
+let onTv = false, tvSeen = { t: 0, at: 0 }, tvWatch = null;
+function paintTv() {
+  if (!playing) return;
+  $("#ptvName").innerHTML = `<b>${esc(playing.title || "")}</b>${playing.subtitle ? `<small>${esc(playing.subtitle)}</small>` : ""}`;
+  const picture = playing.poster || `/thumb/${encodeURIComponent(playing.id)}`;
+  $("#playerTvBg").style.backgroundImage = `url("${picture.replace(/"/g, "%22")}")`;
+}
+function tvProblem(show) {
+  $("#ptvProblem").hidden = !show;
+  $("#player").classList.toggle("tv-problem", show);
+}
+function setOnTv(now) {
+  if (now === onTv) return;
+  onTv = now;
+  $("#player").classList.toggle("airplay", onTv);
+  $("#playerTv").hidden = $("#playerTvBg").hidden = !onTv;
+  clearInterval(tvWatch);
+  tvProblem(false);
+  if (!onTv) return idle();
+  paintTv();
+  $("#player").classList.remove("idle");
+  tvSeen = { t: $("#video").currentTime, at: Date.now() };
+  tvWatch = setInterval(() => {
+    const video = $("#video");
+    if (video.paused || Math.abs(video.currentTime - tvSeen.t) > 0.5) {
+      tvSeen = { t: video.currentTime, at: Date.now() };
+      return tvProblem(false);
+    }
+    if (Date.now() - tvSeen.at > 15000) tvProblem(true);
+  }, 3000);
+}
+const tvNow = () => !!$("#video").webkitCurrentPlaybackTargetIsWireless;
+$("#video").addEventListener("webkitcurrentplaybacktargetiswirelesschanged", () => setOnTv(tvNow()));
+$("#video").addEventListener("error", () => onTv && tvProblem(true));
+$("#ptvBack").onclick = () => $("#video").webkitShowPlaybackTargetPicker?.();
+// The next episode: if it went back to the phone, say how to send it to the TV again.
+let tvBeforeSwitch = false;
+$("#video").addEventListener("emptied", () => (tvBeforeSwitch = tvBeforeSwitch || onTv));
+$("#video").addEventListener("playing", () => {
+  if (!tvBeforeSwitch) return;
+  tvBeforeSwitch = false;
+  setTimeout(() => {
+    if (!tvNow() && !$("#player").hidden) toast("הפרק הבא התחיל בטלפון. לחצו על כפתור AirPlay למעלה כדי להחזיר לטלוויזיה");
+    else if (onTv) paintTv();
+  }, 3000);
+});
 $("#upNextGo").onclick = () => playing?.next && playVideo(playing.next);
 $("#upNextFill").addEventListener("animationend", () => {
   if (!$("#upNext").hidden && playing?.next && !$("#video").paused) {

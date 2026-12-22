@@ -1500,3 +1500,28 @@ body.tv ::-webkit-scrollbar { display: none; }
 body.tv .row { scrollbar-width: none; }
 body.tv .row { padding: 16px 12px 20px; margin: -16px -12px 0; scroll-padding-inline: 40px; }
 body.tv .row.wide { grid-auto-columns: clamp(300px, 22vw, 420px); }
+
+/* AirPlay: the phone while the video plays on the TV. */
+.player-tv-bg { position: absolute; inset: -40px; z-index: 0; background: #000 center / cover no-repeat; filter: blur(28px) brightness(.38); transform: scale(1.1); }
+.player-tv-bg[hidden], .player-tv[hidden] { display: none; }
+.player.airplay video { opacity: 0; }
+.player.airplay .player-ui { z-index: 2; }
+.player-tv { position: absolute; left: 0; right: 0; top: calc(env(safe-area-inset-top) + 76px); z-index: 3; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 0 20px; text-align: center; }
+.player-tv button, .player-tv a { pointer-events: auto; }
+.ptv-badge { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px; font-weight: 700; font-size: .95rem;
+  background: rgba(196,154,69,.22); color: var(--accent-2); border: 1px solid rgba(217,181,106,.45); }
+.ptv-badge svg { width: 20px; height: 20px; }
+.ptv-name b { display: block; font-size: 1.35rem; }
+.ptv-name small { display: block; opacity: .75; margin-top: 2px; }
+.ptv-back { margin-top: 2px; font-size: .9rem; }
+.ptv-problem { max-width: 420px; text-align: start; padding: 12px 14px; border-radius: 14px; pointer-events: auto;
+  background: rgba(40,14,10,.85); border: 1px solid rgba(255,120,100,.4); font-size: .9rem; }
+.ptv-problem ul { margin: 6px 0 0; padding-inline-start: 18px; display: grid; gap: 4px; }
+/* With a problem shown, the big buttons move down out of its way. */
+.player.airplay .player-center { position: relative; top: 40px; }
+.player.airplay.tv-problem .player-center { top: 150px; }
+.tv-sub { margin: 14px 0 4px; font-size: .95rem; color: var(--accent-2); }
+.airplay-mark { display: inline-flex; vertical-align: middle; width: 22px; height: 22px; padding: 2px; border-radius: 6px; background: rgba(255,255,255,.12); }
+.airplay-mark svg { width: 100%; height: 100%; }
+.player.tv-problem .ptv-name { display: none; }
