@@ -137,8 +137,8 @@ class SearchBots:
     def is_bot_result(vid: str) -> bool:
         return vid.startswith("bot" + SEPARATOR)
 
-    async def search(self, query: str) -> list[dict]:
-        answers = await asyncio.gather(*(self._search(u, query) for u in self.usernames), return_exceptions=True)
+    async def search(self, query: str, pages: int = PAGES, minutes: int = MIN_MINUTES) -> list[dict]:
+        answers = await asyncio.gather(*(self._search(u, query, pages, minutes) for u in self.usernames), return_exceptions=True)
         found = []
         for username, answer in zip(self.usernames, answers):
             if isinstance(answer, BaseException):
@@ -176,7 +176,7 @@ class SearchBots:
             15,
         )
 
-    async def _search(self, username: str, query: str) -> list[dict]:
+    async def _search(self, username: str, query: str, pages: int = PAGES, minutes: int = MIN_MINUTES) -> list[dict]:
         client = self.telegram.client
         async with self._lock(username):
             bot = await client.get_input_entity(username)
@@ -197,11 +197,11 @@ class SearchBots:
                     found.append(video)
             if not _results(message):
                 return found
-            for number in range(1, PAGES + 1):
+            for number in range(1, pages + 1):
                 if message is None:
                     break
-                found += self._read(username, message, _page(message) or number)
-                if number < PAGES:
+                found += self._read(username, message, _page(message) or number, minutes)
+                if number < pages:
                     message = await self._turn(bot, message, "הבא")
             return found
 
@@ -250,13 +250,13 @@ class SearchBots:
             "has_thumb": False,
         }
 
-    def _read(self, username: str, message, page: int) -> list[dict]:
+    def _read(self, username: str, message, page: int, shortest: int = MIN_MINUTES) -> list[dict]:
         videos = []
         for button in _results(message):
             text = _clean(button.text)
             duration = DURATION.search(text)
             minutes = int(duration.group(1)) if duration else None
-            if minutes is not None and minutes < MIN_MINUTES:
+            if minutes is not None and minutes < shortest:
                 continue
             name = DURATION.sub("", text).strip()
             if name:

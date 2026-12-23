@@ -75,6 +75,7 @@ class Telegram:
         self.client = TelegramClient(session_path, api_id, api_hash, connection_retries=2, retry_delay=2)
         self.messages: dict[str, Message] = {}
         self.authorized = False
+        self.asked_to_wait = 0  # Seconds Telegram asked to wait during the last search_many.
         self.bots = None  # SearchBots, set by the app when search bots are configured.
 
     async def login(self):
@@ -245,6 +246,7 @@ class Telegram:
 
         jobs = [run_global(q, f) for q in queries for f in (InputMessagesFilterVideo(), InputMessagesFilterDocument())]
         results = await asyncio.gather(*jobs, return_exceptions=True)
+        self.asked_to_wait = max((getattr(r, "seconds", 0) or 0 for r in results if isinstance(r, BaseException)), default=0)
         if all(isinstance(r, BaseException) for r in results):
             raise results[0]
         first = len(found)
@@ -270,6 +272,7 @@ class Telegram:
                 task.cancel()
             for task in done:
                 if not task.cancelled() and task.exception():
+                    self.asked_to_wait = max(self.asked_to_wait, getattr(task.exception(), "seconds", 0) or 0)
                     print(f"A chat could not be searched: {task.exception()!r}")
         self.last_search = {"global": first, "deep": len(found) - first, "chats": len(busiest),
                             "from": {c["name"]: c["hits"] for c in busiest}, "added": added}

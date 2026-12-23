@@ -1147,6 +1147,7 @@ async function showSettings() {
     ${(window.UPDATES || []).length ? `<details class="setting-card whats-new"><summary><h3>מה חדש באפליקציה</h3></summary>
       ${window.UPDATES.slice(0, 8).map((u) => `<div class="update-entry"><div class="small">${esc(u.id.split("-").reverse().join("."))} · ${esc(u.title || "")}</div>${updateHtml(u)}</div>`).join("")}</details>` : ""}
     ${bigScreenCard(st.tv)}
+    <div class="setting-card" id="completeCard"><h3>📚 השלמת סדרות</h3><p class="small">טוען…</p></div>
     <div class="setting-card" id="botCard"><h3>🤖 הבוט שלי</h3><p class="small">טוען…</p></div>
     <div class="setting-card" id="macCard"><h3>מצב המק</h3><p class="small">טוען…</p></div>
     <details class="advanced"><summary><span>הגדרות מתקדמות <small>· המק, טלגרם והחיבורים</small></span></summary>
@@ -1196,6 +1197,7 @@ async function showSettings() {
   bindPush().catch(() => {});
   bindWanted().catch(() => {});
   loadBot().catch(() => {});
+  loadCompletion().catch(() => {});
   loadBackups().catch(() => {});
   loadMac().catch(() => {});
   loadHidden().catch(() => {});
@@ -2797,7 +2799,7 @@ async function openTitle(key, season) {
       const all = chosen.episodes.every((e) => e.versions.some((x) => (seen[x.id] || 0) >= 0.95));
       return `<button type="button" class="link-button season-seen" data-season-seen="${chosen.season}" data-mark="${all ? 0 : 1}">${all ? "בטל סימון עונה" : "✓ סמן עונה כנצפתה"}</button>`;
     })()}</div>
-    ${missingHtml(t, chosen)}
+    <div class="missing-line quiet" id="missingBox"></div>
     <ul class="episodes">${chosen.episodes
       .map((e) => {
         const v = e.versions[0];
@@ -2829,7 +2831,10 @@ async function openTitle(key, season) {
   if (first === "like" && tabs.length > 1) showTab("versions"); // A movie opens on its copies until similar titles arrive.
   loadLikeThis(t.key);
   loadExtras(t, chosen?.season);
-  if (t.kind === "series") findMoreEpisodes(t, chosen?.season);
+  if (t.kind === "series") {
+    findMoreEpisodes(t, chosen?.season);
+    if (!offlineMode) loadMissing(t).catch(() => {});
+  }
   if ($("#titleModal").hidden && !titleInHistory) {
     // The phone's back gesture (and a home-screen app, which has no back button) closes the title.
     // A step left by a title or a player closed before is used again, so steps do not pile up.
@@ -2962,31 +2967,11 @@ $("#titleBody").addEventListener("click", (event) => {
   if (trailer) showTrailer(trailer.dataset.trailer);
   const share = event.target.closest("[data-share-title]");
   if (share && openedTitle) shareTitle(openedTitle);
-  const missing = event.target.closest("[data-find-missing]");
-  if (missing && openedTitle) findMissing(openedTitle, Number(missing.dataset.findMissing), (missing.dataset.episodes || "").split(",").filter(Boolean).map(Number), missing);
+  if (event.target.closest("[data-complete]") && openedTitle) completeShow(openedTitle.key);
   const seasonSeen = event.target.closest("[data-season-seen]");
   if (seasonSeen && openedTitle) markSeason(openedTitle, Number(seasonSeen.dataset.seasonSeen), seasonSeen.dataset.mark === "1");
 });
 
-/* What a show's season is missing, by the number of episodes TMDB/TVmaze say it has had. */
-function missingOf(t, season) {
-  const counts = t.meta?.season_counts;
-  if (!counts) return null;
-  const expected = counts[String(season.season)];
-  if (!expected) return null;
-  const have = new Set(season.episodes.map((e) => e.episode));
-  // Numbered another way (one long run of episodes, or parts): no guess about what is missing.
-  if ([...have].some((n) => n > expected + 2)) return null;
-  const missing = [];
-  for (let n = 1; n <= expected; n++) if (!have.has(n)) missing.push(n);
-  return missing;
-}
-function missingSeasons(t) {
-  const counts = t.meta?.season_counts;
-  if (!counts) return [];
-  const have = new Set(t.seasons.map((s) => s.season));
-  return Object.keys(counts).map(Number).filter((n) => n > 0 && !have.has(n)).sort((a, b) => a - b);
-}
 function rangeText(list) {
   const parts = [];
   for (let i = 0; i < list.length; i++) {
@@ -2997,42 +2982,96 @@ function rangeText(list) {
   }
   return parts.join(", ");
 }
-function missingHtml(t, chosen) {
-  const missing = missingOf(t, chosen) || [];
-  const seasons = missingSeasons(t);
-  if (!missing.length && !seasons.length) return "";
+
+/* What a show lacks by TMDB's count, and the button that looks for it. The Mac also does this
+   by itself for every show; here the show goes first, and the page fills in as things are found. */
+const STEPS = { queue: "ממתין בתור…", tmdb: "בודק ב-TMDB כמה עונות ופרקים יש…", chats: "מחפש בכל הערוצים…", episodes: "מחפש את הפרקים החסרים אחד אחד…", bots: "שואל את בוטי החיפוש…" };
+const openSeason = () => Number($("#seasonSelect")?.value) || openedTitle?.seasons?.[0]?.season;
+const showOpen = (key) => !$("#titleModal").hidden && $("#titleModal").dataset.key === key;
+const missingKnown = {}; // What each show's line last said: drawn at once when its page is drawn again.
+function paintMissing(st, key = openedTitle?.key) {
+  const box = $("#missingBox");
+  if (key) missingKnown[key] = st;
+  if (!box) return;
+  const seasons = Object.entries(st.missing).map(([s, e]) => [Number(s), e]);
+  const have = new Set((openedTitle?.seasons || []).map((s) => s.season));
+  const whole = seasons.filter(([s]) => !have.has(s)).map(([s]) => s);
+  const parts = seasons.filter(([s]) => have.has(s));
   const lines = [];
-  if (missing.length)
-    lines.push(`<span>בעונה ${chosen.season} ${missing.length === 1 ? `חסר פרק ${missing[0]}` : `חסרים ${missing.length} פרקים: ${rangeText(missing)}`}</span>
-      <button type="button" class="link-button" data-find-missing="${chosen.season}" data-episodes="${missing.slice(0, 10).join(",")}">🔎 חפש את החסרים</button>`);
-  if (seasons.length)
-    lines.push(`<span>${seasons.length === 1 ? `חסרה עונה ${seasons[0]}` : `חסרות עונות ${rangeText(seasons)}`}</span>
-      <button type="button" class="link-button" data-find-missing="${seasons[0]}" data-episodes="">🔎 חפש${seasons.length > 1 ? ` את עונה ${seasons[0]}` : ""}</button>`);
-  return `<div class="missing-line">${lines.map((l) => `<div>${l}</div>`).join("")}</div>`;
+  if (whole.length) lines.push(whole.length === 1 ? `חסרה עונה ${whole[0]}` : `חסרות עונות ${rangeText(whole)}`);
+  for (const [s, e] of parts.slice(0, 5)) lines.push(st.run ? `חסרים ${e.length} פרקים: ${rangeText(e.slice(0, 40))}` : `עונה ${s}: ${e.length === 1 ? `חסר פרק ${e[0]}` : `חסרים פרקים ${rangeText(e.slice(0, 40))}`}`);
+  if (parts.length > 5) lines.push(`ועוד ${parts.length - 5} עונות שחסרים בהן פרקים`);
+  const some = lines.length > 0;
+  const total = st.known ? `יש ${st.have} מתוך ${st.expected} פרקים` : "";
+  box.className = `missing-line${some || st.busy ? "" : " quiet"}`;
+  box.innerHTML = `${some ? `<div><b>${total}</b></div>${lines.map((l) => `<div>${l}</div>`).join("")}` : st.known && !st.busy ? `<div>✓ כל ${st.expected} הפרקים כאן</div>` : ""}
+    ${st.busy
+      ? `<div class="missing-busy" role="status"><span class="dot"></span>${STEPS[st.step] || STEPS.chats}</div>`
+      : `<div><button type="button" class="link-button" data-complete>${some ? "🔎 השלמת הסדרה עכשיו" : "חסרות עונות או פרקים?"}</button>${some && st.at ? `<small>נבדק ${whenText(st.at)}</small>` : ""}</div>`}`;
 }
-async function findMissing(t, season, episodes, button) {
-  button.disabled = true;
-  const label = button.textContent;
-  button.textContent = "מחפש בכל הערוצים…";
-  let r = null;
-  try {
-    r = await api("/api/title/missing", { method: "POST", body: JSON.stringify({ key: t.key, season, episodes }) });
-  } catch {}
-  button.disabled = false;
-  button.textContent = label;
-  if (r?.added > 0 && r.title) {
-    current.titles = current.titles.filter((x) => x.key !== t.key).concat([r.title]);
-    const box = $("#titleModal"), scroll = box.scrollTop;
-    await openTitle(t.key, season);
-    box.scrollTop = scroll;
-    return toast(`נמצאו ${r.added} פרקים ✓`);
+function whenText(at) {
+  const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(at * 1000).setHours(0, 0, 0, 0)) / 86400000);
+  return days <= 0 ? "היום" : days === 1 ? "אתמול" : `לפני ${days} ימים`;
+}
+async function loadMissing(t) {
+  if (missingKnown[t.key]) paintMissing(missingKnown[t.key], t.key);
+  const st = await api(`/api/title/complete?key=${encodeURIComponent(t.key)}`).catch(() => null);
+  if (!st || !showOpen(t.key)) return;
+  paintMissing(st);
+  if (st.busy) followCompletion(t.key);
+}
+async function completeShow(key) {
+  const st = await api("/api/title/complete", { method: "POST", body: JSON.stringify({ key }) }).catch(() => null);
+  if (!st) return toast("אין כרגע חיבור לטלגרם. נסו שוב בעוד רגע.");
+  if (showOpen(key)) paintMissing(st);
+  followCompletion(key, true);
+}
+let following = null;
+async function followCompletion(key, asked = false) {
+  if (following?.key === key) return void (following.asked ||= asked);
+  const me = (following = { key, asked });
+  const count = (x) => x.seasons.reduce((n, s) => n + s.episodes.length, 0);
+  const first = openedTitle ? count(openedTitle) : 0;
+  let shown = first;
+  while (following === me && showOpen(key)) {
+    await new Promise((r) => setTimeout(r, 2500));
+    const st = await api(`/api/title/complete?key=${encodeURIComponent(key)}`).catch(() => null);
+    if (following !== me || !showOpen(key)) break;
+    if (!st) continue;
+    if (count(st.title) > shown) {
+      // Found some: they show at once, with the page where it was.
+      shown = count(st.title);
+      current.titles = current.titles.filter((x) => x.key !== key && x.key !== st.title.key).concat([{ ...st.title, key }]);
+      const box = $("#titleModal"), scroll = box.scrollTop;
+      await openTitle(key, openSeason());
+      box.scrollTop = scroll;
+    }
+    paintMissing(st);
+    if (st.busy) continue;
+    if (me.asked) {
+      const left = Object.values(st.missing).reduce((n, e) => n + e.length, 0);
+      const news = shown > first ? `נוספו ${shown - first} פרקים ✓` : "";
+      toast(st.last?.problem ? `${news ? `${news}. ` : ""}טלגרם לא ענה עד הסוף. נמשיך לנסות לבד.`
+        : news ? `${news}${left ? ` עדיין חסרים ${left}.` : ""}`
+        : !st.known ? "לא נמצאו פרקים נוספים. TMDB לא מכיר את הסדרה הזאת, אז אי אפשר לדעת כמה אמורים להיות."
+        : left ? "החסרים לא נמצאו בערוצים ובבוטים. המק ימשיך לחפש לבד." : "לפי TMDB הסדרה מלאה, ולא נמצאו פרקים נוספים.");
+    }
+    break;
   }
-  // Not in the channels: the wide search (with the bots) is a tap away.
-  const query = r?.query || `${t.meta?.name || t.title} עונה ${season}`;
-  toast("לא נמצא בערוצים. מחפש גם בבוטים…");
-  pendingOpen = null;
-  closeTitle();
-  location.hash = `#/search/${encodeURIComponent(query)}`;
+  if (following === me) following = null;
+}
+
+/* How complete the shows are, in the settings. */
+async function loadCompletion() {
+  const r = await api("/api/complete"), card = $("#completeCard");
+  if (!card) return;
+  card.innerHTML = `<h3>📚 השלמת סדרות</h3>
+    <p class="small">המק משווה כל סדרה ל-TMDB, ומחפש לבד את העונות והפרקים החסרים. סדרות שאתם רואים קודם.</p>
+    <div class="mac-facts"><span class="mac-chip ok">✓ ${r.full} מלאות</span><span class="mac-chip">${r.part.length} חלקיות</span>${r.added ? `<span class="mac-chip">נוספו ${r.added} פרקים</span>` : ""}${r.unknown ? `<span class="mac-chip">${r.unknown} לא מוכרות ל-TMDB</span>` : ""}</div>
+    ${r.now ? `<p class="small">עכשיו: <b>${esc(r.now.name)}</b> · ${STEPS[r.now.step] || ""}</p>` : r.unchecked ? `<p class="small">${r.unchecked} עוד מחכות לבדיקה ראשונה.</p>` : ""}
+    ${r.part.length ? `<details><summary>מה עוד חסר</summary><ul class="invite-list">${r.part.map((p) => `<li class="invite-item"><div class="invite-row"><div class="invite-text"><b>${esc(p.name)}</b>
+      <small>${p.have} מתוך ${p.expected} פרקים${p.at ? ` · נבדק ${whenText(p.at)}` : ""}</small></div><button type="button" class="btn" data-complete-open="${esc(p.key)}">פתיחה</button></div></li>`).join("")}</ul></details>` : ""}`;
+  card.querySelectorAll("[data-complete-open]").forEach((b) => (b.onclick = () => openTitle(b.dataset.completeOpen)));
 }
 
 /* A whole season marked as watched (or back): each episode as if played to the end. */

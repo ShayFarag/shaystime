@@ -71,6 +71,9 @@ class Catalog:
     def add(self, videos: list[dict]):
         rows = []
         for video in videos:
+            before = self.videos.get(video["id"]) or {}
+            if before.get("show") and not video.get("show"):
+                video = {**video, "show": before["show"]}  # Which show it was found for stays known.
             video = {**video, "caption": (video.get("caption") or "")[:200]}
             self.videos[video["id"]] = video
             self.names.pop(video["id"], None)
@@ -211,6 +214,8 @@ class Catalog:
     def corrected(self, row: dict) -> dict:
         """A video with the corrections people made to it."""
         id = row["id"]
+        if row.get("show"):  # Found for a show that lacked this episode (see complete.py).
+            row = {**row, **row["show"], "kind": "series"}
         fix = self.episodes.get(id)
         if fix:
             row = {**row, "key": fix["key"], "title": fix["title"], "season": fix["season"], "episode": fix["episode"], "kind": "series"}

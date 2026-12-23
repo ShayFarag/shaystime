@@ -254,6 +254,37 @@ class Metadata:
             self.cache[cache_key] = {"at": time.time(), **value}
             self.dirty = True
 
+    async def show_facts(self, meta_id: str) -> list[str]:
+        """Asks TMDB again how many episodes each season has by now (a show goes on after it was
+        first looked up), and gives the show's other names, for searching. At most twice a day."""
+        source, _, rest = str(meta_id or "").partition(":")
+        cache_key = f"facts|{meta_id}"
+        known = self.cache.get(cache_key)
+        if source != "tmdb" or not rest.startswith("tv:") or not self.tmdb_key:
+            return []
+        if isinstance(known, dict) and time.time() - known.get("at", 0) < 12 * 3600:
+            return known.get("names") or []
+        try:
+            r = await self.http.get(f"https://api.themoviedb.org/3/tv/{rest[3:]}", params={
+                "api_key": self.tmdb_key, "language": "he-IL", "append_to_response": "alternative_titles,translations"})
+            r.raise_for_status()
+            item = r.json()
+        except (httpx.HTTPError, ValueError):
+            return (known or {}).get("names") or []
+        names = [x.get("data", {}).get("name") for x in (item.get("translations") or {}).get("translations") or [] if x.get("iso_639_1") in ("he", "en")]
+        names += [x.get("title") for x in (item.get("alternative_titles") or {}).get("results") or [] if x.get("iso_3166_1") in ("IL", "US", "GB")]
+        names = list(dict.fromkeys(n for n in names if n))[:6]
+        counts = season_counts(item)
+        for result in list(self.cache.values()):
+            if isinstance(result, dict) and result.get("id") == meta_id and "name" in result:
+                if counts and result.get("season_counts") != counts:
+                    result["season_counts"] = counts
+                    self.version += 1
+                result["on_air"] = bool(item.get("in_production")) or item.get("status") == "Returning Series"
+                result["last_aired"] = item.get("last_air_date") or result.get("last_aired") or ""
+        await self._remember(cache_key, {"names": names})
+        return names
+
     async def cast(self, meta_id: str) -> list[dict]:
         """Who plays in a title: [{name, role, photo}], the main ones first. Remembered for two months."""
         source, _, rest = str(meta_id or "").partition(":")

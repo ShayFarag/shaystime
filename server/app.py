@@ -31,6 +31,7 @@ from . import news
 from . import health
 from . import mac
 from .backup import Backups
+from .complete import Completer
 from . import spelling
 from .bots import BUILTIN_BOTS, SearchBots
 from .found import Found
@@ -241,6 +242,7 @@ async def lifespan(app: FastAPI):
     browser = asyncio.create_task(keep_catalog_fresh())
     watcher = asyncio.create_task(keep_watch())
     waiter = asyncio.create_task(keep_looking())
+    completing = asyncio.create_task(keep_completing())
     mybot.start()
     downloads.start()
     if not transcoder.available:
@@ -251,6 +253,7 @@ async def lifespan(app: FastAPI):
     browser.cancel()
     watcher.cancel()
     waiter.cancel()
+    completing.cancel()
     await mybot.stop()
     await downloads.stop()
     meta.save()
@@ -596,6 +599,7 @@ async def search(request: Request, q: str, bots: int = 0):
     if not query:
         return {"query": "", "titles": []}
     me = state.person(request)
+    ShowLibrary.searched_at = time.time()
     if not bots:
         recent = [r for r in me["recent"] if r.lower() != query.lower()]
         me["recent"] = [query] + recent[:19]
@@ -1320,38 +1324,93 @@ async def add_found(videos: list[dict], names: list[str]) -> int:
     return len(new)
 
 
-@app.post("/api/title/missing")
-async def find_missing(request: Request):
-    """Missing episodes of a show, looked for one by one ("Show S03E04", "שם עונה 3 פרק 4")."""
-    body = await request.json()
+class ShowLibrary:
+    """What filling in shows (complete.py) may do in the app."""
+    searched_at = 0.0  # A person searched: the Mac's own searches wait a little.
+
+    def shows(self) -> list[dict]:
+        return [t for t in library_cache.get("titles") or [] if t["kind"] == "series"]
+
+    def show(self, key: str) -> dict | None:
+        t = library_title(key)
+        return t if t and t["kind"] == "series" else None
+
+    def ready(self) -> bool:
+        return bool(telegram and telegram.connected() and library_cache.get("titles"))
+
+    def busy(self) -> bool:
+        return time.time() - self.searched_at < 60
+
+    def first(self) -> list[str]:
+        """The shows people watch now, the latest first, and then those on their lists."""
+        people = list((state.data.get("people") or {}).values())
+        progress = sorted((p for person in people for p in (person.get("progress") or {}).values() if p.get("key")), key=lambda p: -p.get("updated", 0))
+        return list(dict.fromkeys([p["key"] for p in progress] + [m["key"] for person in people for m in person.get("mylist") or []]))
+
+    def taken(self) -> set:
+        return {*catalog.videos, *catalog.hidden, *(state.data.get("gone_videos") or []), *(state.data.get("bad_videos") or [])}
+
+    async def refresh(self, m: dict) -> list[str]:
+        before = meta.version
+        names = await meta.show_facts(m["id"])
+        if meta.version != before:
+            await _rebuild_titles()
+        return names
+
+    async def search(self, asked, deep, chats, wait):
+        return await telegram.search_many(asked, deep, chats=chats, wait=wait)
+
+    def wait_asked(self) -> int:
+        return getattr(telegram, "asked_to_wait", 0)
+
+    async def bots(self, query: str):
+        return await telegram.bots.search(query, pages=6, minutes=5) if telegram.bots else None
+
+    async def add(self, videos: list[dict], names: list[str] = ()):
+        """Those marked for a show, and any other video of its name that is in the library's chats."""
+        new = {str(v["id"]): v for v in videos if v.get("show") or (
+            str(v["id"]).split(":")[0] in catalog.chats and any(relevant(n, v) for n in names))}
+        if new:
+            catalog.add(list(new.values()))
+            await _rebuild_titles()
+
+
+completer = Completer(DATA / "complete.json", ShowLibrary())
+
+
+async def keep_completing():
+    await asyncio.sleep(90)  # First the library itself.
+    await completer.keep_going()
+
+
+@app.get("/api/title/complete")
+async def completion_of(key: str):
+    """What a show has out of what TMDB says there is, and whether it is being looked for now."""
     await library_titles()
-    key = str(body.get("key") or "")
+    t = library_title(key)
+    if not t or t["kind"] != "series":
+        raise HTTPException(404)
+    return {**completer.status(t), "title": t}
+
+
+@app.post("/api/title/complete")
+async def complete_now(request: Request):
+    """The button "seasons or episodes missing?": this show is checked before all the others."""
+    key = str((await request.json()).get("key") or "")
+    await library_titles()
     t = library_title(key)
     if not t or t["kind"] != "series":
         raise HTTPException(404)
     if not telegram or not telegram.connected():
         raise HTTPException(503)
-    season = int(body.get("season") or 1)
-    episodes = [int(e) for e in body.get("episodes") or []][:10]
-    names = names_of(t)
-    asked = []
-    for name in names[:3]:
-        hebrew = bool(re.search(r"[\u0590-\u05ff]", name))
-        if episodes:
-            for e in episodes:
-                asked.append(f"{name} עונה {season} פרק {e}" if hebrew else f"{name} S{season:02d}E{e:02d}")
-        else:
-            asked.append(f"{name} עונה {season}" if hebrew else f"{name} S{season:02d}")
-    before = sum(len(s["episodes"]) for s in t.get("seasons") or [])
-    try:
-        videos = await telegram.search_many(asked, list(dict.fromkeys([*names[:2], *asked[:2]])))
-    except Exception:
-        videos = []
-    added = await add_found(videos, names)
-    fresh = library_title(key) or t
-    after = sum(len(s["episodes"]) for s in fresh.get("seasons") or [])
-    print(f"[missing] {t['title']!r} season {season} {episodes}: asked {len(asked)}, added {added} videos, episodes {before}→{after}")
-    return {"added": after - before, "title": fresh, "query": f"{names[-1]} עונה {season}" + (f" פרק {episodes[0]}" if len(episodes) == 1 else "")}
+    completer.ask(t["key"])
+    return completer.status(t)
+
+
+@app.get("/api/complete")
+async def completion_overview():
+    await library_titles()
+    return completer.overview()
 
 
 async def video_exists(vid: str) -> bool | None:
@@ -1388,6 +1447,8 @@ async def alternative(request: Request, vid: str, bad: int = 0):
     if bad:
         state.data["bad_videos"] = ([v for v in state.data.get("bad_videos") or [] if v != vid] + [vid])[-500:]
         state.save()
+    if bad and vid in catalog.videos and vid.startswith("bot~"):
+        forget_video(vid)  # The bot no longer sends it: the episode is missing again, and looked for.
     if not t:
         return {"exists": exists, "alt": None}
     skip = {vid, *(state.data.get("bad_videos") or [])}

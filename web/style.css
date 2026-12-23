@@ -1806,3 +1806,10 @@ body.search-compact:not(.search-open) .search-mic { display: none; }
 .pad-line { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 12px; } .pad-line .p-round { width: 54px; height: 54px; flex: none; } .pad-line .p-round svg { width: 24px; height: 24px; }
 body:has(.tonight) .pick-tab { display: none; }
 @media (max-width: 640px) { .tonight .row-buttons { flex-wrap: nowrap; gap: 8px; } .tonight .row-buttons .btn { padding-inline: 13px; white-space: nowrap; flex: 0 1 auto; font-size: min(1rem, 4.1vw); } }
+
+/* What a show lacks, and looking for it. */
+.missing-line { font-size: .9375rem; line-height: 1.6; } .missing-line small { color: var(--muted); }
+.missing-line.quiet { min-height: 46px; padding: 0; border: 0; background: none; color: var(--muted); font-size: .875rem; }
+.missing-line.quiet > div { gap: 4px 12px; } .missing-line .link-button { min-height: 40px; padding: 6px 0; }
+.missing-busy { color: var(--accent-2); }
+#completeCard summary { cursor: pointer; padding: 10px 0; font-weight: 600; }
