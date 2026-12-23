@@ -166,6 +166,7 @@ def clean_mac() -> int:
     """Removes what can be made again: videos made ready early, converted pieces, an old log."""
     freed = warm.clear()
     freed += mac.clear_folder(transcoder.work, {transcoder.folder(v) for v in transcoder.jobs})
+    freed += mac.clear_folder(FRAMES)
     freed += mac.trim_log(DATA / "background.log", over=mac.LOG_KEEP)
     return freed
 
@@ -269,7 +270,7 @@ async def bad_request_or_bug(request: Request, error: Exception):
 @app.middleware("http")
 async def require_pin(request: Request, call_next):
     path = request.url.path
-    if PIN and (path.startswith("/api/") or path.startswith(("/stream/", "/thumb/", "/poster/", "/userposter/", "/avatars/", "/hls/", "/play/", "/chatpic/"))):
+    if PIN and (path.startswith("/api/") or path.startswith(("/stream/", "/thumb/", "/poster/", "/userposter/", "/avatars/", "/hls/", "/play/", "/chatpic/", "/frame/"))):
         token = request.cookies.get("tf") or request.query_params.get("t")
         if path != "/api/pin" and not (token and secrets.compare_digest(token, PIN_TOKEN)):
             return JSONResponse({"error": "pin"}, status_code=401)
@@ -1260,6 +1261,7 @@ def mac_status() -> dict:
         {"id": "pictures", "name": "פוסטרים ותמונות", "size": mac.folder_size(POSTERS) + mac.folder_size(DATA / "avatars")},
         {"id": "warm", "name": "פרקים שהוכנו מראש", "size": warm.size(), "clean": True},
         {"id": "converting", "name": "המרות לאייפון", "size": mac.folder_size(transcoder.work), "clean": True},
+        {"id": "frames", "name": "תמונות תצוגה מקדימה", "size": mac.folder_size(FRAMES), "clean": True},
         {"id": "log", "name": "יומן פעולות", "size": mac.folder_size(DATA / "background.log"), "clean": True},
     ]
     here = mac.disk(DATA)
@@ -2048,6 +2050,68 @@ async def save_progress(request: Request):
             me["progress"].pop(item["id"], None)
     state.save()
     return {"ok": True}
+
+
+@app.post("/api/watched")
+async def mark_watched(request: Request):
+    """A whole season marked as watched (or not): each episode as if played to the end. The last
+    one points at what comes next, so Continue Watching offers it."""
+    body = await request.json()
+    me = state.person(request)
+    items = [i for i in body.get("items") or [] if i.get("id")][:200]
+    if not body.get("watched", True):
+        for item in items:
+            me["progress"].pop(str(item["id"]), None)
+        state.save()
+        return {"ok": True}
+    now = time.time() - len(items)
+    for n, item in enumerate(items):
+        vid = str(item["id"])
+        me["progress"][vid] = {
+            "id": vid, "position": 1.0, "duration": 1.0,
+            "title": str(body.get("title") or "")[:200], "subtitle": str(item.get("subtitle") or "")[:200],
+            "poster": body.get("poster"), "query": "", "key": str(body.get("key") or "")[:200] or None,
+            "next": str(item.get("next") or "")[:200] or None, "next_subtitle": str(item.get("next_subtitle") or "")[:200] or None,
+            "updated": now + n,
+        }
+    state.save()
+    return {"ok": True}
+
+
+FRAMES = DATA / "frames"
+
+
+@app.get("/frame/{vid}")
+async def frame(vid: str, t: float = 0):
+    """A small picture of the video at t seconds, for the preview while dragging the seek bar."""
+    if not transcoder.available or not (VIDEO_ID.fullmatch(vid) or downloads.path(vid)):
+        raise HTTPException(404)
+    if not downloads.path(vid) and not (telegram and telegram.connected()):
+        raise HTTPException(503, "offline")
+    at = max(0, int(t // 10) * 10)  # One picture for every 10 seconds, kept for the next time.
+    out = FRAMES / hashlib.sha1(vid.encode()).hexdigest()[:16] / f"{at}.jpg"
+    path = await transcoder.frame(convert_source(vid), at, out)
+    if path is None:
+        raise HTTPException(502)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+
+SHARE_HOSTS = ("image.tmdb.org", "static.tvmaze.com", "mzstatic.com")
+
+
+@app.get("/api/image")
+async def share_image(url: str):
+    """A poster from TMDB (or TVmaze, iTunes) through the Mac, so the app can share it as a file."""
+    host = re.sub(r"^https?://([^/]+)/.*$", r"\1", url)
+    if not url.startswith("https://") or not any(host == h or host.endswith("." + h) for h in SHARE_HOSTS):
+        raise HTTPException(400)
+    try:
+        response = await meta.http.get(url)
+        response.raise_for_status()
+    except Exception:
+        raise HTTPException(502)
+    return Response(response.content, media_type=response.headers.get("content-type", "image/jpeg"),
+                    headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/api/progress/{vid}")

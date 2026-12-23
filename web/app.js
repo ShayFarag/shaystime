@@ -2322,6 +2322,8 @@ const ICONS = {
   plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z"/></svg>',
   check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m9.5 16.6-4.6-4.6-1.4 1.4 6 6 11-11-1.4-1.4z"/></svg>',
   fix: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5h7v2H6v10h5v2H4zm9 0h7v14h-7v-2h5V7h-5zm-3 6h4v2h-4z"/></svg>',
+  share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0-12-4 4m4-4 4 4M5 12v7h14v-7"/></svg>',
+  trailer: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M3 5h18v14H3z"/><path fill="currentColor" d="M10 9v6l5-3z"/></svg>',
   send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M21 3 3 10.5l7 2.5m11-10-7.8 18L10 13m11-10L10 13"/></svg>',
   download: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M11 3h2v10.2l3.6-3.6 1.4 1.4-6 6-6-6 1.4-1.4 3.6 3.6zM4 19h16v2H4z"/></svg>',
   play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>',
@@ -2422,6 +2424,8 @@ async function openTitle(key, season) {
       <div class="nf-actions">
         ${listAction(t.key)}
         ${rateActions(t.key)}
+        ${t.meta?.trailer ? iconAction(`data-trailer="${esc(t.meta.trailer)}"`, ICONS.trailer, "טריילר") : ""}
+        ${iconAction(`data-share-title="${esc(t.key)}"`, ICONS.share, "שיתוף")}
         ${profiles.length > 1 ? iconAction(`data-recommend="${esc(t.key)}"`, ICONS.send, "המלצה") : ""}
         ${iconAction(`data-fix="${esc(t.key)}"`, ICONS.fix, "לא שייך?")}
         ${iconAction(`data-hide-title="${esc(t.key)}"`, ICONS.hide, "לא סרט<br>או סדרה")}
@@ -2446,7 +2450,10 @@ async function openTitle(key, season) {
             .map((s) => `<option value="${s.season}" ${s === chosen ? "selected" : ""}>עונה ${s.season}</option>`)
             .join("")}</select>`
         : `<span class="season-one">עונה ${chosen.season}</span>`
-    }</div>
+    }${(() => {
+      const all = chosen.episodes.every((e) => e.versions.some((x) => (seen[x.id] || 0) >= 0.95));
+      return `<button type="button" class="link-button season-seen" data-season-seen="${chosen.season}" data-mark="${all ? 0 : 1}">${all ? "בטל סימון עונה" : "✓ סמן עונה כנצפתה"}</button>`;
+    })()}</div>
     <ul class="episodes">${chosen.episodes
       .map((e) => {
         const v = e.versions[0];
@@ -2499,7 +2506,93 @@ function showTab(id) {
 $("#titleBody").addEventListener("click", (event) => {
   const tab = event.target.closest(".nf-tab");
   if (tab) showTab(tab.dataset.tab);
+  const trailer = event.target.closest("[data-trailer]");
+  if (trailer) showTrailer(trailer.dataset.trailer);
+  const share = event.target.closest("[data-share-title]");
+  if (share && openedTitle) shareTitle(openedTitle);
+  const seasonSeen = event.target.closest("[data-season-seen]");
+  if (seasonSeen && openedTitle) markSeason(openedTitle, Number(seasonSeen.dataset.seasonSeen), seasonSeen.dataset.mark === "1");
 });
+
+/* A whole season marked as watched (or back): each episode as if played to the end. */
+async function markSeason(t, number, watched) {
+  const list = episodeList(t);
+  const season = t.seasons.find((s) => s.season === number);
+  if (!season) return;
+  const items = season.episodes.map((e) => {
+    const i = list.findIndex((x) => x.season === number && x.episode === e.episode);
+    const next = list[i + 1];
+    return { id: e.versions[0].id, subtitle: `עונה ${number} · פרק ${e.episode}`,
+      next: next?.video.id || null, next_subtitle: next ? `עונה ${next.season} · פרק ${next.episode}` : null };
+  });
+  try {
+    await api("/api/watched", { method: "POST", body: JSON.stringify({ watched, items, key: t.key,
+      title: t.meta?.name || t.title, poster: t.meta?.poster || null }) });
+  } catch {
+    return toast("הסימון לא נשמר. נסו שוב.");
+  }
+  for (const e of season.episodes) for (const v of e.versions) {
+    if (watched) seen[v.id] = 1;
+    else delete seen[v.id];
+  }
+  const box = $("#titleModal"), scroll = box.scrollTop;
+  await openTitle(t.key, number);
+  box.scrollTop = scroll;
+  toast(watched ? `עונה ${number} סומנה כנצפתה ✓` : `הסימון של עונה ${number} בוטל`);
+}
+
+/* The trailer, from YouTube, over the title. */
+function showTrailer(key) {
+  const box = document.createElement("div");
+  box.className = "trailer-box";
+  box.innerHTML = `<div class="trailer-frame"><iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(key)}?autoplay=1&playsinline=1&rel=0"
+    title="טריילר" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
+    <button class="p-round trailer-close" aria-label="סגירה">✕</button>`;
+  const close = () => {
+    box.remove();
+    document.removeEventListener("keydown", onKey, true);
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape" || e.key === "Backspace") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      close();
+    }
+  };
+  box.addEventListener("click", (e) => (e.target === box || e.target.closest(".trailer-close")) && close());
+  document.addEventListener("keydown", onKey, true);
+  document.body.appendChild(box);
+  box.querySelector(".trailer-close").focus();
+}
+
+/* Sharing a title: its poster as a picture (WhatsApp shows it), the name, a line about it, and
+   a link that opens it in the app (for whoever has the app). */
+async function shareTitle(t) {
+  const name = t.meta?.name || t.title;
+  const year = t.meta?.year || t.year || "";
+  const about = (t.meta?.overview || "").split(/(?<=[.!?])\s/)[0].slice(0, 180);
+  const link = `${location.origin}${location.pathname}#/t/${encodeURIComponent(t.key)}`;
+  const text = `🎬 ${name}${year ? ` (${year})` : ""}${t.meta?.rating ? ` · ⭐ ${t.meta.rating}` : ""}\n${about ? about + "\n" : ""}לצפייה ב-Shay's Time: ${link}`;
+  let files;
+  const poster = posterOf(t);
+  if (poster && navigator.canShare) {
+    try {
+      const url = /^https?:/.test(poster) ? `/api/image?url=${encodeURIComponent(poster)}` : poster;
+      const blob = await (await fetch(url)).blob();
+      const file = new File([blob], "poster.jpg", { type: blob.type || "image/jpeg" });
+      if (navigator.canShare({ files: [file] })) files = [file];
+    } catch {}
+  }
+  if (navigator.share) {
+    try {
+      return await navigator.share(files ? { files, text } : { text });
+    } catch (e) {
+      if (e?.name === "AbortError") return;
+      if (files) return navigator.share({ text }).catch(() => {});
+    }
+  }
+  navigator.clipboard?.writeText(text).then(() => toast("הועתק. אפשר להדביק בוואטסאפ ✓"), () => prompt("העתיקו:", text));
+}
 
 /* An episode's download button is only an icon, as on Netflix, until it starts. */
 function dlIcon(id) {
@@ -3194,6 +3287,9 @@ function endIntro(quick = false) {
 
 function closePlayer() {
   endIntro(true);
+  endSeekPreview();
+  previewAt = -1;
+  $("#seekPreview").classList.remove("has-picture");
   tvBeforeSwitch = false;
   if (playerInHistory) {
     history.replaceState({ spent: true }, "");
@@ -3787,10 +3883,38 @@ $("#video").addEventListener("pause", idle);
 $("#playerPlay").onclick = togglePlay;
 $("#playerRewind").onclick = () => skip(-10);
 $("#playerForward").onclick = () => skip(10);
+let previewTimer = null, previewAt = -1;
+function seekPreview(at, part) {
+  const box = $("#seekPreview");
+  if (!playing || !isFinite(at)) return;
+  box.hidden = false;
+  box.style.left = `${(part * 100).toFixed(2)}%`;
+  $("#seekPreviewTime").textContent = clock(at);
+  const step = Math.floor(at / 10) * 10;
+  if (step === previewAt) return;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    previewAt = step;
+    const img = $("#seekPreviewImg");
+    const id = playing.id;
+    const next = new Image();
+    next.onload = () => {
+      if (playing?.id !== id || previewAt !== step) return;
+      img.src = next.src;
+      box.classList.add("has-picture");
+    };
+    next.src = `/frame/${encodeURIComponent(id)}?t=${step}`;
+  }, 140);
+}
+function endSeekPreview() {
+  clearTimeout(previewTimer);
+  $("#seekPreview").hidden = true;
+}
 $("#playerSeek").addEventListener("input", () => {
   seeking = true;
   const video = $("#video");
   const at = (+$("#playerSeek").value / 1000) * (video.duration || 0);
+  seekPreview(at, +$("#playerSeek").value / 1000);
   $("#playerTime").textContent = clock(at);
   $("#playerSeek").style.setProperty("--fill", `${(+$("#playerSeek").value / 10).toFixed(2)}%`);
   idle();
@@ -3799,6 +3923,7 @@ $("#playerSeek").addEventListener("change", () => {
   const video = $("#video");
   if (isFinite(video.duration)) video.currentTime = (+$("#playerSeek").value / 1000) * video.duration;
   seeking = false;
+  endSeekPreview();
   idle();
 });
 $("#playerFull").onclick = () => {

@@ -199,6 +199,29 @@ class Transcoder:
             await asyncio.sleep(0.15)
         return None
 
+    async def frame(self, source: str, at: float, out: Path) -> Path | None:
+        """One small picture of the video at `at` seconds, for the preview over the seek bar."""
+        if out.exists():
+            return out
+        if not hasattr(self, "frame_gate"):
+            self.frame_gate = asyncio.Semaphore(2)
+        async with self.frame_gate:
+            if out.exists():
+                return out
+            out.parent.mkdir(parents=True, exist_ok=True)
+            temp = out.with_suffix(".part.jpg")
+            try:
+                await self._run("-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, at):.1f}", "-i", source,
+                                "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "6", "-y", str(temp), timeout=15)
+            except (OSError, asyncio.TimeoutError):
+                temp.unlink(missing_ok=True)
+                return None
+            if not temp.exists() or temp.stat().st_size == 0:
+                temp.unlink(missing_ok=True)
+                return None
+            temp.replace(out)
+            return out
+
     def _ensure_cleaner(self):
         if self.cleaner is None or self.cleaner.done():
             self.cleaner = asyncio.create_task(self._clean())

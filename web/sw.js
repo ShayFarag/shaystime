@@ -21,7 +21,7 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/offline/")) return event.respondWith(fromPhone(request, url.pathname));
   // Live data, videos and pictures from the Mac go straight to it: never kept here, and never cut
   // short (a video can take a while to start arriving from Telegram).
-  if (/^\/(api|stream|play|hls|thumb|poster|userposter|avatars|chatpic|test)\//.test(url.pathname)) return;
+  if (/^\/(api|stream|play|hls|thumb|poster|userposter|avatars|chatpic|frame|test)\//.test(url.pathname)) return;
   event.respondWith(macFirst(request, url));
 });
 

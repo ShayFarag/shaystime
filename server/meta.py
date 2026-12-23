@@ -36,7 +36,7 @@ def needs_translation(text: str | None) -> bool:
     return bool(text) and not HEBREW.search(text) and bool(LATIN.search(text))
 
 
-DETAILS_VERSION = 2  # 2: recommendations, age rating and whether a show is still on the air.
+DETAILS_VERSION = 3  # 2: recommendations, age rating and whether a show is still on the air. 3: trailer.
 
 ADULT_RATINGS = {"TV-MA", "R", "NC-17", "18", "18+", "X"}
 TEEN_RATINGS = {"TV-14", "PG-13", "16", "15", "14"}
@@ -56,6 +56,15 @@ def age_of(ratings: list[str]) -> str | None:
     if first in KIDS_RATINGS:
         return "kids"
     return "all"
+
+
+def pick_trailer(videos: list[dict]) -> str | None:
+    """The YouTube trailer to show: an official one, in Hebrew if there is one, else in English."""
+    def score(v: dict) -> tuple:
+        return (v.get("type") == "Trailer", v.get("iso_639_1") == "he", bool(v.get("official")),
+                v.get("iso_639_1") == "en", v.get("type") == "Teaser", v.get("published_at") or "")
+    usable = [v for v in videos if v.get("site") == "YouTube" and v.get("key") and v.get("type") in ("Trailer", "Teaser")]
+    return max(usable, key=score)["key"] if usable else None
 
 
 class Metadata:
@@ -280,10 +289,11 @@ class Metadata:
         source, _, rest = str(result.get("id") or "").partition(":")
         if source == "tmdb" and self.tmdb_key:
             path, _, number = rest.partition(":")
-            extra = "recommendations,similar," + ("content_ratings" if path == "tv" else "release_dates")
+            extra = "recommendations,similar,videos," + ("content_ratings" if path == "tv" else "release_dates")
             response = await self.http.get(
                 f"https://api.themoviedb.org/3/{path}/{number}",
-                params={"api_key": self.tmdb_key, "language": "he-IL", "append_to_response": extra},
+                params={"api_key": self.tmdb_key, "language": "he-IL", "append_to_response": extra,
+                        "include_video_language": "he,en,null"},
             )
             if response.status_code != 404:
                 response.raise_for_status()
@@ -315,6 +325,7 @@ class Metadata:
                     dates = sorted(item.get("release_dates", {}).get("results") or [], key=lambda r: r.get("iso_3166_1") != "US")
                     result["age"] = age_of([d.get("certification") or "" for r in dates for d in r.get("release_dates") or []])
                 result["popularity"] = item.get("popularity")
+                result["trailer"] = pick_trailer((item.get("videos") or {}).get("results") or [])
         elif source == "tvmaze":
             response = await self.http.get(f"https://api.tvmaze.com/shows/{rest}")
             if response.status_code != 404:
