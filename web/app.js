@@ -620,7 +620,7 @@ async function showChannels() {
   if (!main.querySelector(".channels-page")) main.innerHTML = `<div class="spinner"></div>`;
   const { chats } = await api("/api/channels");
   if (location.hash !== "#/channels") return;
-  const withTitles = chats.filter((c) => c.titles > 0).sort((a, b) => (b.latest || "").localeCompare(a.latest || "") || b.titles - a.titles);
+  const withTitles = chats.filter((c) => c.titles > 0 || c.fav).sort((a, b) => b.fav - a.fav || (b.latest || "").localeCompare(a.latest || "") || b.titles - a.titles);
   if (!withTitles.length) {
     main.innerHTML = `<div class="empty"><h2>עוד אין ערוצים</h2><p>הספרייה עדיין קוראת את הערוצים שלך בטלגרם.</p></div>`;
     return;
@@ -631,11 +631,30 @@ async function showChannels() {
       <span class="channel-pic" style="--h:${[...c.peer].reduce((a, x) => (a * 31 + x.charCodeAt(0)) % 9973, 7) * 47 % 360}"><b>${letter}</b>
         <img src="/chatpic/${encodeURIComponent(c.peer)}" alt="" loading="lazy" onerror="this.remove()"></span>
       <span class="channel-name">${esc(c.name || c.peer)}</span>
-      <span class="small">${c.titles} כותרים</span></a>`;
+      <span class="small">${c.titles} כותרים${c.read < 100 ? ` · נקרא ${c.read}%` : ""}</span>
+      <span class="channel-star${c.fav ? " on" : ""}" role="button" tabindex="0" data-fav-chat="${esc(c.peer)}" aria-label="${c.fav ? "הסר ממועדפים" : "ערוץ מועדף: לקרוא אותו קודם"}" title="${c.fav ? "מועדף" : "ערוץ מועדף: נקרא ראשון ומהר"}">${c.fav ? "★" : "☆"}</span></a>`;
   };
+  const reading = chats.filter((c) => c.read < 100).length;
   main.innerHTML = `<section class="section page channels-page"><h2>הערוצים שלי</h2>
+    <p class="small channels-note">⭐ ערוץ מועדף נקרא ראשון וכולו, מהר יותר, כך שכל מה שיש בו מופיע בחיפוש.${reading ? ` עדיין קוראים ${reading} ערוצים עד הסוף.` : " כל הערוצים נקראו עד הסוף ✓"}</p>
     <input class="channel-filter" id="channelsFilter" placeholder="חיפוש ערוץ…" aria-label="חיפוש ערוץ">
     <div class="channel-grid">${withTitles.map(tile).join("")}</div></section>`;
+  main.querySelectorAll("[data-fav-chat]").forEach((star) => {
+    const toggle = async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const on = !star.classList.contains("on");
+      try {
+        await api("/api/channels/fav", { method: "POST", body: JSON.stringify({ peer: star.dataset.favChat, on }) });
+      } catch {
+        return toast("לא נשמר. נסו שוב.");
+      }
+      toast(on ? "⭐ מועדף: המק קורא אותו עכשיו, ראשון וכולו" : "הוסר מהמועדפים");
+      showChannels();
+    };
+    star.onclick = toggle;
+    star.onkeydown = (e) => (e.key === "Enter" || e.key === " ") && toggle(e);
+  });
   $("#channelsFilter").oninput = (event) => {
     const q = event.target.value.trim().toLowerCase();
     main.querySelectorAll(".channel-tile").forEach((a) => (a.hidden = q && !a.dataset.name.includes(q)));
@@ -2325,10 +2344,16 @@ async function addBotResults(query) {
   if (current.query !== query || location.hash !== `#/search/${encodeURIComponent(query)}`) return;
   const before = current.titles.length;
   const openKey = $("#titleModal").hidden ? null : $("#titleModal").dataset.key;
+  const openSeason = openKey && $("#seasonSelect") ? Number($("#seasonSelect").value) : undefined;
+  const openScroll = $("#titleModal").scrollTop;
   current = { ...answer, more: false };
   if (!$("#player").hidden) return; // Playing: the new results are there when the player closes.
   await showSearch(query);
-  if (openKey) openTitle(openKey);
+  if (openKey) {
+    // The title stays as it was: the same season, the same place on the page.
+    await openTitle(openKey, openSeason);
+    $("#titleModal").scrollTop = openScroll;
+  }
   if (current.titles.length > before) toast(`נמצאו עוד ${current.titles.length - before} תוצאות`);
 }
 
@@ -2557,6 +2582,7 @@ async function openTitle(key, season) {
       const all = chosen.episodes.every((e) => e.versions.some((x) => (seen[x.id] || 0) >= 0.95));
       return `<button type="button" class="link-button season-seen" data-season-seen="${chosen.season}" data-mark="${all ? 0 : 1}">${all ? "בטל סימון עונה" : "✓ סמן עונה כנצפתה"}</button>`;
     })()}</div>
+    ${missingHtml(t, chosen)}
     <ul class="episodes">${chosen.episodes
       .map((e) => {
         const v = e.versions[0];
@@ -2613,9 +2639,78 @@ $("#titleBody").addEventListener("click", (event) => {
   if (trailer) showTrailer(trailer.dataset.trailer);
   const share = event.target.closest("[data-share-title]");
   if (share && openedTitle) shareTitle(openedTitle);
+  const missing = event.target.closest("[data-find-missing]");
+  if (missing && openedTitle) findMissing(openedTitle, Number(missing.dataset.findMissing), (missing.dataset.episodes || "").split(",").filter(Boolean).map(Number), missing);
   const seasonSeen = event.target.closest("[data-season-seen]");
   if (seasonSeen && openedTitle) markSeason(openedTitle, Number(seasonSeen.dataset.seasonSeen), seasonSeen.dataset.mark === "1");
 });
+
+/* What a show's season is missing, by the number of episodes TMDB/TVmaze say it has had. */
+function missingOf(t, season) {
+  const counts = t.meta?.season_counts;
+  if (!counts) return null;
+  const expected = counts[String(season.season)];
+  if (!expected) return null;
+  const have = new Set(season.episodes.map((e) => e.episode));
+  // Numbered another way (one long run of episodes, or parts): no guess about what is missing.
+  if ([...have].some((n) => n > expected + 2)) return null;
+  const missing = [];
+  for (let n = 1; n <= expected; n++) if (!have.has(n)) missing.push(n);
+  return missing;
+}
+function missingSeasons(t) {
+  const counts = t.meta?.season_counts;
+  if (!counts) return [];
+  const have = new Set(t.seasons.map((s) => s.season));
+  return Object.keys(counts).map(Number).filter((n) => n > 0 && !have.has(n)).sort((a, b) => a - b);
+}
+function rangeText(list) {
+  const parts = [];
+  for (let i = 0; i < list.length; i++) {
+    let j = i;
+    while (j + 1 < list.length && list[j + 1] === list[j] + 1) j++;
+    parts.push(j > i + 1 ? `${list[i]}–${list[j]}` : j === i + 1 ? `${list[i]}, ${list[j]}` : `${list[i]}`);
+    i = j;
+  }
+  return parts.join(", ");
+}
+function missingHtml(t, chosen) {
+  const missing = missingOf(t, chosen) || [];
+  const seasons = missingSeasons(t);
+  if (!missing.length && !seasons.length) return "";
+  const lines = [];
+  if (missing.length)
+    lines.push(`<span>בעונה ${chosen.season} ${missing.length === 1 ? `חסר פרק ${missing[0]}` : `חסרים ${missing.length} פרקים: ${rangeText(missing)}`}</span>
+      <button type="button" class="link-button" data-find-missing="${chosen.season}" data-episodes="${missing.slice(0, 10).join(",")}">🔎 חפש את החסרים</button>`);
+  if (seasons.length)
+    lines.push(`<span>${seasons.length === 1 ? `חסרה עונה ${seasons[0]}` : `חסרות עונות ${rangeText(seasons)}`}</span>
+      <button type="button" class="link-button" data-find-missing="${seasons[0]}" data-episodes="">🔎 חפש${seasons.length > 1 ? ` את עונה ${seasons[0]}` : ""}</button>`);
+  return `<div class="missing-line">${lines.map((l) => `<div>${l}</div>`).join("")}</div>`;
+}
+async function findMissing(t, season, episodes, button) {
+  button.disabled = true;
+  const label = button.textContent;
+  button.textContent = "מחפש בכל הערוצים…";
+  let r = null;
+  try {
+    r = await api("/api/title/missing", { method: "POST", body: JSON.stringify({ key: t.key, season, episodes }) });
+  } catch {}
+  button.disabled = false;
+  button.textContent = label;
+  if (r?.added > 0 && r.title) {
+    current.titles = current.titles.filter((x) => x.key !== t.key).concat([r.title]);
+    const box = $("#titleModal"), scroll = box.scrollTop;
+    await openTitle(t.key, season);
+    box.scrollTop = scroll;
+    return toast(`נמצאו ${r.added} פרקים ✓`);
+  }
+  // Not in the channels: the wide search (with the bots) is a tap away.
+  const query = r?.query || `${t.meta?.name || t.title} עונה ${season}`;
+  toast("לא נמצא בערוצים. מחפש גם בבוטים…");
+  pendingOpen = null;
+  closeTitle();
+  location.hash = `#/search/${encodeURIComponent(query)}`;
+}
 
 /* A whole season marked as watched (or back): each episode as if played to the end. */
 async function markSeason(t, number, watched) {
@@ -3081,7 +3176,7 @@ function markHome() {
 window.addEventListener("scroll", () => document.body.classList.toggle("scrolled", scrollY > 30), { passive: true });
 window.addEventListener("resize", markHome);
 
-function moveTabMarker() {
+function moveTabMarker(to) {
   const nav = $(".tabs");
   if (!nav) return;
   let marker = nav.querySelector(".tab-marker");
@@ -3089,9 +3184,23 @@ function moveTabMarker() {
     marker = document.createElement("span");
     marker.className = "tab-marker";
     nav.prepend(marker);
+    // With a mouse, the lens follows the pointer from tab to tab, and goes back when it leaves.
+    nav.addEventListener("pointerover", (e) => {
+      const tab = e.pointerType === "mouse" && e.target.closest(".tabs a");
+      if (tab && tab !== hoveredTab) {
+        hoveredTab = tab;
+        moveTabMarker(tab);
+      }
+    });
+    nav.addEventListener("pointerleave", (e) => {
+      if (e.pointerType !== "mouse") return;
+      hoveredTab = null;
+      moveTabMarker();
+    });
   }
   requestAnimationFrame(() => {
-    const active = nav.querySelector("a.active");
+    const active = to || hoveredTab || nav.querySelector("a.active");
+    marker.classList.toggle("hovering", !!(to || hoveredTab) && !(to || hoveredTab).classList.contains("active"));
     if (!active) return (marker.style.opacity = "0");
     marker.style.opacity = "1";
     marker.style.width = `${active.offsetWidth}px`;
@@ -3099,6 +3208,7 @@ function moveTabMarker() {
     marker.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
   });
 }
+let hoveredTab = null;
 window.addEventListener("resize", () => moveTabMarker());
 
 /* ---------- playing ---------- */
@@ -3234,7 +3344,15 @@ async function playVideo(id, startAt = null, startPlaying = true) {
       seekToResume();
     })
     .catch(() => {});
-  video.onerror = () => {
+  video.onerror = async () => {
+    if (playing?.id !== id) return;
+    // Deleted from Telegram? Then another copy, at once.
+    if (!offlineCopy && !converting && !playing.checked) {
+      playing.checked = true;
+      const gone = await api(`/api/video/${encodeURIComponent(id)}/exists`).then((r) => r.exists === false).catch(() => false);
+      if (playing?.id !== id) return;
+      if (gone && (await tryAnotherCopy(id, false))) return;
+    }
     // Safari could not play it as it is (an unusual format inside an MP4): convert it on the Mac.
     if (!offlineCopy && HLS_OK && !converting && playing?.id === id) {
       converting = true;
@@ -3247,6 +3365,7 @@ async function playVideo(id, startAt = null, startPlaying = true) {
       });
       return;
     }
+    if (!offlineCopy && !playing.triedOther && (await tryAnotherCopy(id, false))) return;
     endIntro(true);
     showExternal(true);
   };
@@ -3412,6 +3531,27 @@ function closePlayer() {
   setTimeout(() => autoDownloadNext(), 1500);
   if (location.hash === "#/downloads") refreshDownloads().catch(() => {});
   else if (!location.hash.startsWith("#/search/")) showHome().catch((e) => { if (e instanceof TypeError) enterOffline(); });
+}
+
+/* Another copy of what is playing (the same episode or movie, from another post or channel):
+   for a video deleted from Telegram, one that will not play, or "this video does not work". */
+async function tryAnotherCopy(id, bad) {
+  if (!playing || playing.id !== id) return false;
+  playing.triedOther = true;
+  toast("הסרטון לא עובד. מחפש גרסה אחרת…");
+  const at = $("#video").currentTime || 0;
+  const r = await api(`/api/alternative/${encodeURIComponent(id)}${bad ? "?bad=1" : ""}`).catch(() => null);
+  if (!r?.alt || playing?.id !== id) {
+    if (playing?.id === id) toast(r?.exists === false ? "הקובץ נמחק מטלגרם, ולא נמצאה גרסה אחרת" : "לא נמצאה גרסה אחרת", "error");
+    return false;
+  }
+  const info = playing;
+  resumeIndex[r.alt] = { ...(resumeIndex[id] || {}), id: r.alt, title: info.title, subtitle: info.subtitle, poster: info.poster, key: info.key, next: info.next, next_subtitle: info.nextSubtitle };
+  toast(`עוברים לגרסה אחרת${r.label ? ` (${r.label})` : ""}`);
+  $("#playerError").hidden = true;
+  await playVideo(r.alt, at > 5 ? at : null);
+  if (playing) playing.triedOther = true;
+  return true;
 }
 
 function showExternal(failed) {
@@ -3967,6 +4107,7 @@ $("#playerExternal").onclick = () => {
   $("#video").pause();
   showExternal(false);
 };
+$("#errOther").onclick = () => playing && tryAnotherCopy(playing.id, true);
 $("#errCopy").onclick = async () => {
   if (!playing) return;
   try {

@@ -37,7 +37,7 @@ def needs_translation(text: str | None) -> bool:
     return bool(text) and not HEBREW.search(text) and bool(LATIN.search(text))
 
 
-DETAILS_VERSION = 3  # 2: recommendations, age rating and whether a show is still on the air. 3: trailer.
+DETAILS_VERSION = 4  # 2: recommendations, age rating and whether a show is still on the air. 3: trailer. 4: episodes per season.
 
 ADULT_RATINGS = {"TV-MA", "R", "NC-17", "18", "18+", "X"}
 TEEN_RATINGS = {"TV-14", "PG-13", "16", "15", "14"}
@@ -57,6 +57,24 @@ def age_of(ratings: list[str]) -> str | None:
     if first in KIDS_RATINGS:
         return "kids"
     return "all"
+
+
+def season_counts(item: dict) -> dict:
+    """How many episodes each season of a show has had so far (TMDB), by season number."""
+    today = time.strftime("%Y-%m-%d")
+    last = item.get("last_episode_to_air") or {}
+    counts = {}
+    for season in item.get("seasons") or []:
+        number, count = season.get("season_number"), season.get("episode_count") or 0
+        if not number or not count or not season.get("air_date") or season["air_date"] > today:
+            continue
+        if last.get("season_number"):
+            if number > last["season_number"]:
+                continue
+            if number == last["season_number"] and last.get("episode_number"):
+                count = min(count, last["episode_number"])
+        counts[str(number)] = count
+    return counts
 
 
 def pick_trailer(videos: list[dict]) -> str | None:
@@ -387,6 +405,7 @@ class Metadata:
                     result["age"] = age_of([r.get("rating") or "" for r in ratings])
                     result["on_air"] = bool(item.get("in_production")) or item.get("status") == "Returning Series"
                     result["last_aired"] = item.get("last_air_date") or ""
+                    result["season_counts"] = season_counts(item)
                 else:
                     dates = sorted(item.get("release_dates", {}).get("results") or [], key=lambda r: r.get("iso_3166_1") != "US")
                     result["age"] = age_of([d.get("certification") or "" for r in dates for d in r.get("release_dates") or []])
@@ -406,6 +425,14 @@ class Metadata:
                 result["original"] = show.get("name") or ""
                 result["on_air"] = show.get("status") == "Running"
                 result["last_aired"] = show.get("ended") or ""
+                episodes = await self.http.get(f"https://api.tvmaze.com/shows/{rest}/episodes")
+                if episodes.is_success:
+                    today = time.strftime("%Y-%m-%d")
+                    counts: dict[str, int] = {}
+                    for e in episodes.json() or []:
+                        if e.get("season") and e.get("number") and (e.get("airdate") or "9") <= today:
+                            counts[str(e["season"])] = max(counts.get(str(e["season"]), 0), e["number"])
+                    result["season_counts"] = counts
         elif source == "itunes":
             response = await self.http.get("https://itunes.apple.com/lookup", params={"id": rest})
             response.raise_for_status()

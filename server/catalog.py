@@ -81,6 +81,25 @@ class Catalog:
             self.db.commit()
             self.version += 1
 
+    def remove(self, vid: str):
+        """A video whose post was deleted from Telegram."""
+        if self.videos.pop(vid, None) is not None:
+            self.names.pop(vid, None)
+            self.parsed.pop(vid, None)
+            self.db.execute("DELETE FROM videos WHERE id = ?", (vid,))
+            self.db.commit()
+            self.version += 1
+
+    def read_share(self, peer: str) -> int:
+        """How much of a chat's history is in, 0 to 100 (by message numbers)."""
+        chat = self.chats.get(peer) or {}
+        if chat.get("complete"):
+            return 100
+        newest, oldest = chat.get("newest") or 0, chat.get("oldest") or 0
+        if not newest or not oldest:
+            return 0
+        return max(0, min(99, round(100 * (newest - oldest) / newest)))
+
     def matching(self, query: str) -> list[dict]:
         """The library's videos that a search for query finds by their name."""
         words = [compact(w) for w in query.split() if compact(w)]
@@ -106,11 +125,14 @@ class Catalog:
         """How many chats still have older history to read."""
         return sum(1 for c in self.chats.values() if not c["complete"])
 
-    async def scan(self, telegram):
-        """Read what is new in every channel and group, then more of what is older."""
+    async def scan(self, telegram, favorites=()):
+        """Read what is new in every channel and group, then more of what is older. The chats
+        marked as favorites are read first, and five times as much of their history at a time."""
         self.scanning = True
+        favorites = set(favorites or ())
         try:
             dialogs = [d async for d in telegram.chats() if d.is_channel or d.is_group]
+            dialogs.sort(key=lambda d: str(d.id) not in favorites)
             print(f"Library: reading {len(dialogs)} channels and groups…")
             for done, dialog in enumerate(dialogs, 1):
                 self.progress = (done - 1, len(dialogs))
@@ -124,7 +146,8 @@ class Catalog:
                         chat["newest"] = max([chat["newest"]] + [_message_id(v) for v in new])
                     if not chat["complete"]:  # Further back, until the whole history is in.
                         older, go_on = await telegram.history(
-                            dialog.entity, chat["name"], before_id=chat["oldest"], limit=OLDER_PER_LOOK
+                            dialog.entity, chat["name"], before_id=chat["oldest"],
+                            limit=OLDER_PER_LOOK * (5 if peer in favorites else 1),
                         )
                         self.add(older)
                         if not chat["newest"]:

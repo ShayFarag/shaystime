@@ -400,7 +400,8 @@ async def titles_for(query: str, videos: list[dict], names: list[str] | None = N
     for q in asked:
         videos = unique(videos + await loop.run_in_executor(None, catalog.matching, q))
     # Telegram also finds a word anywhere in a long post ("from the makers of Spider-Man").
-    videos = [catalog.corrected(dict(v)) for v in videos if v["id"] not in catalog.hidden and any(relevant(q, v) for q in asked)]
+    gone = set(state.data.get("gone_videos") or [])
+    videos = [catalog.corrected(dict(v)) for v in videos if v["id"] not in catalog.hidden and v["id"] not in gone and any(relevant(q, v) for q in asked)]
     # Titles whose Hebrew or original name matches, though their files are named otherwise:
     # "ספיידרמן" finds Spider-Man.1994.S01E01.avi, "פרוזן" finds Frozen.2013.mkv.
     have = {v["id"] for v in videos}
@@ -578,7 +579,7 @@ async def keep_catalog_fresh():
         if telegram and telegram.connected():
             undescribed = 0
             try:
-                await catalog.scan(telegram)
+                await catalog.scan(telegram, favorites=state.data.get("fav_chats") or [])
                 library_read_at["at"] = time.time()
                 undescribed = await describe_library()
             except Exception as error:  # Never let the library stop the app; try again later.
@@ -591,8 +592,16 @@ async def keep_catalog_fresh():
                 await invites.remind_key()
             except Exception as error:
                 print(f"Could not remind about the Tailscale key: {error!r}")
+            try:
+                await check_gone_videos()
+            except Exception as error:
+                print(f"Could not check for deleted videos: {error!r}")
             more_to_do = catalog.reading_back or undescribed
-            await asyncio.sleep(LIBRARY_PASS_SECONDS if more_to_do else 30 * 60)
+            library_wake().clear()
+            try:  # A channel just marked as a favorite is read at once.
+                await asyncio.wait_for(library_wake().wait(), LIBRARY_PASS_SECONDS if more_to_do else 30 * 60)
+            except asyncio.TimeoutError:
+                pass
         else:
             await asyncio.sleep(15)
 
@@ -633,6 +642,14 @@ async def export_tv_library(force: bool = False):
 
 
 LIBRARY_PASS_SECONDS = 60  # Between looks while older history is still being read.
+library_waker: dict = {"event": None}
+
+
+def library_wake() -> asyncio.Event:
+    """Made on first use: under Python 3.9 an Event made at import belongs to another loop."""
+    if library_waker["event"] is None:
+        library_waker["event"] = asyncio.Event()
+    return library_waker["event"]
 library_cache: dict = {"version": None, "made": 0.0, "titles": [], "by_key": {}}
 posters_task: asyncio.Task | None = None
 
@@ -757,7 +774,15 @@ async def announce_new_episodes():
     except Exception as error:
         print(f"Could not look for new episodes: {error!r}")
         return
+    try:
+        better = news.better_versions(state.data["people"], library_cache.get("by_key") or {})
+    except Exception as error:
+        print(f"Could not look for better copies: {error!r}")
+        better = []
     state.save()
+    for pid, item in better:
+        await push_to(pid, {"title": f"✨ {item['name']} באיכות טובה יותר", "body": f"הגיעה גרסה {QUALITY_NAMES.get(item['quality'], item['quality'])} של סרט מהרשימה שלך",
+                            "url": "/#/t/" + quote(item["key"], safe=""), "tag": "better-" + item["key"]})
     if not found or not push.available:
         return
     by_profile: dict[str, list[dict]] = {}
@@ -776,6 +801,9 @@ async def announce_new_episodes():
             body = f"{len(items)} פרקים חדשים: " + ", ".join(shows[:3])
         payload = {"title": "פרק חדש ב-Shay's Time 🍿", "body": body, "url": "/#/t/" + quote(first["key"], safe=""), "tag": first["key"]}
         await push_to(pid, payload)
+
+
+QUALITY_NAMES = {"2160p": "4K", "1080p": "Full HD (1080p)", "720p": "HD (720p)"}
 
 
 async def push_to(pid: str, payload: dict):
@@ -1153,6 +1181,175 @@ async def more_of_title(key: str):
     return {"added": len(new), "title": library_cache["by_key"].get(key)}
 
 
+def title_of_video(vid: str) -> dict | None:
+    for t in (library_cache.get("by_key") or {}).values():
+        if vid in video_ids(t, set()):
+            return t
+    return None
+
+
+def names_of(t: dict) -> list[str]:
+    m = t.get("meta") or {}
+    return list(dict.fromkeys(n for n in (m.get("original"), m.get("name_en"), t["title"], m.get("name")) if n))
+
+
+async def add_found(videos: list[dict], names: list[str]) -> int:
+    """Videos found by a search that belong in the library (they are in its chats)."""
+    new = {}
+    for v in videos:
+        vid = str(v["id"])
+        if vid.split(":")[0] in catalog.chats and vid not in catalog.videos and any(relevant(n, v) for n in names):
+            new[vid] = v
+    if new:
+        catalog.add(list(new.values()))
+        await _rebuild_titles()
+    return len(new)
+
+
+@app.post("/api/title/missing")
+async def find_missing(request: Request):
+    """Missing episodes of a show, looked for one by one ("Show S03E04", "שם עונה 3 פרק 4")."""
+    body = await request.json()
+    await library_titles()
+    key = str(body.get("key") or "")
+    t = library_title(key)
+    if not t or t["kind"] != "series":
+        raise HTTPException(404)
+    if not telegram or not telegram.connected():
+        raise HTTPException(503)
+    season = int(body.get("season") or 1)
+    episodes = [int(e) for e in body.get("episodes") or []][:10]
+    names = names_of(t)
+    asked = []
+    for name in names[:3]:
+        hebrew = bool(re.search(r"[\u0590-\u05ff]", name))
+        if episodes:
+            for e in episodes:
+                asked.append(f"{name} עונה {season} פרק {e}" if hebrew else f"{name} S{season:02d}E{e:02d}")
+        else:
+            asked.append(f"{name} עונה {season}" if hebrew else f"{name} S{season:02d}")
+    before = sum(len(s["episodes"]) for s in t.get("seasons") or [])
+    try:
+        videos = await telegram.search_many(asked, list(dict.fromkeys([*names[:2], *asked[:2]])))
+    except Exception:
+        videos = []
+    added = await add_found(videos, names)
+    fresh = library_title(key) or t
+    after = sum(len(s["episodes"]) for s in fresh.get("seasons") or [])
+    print(f"[missing] {t['title']!r} season {season} {episodes}: asked {len(asked)}, added {added} videos, episodes {before}→{after}")
+    return {"added": after - before, "title": fresh, "query": f"{names[-1]} עונה {season}" + (f" פרק {episodes[0]}" if len(episodes) == 1 else "")}
+
+
+async def video_exists(vid: str) -> bool | None:
+    """Whether a video's post is still on Telegram (None: could not tell now)."""
+    if telegram.bots and telegram.bots.is_bot_result(vid):
+        return None
+    try:
+        await telegram.message(vid, refresh=True)
+        return True
+    except KeyError:  # Telegram answered: no such post (or no file in it).
+        return False
+    except Exception:  # Could not ask (no connection, a chat it cannot reach now): not known.
+        return None
+
+
+@app.get("/api/video/{vid}/exists")
+async def exists_now(vid: str):
+    """Whether a video that will not play is still on Telegram (a quick look, before converting)."""
+    if not telegram or not telegram.connected() or downloads.path(vid):
+        return {"exists": None}
+    return {"exists": await video_exists(vid)}
+
+
+@app.get("/api/alternative/{vid}")
+async def alternative(request: Request, vid: str, bad: int = 0):
+    """A video that will not play: if its post was deleted it leaves the library, and another
+    copy of the same episode or movie is offered (checked to be there), else one found anew."""
+    await library_titles()
+    t = title_of_video(vid)
+    exists = await video_exists(vid) if telegram and telegram.connected() else None
+    if exists is False:
+        forget_video(vid)
+        print(f"[gone] {vid} was deleted from Telegram; taken out of the library")
+    if bad:
+        state.data["bad_videos"] = ([v for v in state.data.get("bad_videos") or [] if v != vid] + [vid])[-500:]
+        state.save()
+    if not t:
+        return {"exists": exists, "alt": None}
+    skip = {vid, *(state.data.get("bad_videos") or [])}
+    def same_place(title):
+        if title["kind"] == "movie":
+            return list(title.get("versions") or [])
+        for s in title.get("seasons") or []:
+            for e in s["episodes"]:
+                if any(v["id"] == vid for v in e["versions"]):
+                    return list(e["versions"]), s["season"], e["episode"]
+        return []
+    place = same_place(t)
+    versions, season, episode = (place, None, None) if t["kind"] == "movie" else (place or ([], None, None))
+    for v in [v for v in versions if v["id"] not in skip][:4]:
+        if await video_exists(v["id"]) is not False:
+            return {"exists": exists, "alt": v["id"], "label": " · ".join(x for x in [v.get("quality"), v.get("chat")] if x)}
+        forget_video(v["id"])
+    # None left in the library: look again in the chats.
+    if not telegram or not telegram.connected():
+        return {"exists": exists, "alt": None}
+    names = names_of(t)
+    if season is not None:
+        asked = [f"{n} S{season:02d}E{episode:02d}" if not re.search(r"[\u0590-\u05ff]", n) else f"{n} עונה {season} פרק {episode}" for n in names[:3]]
+    else:
+        asked = names[:3]
+    try:
+        found_videos = await telegram.search_many(asked, asked[:2])
+    except Exception:
+        found_videos = []
+    await add_found(found_videos, names)
+    fresh = library_title(t["key"]) or t
+    if t["kind"] == "movie":
+        candidates = list(fresh.get("versions") or [])
+    else:
+        candidates = [v for s in fresh.get("seasons") or [] if s["season"] == season for e in s["episodes"] if e["episode"] == episode for v in e["versions"]]
+    for v in [v for v in candidates if v["id"] not in skip][:3]:
+        if await video_exists(v["id"]) is not False:
+            return {"exists": exists, "alt": v["id"], "label": " · ".join(x for x in [v.get("quality"), v.get("chat")] if x)}
+    return {"exists": exists, "alt": None}
+
+
+def forget_video(vid: str):
+    """A video deleted from Telegram: out of the library and of every search remembered."""
+    catalog.remove(vid)
+    found.drop(vid)
+    gone = state.data.setdefault("gone_videos", [])
+    if vid not in gone:
+        gone.append(vid)
+        del gone[:-2000]
+        state.save()
+
+
+gone_checked = {"at": 0.0}
+
+
+async def check_gone_videos():
+    """Once a day: the videos people are in the middle of, and the next ones, still on Telegram?
+    A deleted one leaves the library, so its title offers the copies that are left."""
+    if time.time() - gone_checked["at"] < 24 * 3600 or not telegram or not telegram.connected():
+        return
+    gone_checked["at"] = time.time()
+    ids = []
+    for person in (state.data.get("people") or {}).values():
+        for p in sorted((person.get("progress") or {}).values(), key=lambda p: -p.get("updated", 0))[:30]:
+            ids += [p["id"], p.get("next")]
+    ids = [i for i in dict.fromkeys(ids) if i and i in catalog.videos][:80]
+    removed = 0
+    for vid in ids:
+        if await video_exists(vid) is False:
+            forget_video(vid)
+            removed += 1
+        await asyncio.sleep(1)
+    if removed:
+        print(f"[gone] {removed} of {len(ids)} videos being watched were deleted from Telegram")
+
+
 @app.get("/api/push")
 async def push_status(request: Request):
     pid = state.profile_id(request)
@@ -1472,11 +1669,29 @@ async def list_channels():
         for chat in t.get("sources") or []:
             titles_of[chat] = titles_of.get(chat, 0) + 1
             latest[chat] = max(latest.get(chat, ""), str(t.get("latest") or ""))
+    favorites = set(state.data.get("fav_chats") or [])
     chats = [{"peer": peer, "name": c["name"], "videos": counts.get(peer, 0), "complete": c["complete"],
-              "titles": titles_of.get(c["name"], 0), "latest": latest.get(c["name"], "")}
+              "titles": titles_of.get(c["name"], 0), "latest": latest.get(c["name"], ""),
+              "read": catalog.read_share(peer), "fav": peer in favorites}
              for peer, c in catalog.chats.items()]
     chats.sort(key=lambda c: -c["videos"])
     return {"chats": chats}
+
+
+@app.post("/api/channels/fav")
+async def favorite_channel(request: Request):
+    """A channel marked as a favorite: read first, and its whole history quickly."""
+    body = await request.json()
+    peer = str(body.get("peer") or "")
+    if peer not in catalog.chats:
+        raise HTTPException(404)
+    favorites = [p for p in state.data.get("fav_chats") or [] if p != peer]
+    if body.get("on", True):
+        favorites.insert(0, peer)
+    state.data["fav_chats"] = favorites[:20]
+    state.save()
+    library_wake().set()
+    return {"fav": peer in favorites}
 
 
 CHAT_PICTURES = DATA / "chatpics"

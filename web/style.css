@@ -901,8 +901,10 @@ body.tablet main { padding-bottom: calc(104px + env(safe-area-inset-bottom)); }
   position: absolute; left: 0; top: 0; border-radius: 999px; pointer-events: none; opacity: 0;
   background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .16);
   box-shadow: var(--glass-shine), 0 4px 16px rgba(0, 0, 0, .25);
-  transition: transform .5s cubic-bezier(.4, 0, .2, 1), width .5s cubic-bezier(.4, 0, .2, 1), opacity .3s;
+  transition: transform .45s cubic-bezier(.34, 1.4, .5, 1), width .45s cubic-bezier(.34, 1.4, .5, 1), height .45s, opacity .3s, background .3s;
 }
+/* Over a tab that is not open: the lens is there but lighter, until it is clicked. */
+.tab-marker.hovering { background: rgba(255, 255, 255, .07); border-color: rgba(255, 255, 255, .1); }
 .tabs a { z-index: 1; transition: color .25s; }
 .tabs a { transition: color .4s ease; }
 
@@ -1568,3 +1570,15 @@ body.search-compact:not(.search-open) .search-mic { display: none; }
   .filters::-webkit-scrollbar { display: none; }
   .filter-chip, .filter-decade { flex: none; white-space: nowrap; }
 }
+
+/* What a season is missing. */
+.missing-line { margin: 4px 0 12px; padding: 10px 14px; border-radius: 12px; background: rgba(196,154,69,.1); border: 1px solid rgba(196,154,69,.3);
+  font-size: .92rem; display: grid; gap: 6px; }
+.missing-line > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.missing-line .link-button { font-weight: 700; }
+/* A favorite channel. */
+.channel-tile { position: relative; }
+.channel-star { position: absolute; top: 6px; inset-inline-end: 6px; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 1.15rem; background: rgba(0,0,0,.45); color: #ddd; cursor: pointer; }
+.channel-star.on { color: #f5c542; }
+.channels-note { margin: -4px 0 12px; opacity: .8; }

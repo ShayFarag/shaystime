@@ -144,3 +144,30 @@ class Push:
             return status not in (404, 410)
         except Exception:
             return True
+
+
+QUALITY_RANK = {"360p": 0, "480p": 1, "576p": 2, None: 3, "720p": 4, "1080p": 6, "2160p": 7}
+
+
+def better_versions(people: dict, by_key: dict) -> list[tuple[str, dict]]:
+    """Movies on a profile's list that now have a better copy than before (a 1080p or 4K one
+    where there was only a lower one): (profile id, item) for each, remembered on the profile."""
+    found = []
+    for pid, person in people.items():
+        known = person.setdefault("quality_known", {})
+        listed = {m["key"] for m in person.get("mylist") or []}
+        for key in listed:
+            title = by_key.get(key)
+            if not title or title.get("kind") != "movie" or not title.get("versions"):
+                continue
+            best = max(title["versions"], key=lambda v: QUALITY_RANK.get(v.get("quality"), 3))
+            rank = QUALITY_RANK.get(best.get("quality"), 3)
+            before = known.get(key)
+            known[key] = max(rank, before or 0)
+            if before is not None and rank > before and rank >= QUALITY_RANK["1080p"]:
+                name = (title.get("meta") or {}).get("name") or title["title"]
+                found.append((pid, {"key": key, "name": name, "quality": best.get("quality")}))
+        for key in list(known):
+            if key not in listed:
+                del known[key]
+    return found

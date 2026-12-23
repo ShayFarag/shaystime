@@ -53,6 +53,18 @@ class Found:
         self.version += 1
         self.save()
 
+    def drop(self, vid: str):
+        """A video deleted from Telegram leaves every search that found it."""
+        changed = False
+        for entry in self.searches.values():
+            kept = [v for v in entry["videos"] if v["id"] != vid]
+            if len(kept) != len(entry["videos"]):
+                entry["videos"] = kept
+                changed = True
+        if changed:
+            self.version += 1
+            self.save()
+
     def videos(self) -> list[dict]:
         """Every video any search found, once."""
         seen = {}
