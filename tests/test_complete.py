@@ -157,3 +157,42 @@ def test_loop_takes_the_button_first(tmp_path, monkeypatch):
         assert not c.queue
     asyncio.run(go())
     assert order == [("b", False), ("a", True)]
+
+
+def test_a_failing_show_does_not_hold_up_the_rest(tmp_path):
+    app = App([show({1: [1]}, {"1": 2}, "a"), show({1: [1]}, {"1": 2}, "b")])
+    c = Completer(tmp_path / "c.json", app)
+    async def broken(meta): raise KeyError("boom")
+    app.refresh = broken
+    for expected in ("b", "a", None):
+        key = c.next_show()
+        assert key == expected
+        if key:
+            try:
+                asyncio.run(c.complete(key))
+            except KeyError:
+                pass
+
+
+def test_season_numbers_in_a_show_numbered_in_one_go():
+    t = show({1: [1, 2, 3, 4, 6, 7, 8]}, {"1": 5, "2": 4})
+    g = gaps(t)
+    assert g["run"] and g["missing"] == {1: [5, 9]}
+    found = [video("Game.of.Thrones.S02E05.mkv", "a"), video("Game.of.Thrones.S02E04.mkv", "b"), video("Game of Thrones פרק 5", "c"), video("Game.of.Thrones.S04E01.mkv", "d")]
+    assert [(v["id"], v["show"]["episode"]) for v in fitting(found, t, search_names(t), g)] == [("b", 9), ("c", 5)]
+
+
+def test_files_of_two_episodes():
+    from server.library import group_results
+    from server.parse import last_episode
+    for name, last in {"Show.S01E01E02.mkv": 2, "Show.S01E01-E02.mkv": 2, "Show S01E01-02.mkv": 2, "פאודה עונה 1 פרקים 1-2": 2, "פאודה עונה 1 פרק 1+2": 2,
+                       "Show.S01E01.1080p.mkv": None, "Show S01E01-1080p.mkv": None, "Show S01E05 - 720p": None, "פאודה עונה 1 פרק 5 - 720p": None,
+                       "Show S01E02-01": None, "פאודה עונה 1 פרק 5": None}.items():
+        assert last_episode(name) == last, name
+    assert parse_name("Show.S01E01E02.mkv")["episode"] == 1 and parse_name("Show.S01E01E02.mkv")["title"] == "Show"
+    assert parse_name("פאודה עונה 1 פרקים 1-2")["title"] == "פאודה"
+    assert parse_name("פאודה כל הפרקים 720p")["episode"] is None
+    base = {"size": 9e8, "duration": 5000, "quality": None, "chat": "c", "date": None, "has_thumb": False, "caption": ""}
+    t = group_results([{**base, **video("Show.S01E01E02.mkv", "a")}, {**base, **video("Show.S01E03.mkv", "b"), "size": 8e8}])[0]
+    assert t["seasons"][0]["episodes"][0]["last"] == 2
+    assert gaps({**t, "meta": {"season_counts": {"1": 3}}})["missing"] == {}

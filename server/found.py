@@ -10,6 +10,8 @@ import os
 import time
 from pathlib import Path
 
+from .kept import read_dict
+
 MAX_SEARCHES = 300  # The least recent are forgotten beyond this.
 FRESH_SECONDS = 60 * 60  # Older answers are shown, then asked of the chats again in the background.
 DEPTH = 2  # Searches remembered from before each chat was also searched inside are made again.
@@ -22,13 +24,8 @@ def normal(query: str) -> str:
 class Found:
     def __init__(self, path: Path):
         self.path = path
-        self.searches: dict[str, dict] = {}  # query -> {"when", "videos", "bots"}
+        self.searches: dict[str, dict] = read_dict(path)  # query -> {"when", "videos", "bots"}
         self.version = 0
-        if path.exists():
-            try:
-                self.searches = json.loads(path.read_text("utf-8"))
-            except ValueError:
-                self.searches = {}
 
     def get(self, query: str) -> dict | None:
         entry = self.searches.get(normal(query))

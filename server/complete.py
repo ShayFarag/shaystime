@@ -15,6 +15,7 @@ import re
 import time
 from pathlib import Path
 
+from .kept import read_dict
 from .library import _year_in_run
 from .parse import compact, parse_name, title_key
 
@@ -32,11 +33,11 @@ def gaps(t: dict) -> dict | None:
     counts = {int(s): n for s, n in ((t.get("meta") or {}).get("season_counts") or {}).items() if str(s).isdigit() and int(s) > 0 and n}
     if not counts or t.get("kind") != "series":
         return None
-    have = {s["season"]: {e["episode"] for e in s["episodes"]} for s in t.get("seasons") or []}
+    have = {s["season"]: {n for e in s["episodes"] for n in range(e["episode"], (e.get("last") or e["episode"]) + 1)} for s in t.get("seasons") or []}
     total = sum(counts.values())
     if len(counts) > 1 and set(have) == {1} and counts.get(1) and max(have[1], default=0) > counts[1] + 2:
         missing = [n for n in range(1, total + 1) if n not in have[1]]
-        return {"expected": total, "have": total - len(missing), "missing": {1: missing} if missing else {}, "run": True}
+        return {"expected": total, "have": total - len(missing), "missing": {1: missing} if missing else {}, "run": True, "counts": counts}
     missing, got = {}, 0
     for season, count in sorted(counts.items()):
         mine = have.get(season) or set()
@@ -47,7 +48,7 @@ def gaps(t: dict) -> dict | None:
         got += count - len(lacks)
         if lacks:
             missing[season] = lacks
-    return {"expected": total, "have": got, "missing": missing, "run": False}
+    return {"expected": total, "have": got, "missing": missing, "run": False, "counts": counts}
 
 
 def count_missing(g: dict | None) -> int:
@@ -127,7 +128,12 @@ def fitting(videos: list[dict], t: dict, names: list[str], g: dict, taken=()) ->
     out = []
     for v in videos:
         v = {**v, **parse_name(v.get("file_name"), v.get("caption"))}
-        season, episode = (1 if g["run"] else v.get("season")), v.get("episode")
+        season, episode = v.get("season") or 1, v.get("episode")
+        if g["run"] and episode is not None and season > 1:
+            # Numbered by seasons, in a show numbered in one go here: its place in the whole run.
+            if not all(s in g["counts"] for s in range(1, season)):
+                continue
+            season, episode = 1, episode + sum(g["counts"][s] for s in range(1, season))
         if episode is None or episode not in (g["missing"].get(season) or ()) or v["id"] in taken or not same_show(v, names, t.get("meta") or {}):
             continue
         out.append({**v, "show": {"key": t["key"], "title": t["title"], "season": season, "episode": episode}})
@@ -142,13 +148,12 @@ class Completer:
         self.queue: list[str] = []  # Asked for by people, first come first served.
         self.now: dict | None = None  # {"key", "name", "step"}
         self.last: dict[str, dict] = {}  # What a person's check ended with, by the show's key.
+        self.failed: dict[str, float] = {}  # Shows whose check failed, not tried again at once.
         self.blocked = 0.0  # Telegram asked to wait until then.
         self._wake: asyncio.Event | None = None
-        try:
-            self.data = json.loads(path.read_text("utf-8"))
-        except (OSError, ValueError):
-            self.data = {}
-        self.data.setdefault("shows", {})
+        self.data = read_dict(path)
+        if not isinstance(self.data.get("shows"), dict):
+            self.data["shows"] = {}
 
     def _save(self):
         tmp = self.path.with_suffix(".tmp")
@@ -163,7 +168,7 @@ class Completer:
     def due(self, t: dict, now: float) -> bool:
         g = gaps(t)
         rec = self.data["shows"].get(self.ident(t))
-        if g is None:
+        if g is None or now - self.failed.get(t["key"], 0) < 3600:
             return False
         if not count_missing(g):
             # Full: only a show still on the air is asked about again, for new episodes and seasons.
@@ -204,6 +209,9 @@ class Completer:
                 if key:
                     try:
                         await self.complete(key, asked)
+                    except Exception:
+                        self.last[key] = {"at": time.time(), "added": 0, "problem": "error"}
+                        raise
                     finally:
                         if asked and self.queue and self.queue[0] == key:
                             self.queue.pop(0)
@@ -229,6 +237,7 @@ class Completer:
             return 0
         meta = t.get("meta") or {}
         me = self.now = {"key": key, "name": meta.get("name") or t["title"], "step": "tmdb"}
+        self.failed[key] = time.time()  # Until it ends well: one show's trouble must not hold up the rest.
         episodes = lambda x: sum(len(s["episodes"]) for s in x.get("seasons") or [])
         start = episodes(t)
         problem = ""
@@ -286,6 +295,8 @@ class Completer:
                                                  "tries": 0 if added else min(old.get("tries", -1) + 1, len(WAITS) - 1),
                                                  "added": old.get("added", 0) + added}
             self._save()
+        if not problem:
+            self.failed.pop(key, None)
         self.last[key] = {"at": time.time(), "added": added, "problem": problem}
         print(f"[complete] {me['name']!r}: episodes {start}→{start + added}"
               + (f" of {g['expected']}, still missing {self.text(g)}" if g else ", TMDB does not know how many there are") + (f" ({problem})" if problem else ""))
@@ -299,7 +310,7 @@ class Completer:
         """Another show here has the same name (Spider-Man of 1994 and of 2017): a bot's answer
         that says no year could be either."""
         mine = {title_key(n) for n in search_names(t)}
-        return any(o["key"] != t["key"] and self.ident(o) != self.ident(t) and mine & {title_key(n) for n in search_names(o)} for o in self.app.shows())
+        return any(o["key"] != t["key"] and mine & {title_key(n) for n in search_names(o)} for o in self.app.shows())
 
     async def _search(self, t, names, asked, deep, chats, wait) -> str:
         try:
@@ -342,12 +353,15 @@ class Completer:
         queued = bool(keys & set(self.queue))
         return {"known": g is not None, "expected": g["expected"] if g else None, "have": g["have"] if g else None, "run": bool(g and g["run"]),
                 "missing": {str(s): e for s, e in g["missing"].items()} if g else {},
-                "busy": busy or queued, "step": self.now["step"] if busy else "queue" if queued else None,
+                "busy": busy or queued, "step": self.now["step"] if busy else ("wait" if time.time() < self.blocked else "queue") if queued else None,
                 "at": rec.get("at"), "last": next((self.last[k] for k in keys if k in self.last), None)}
 
-    def overview(self) -> dict:
+    def overview(self, titles: list[dict]) -> dict:
+        """Of the shows this profile sees."""
         full, unknown, part = 0, 0, []
-        for t in self.app.shows():
+        titles = [t for t in titles if t["kind"] == "series"]
+        keys = {t["key"] for t in titles}
+        for t in titles:
             g = gaps(t)
             if g is None:
                 unknown += 1
@@ -358,5 +372,5 @@ class Completer:
                 part.append({"key": t["key"], "name": (t.get("meta") or {}).get("name") or t["title"], "have": g["have"], "expected": g["expected"],
                              "at": rec.get("at")})
         part.sort(key=lambda p: p["name"])
-        return {"full": full, "unknown": unknown, "part": part, "now": self.now, "unchecked": sum(1 for p in part if not p["at"]),
-                "added": sum(r.get("added", 0) for r in self.data["shows"].values())}
+        return {"full": full, "unknown": unknown, "part": part, "now": self.now if (self.now or {}).get("key") in keys else None, "unchecked": sum(1 for p in part if not p["at"]),
+                "added": sum((self.data["shows"].get(i) or {}).get("added", 0) for i in {self.ident(t) for t in titles})}

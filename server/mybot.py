@@ -19,6 +19,8 @@ from pathlib import Path
 
 import httpx
 
+from .kept import read_dict
+
 TOKEN = re.compile(r"\d{6,12}:[A-Za-z0-9_-]{30,50}")
 CODE_LIFE = 15 * 60
 HELP = ("שלחו לי שם של סרט או סדרה.\nאם הוא בספרייה, אוסיף אותו לרשימה שלכם. אם הוא עוד לא כאן, אודיע לכם כשיגיע.\n\n"
@@ -41,10 +43,9 @@ class MyBot:
         self.jobs: set = set()
         self.task = None
         self.problem = ""
-        try:
-            self.data = json.loads(path.read_text("utf-8"))
-        except (OSError, ValueError):
-            self.data = {}
+        self.data = read_dict(path)
+        if not isinstance(self.data.get("people", {}), dict):
+            self.data.pop("people")
 
     # ---------- what is kept ----------
     def _save(self):

@@ -32,6 +32,7 @@ from . import health
 from . import mac
 from .backup import Backups
 from .complete import Completer
+from .kept import read_state
 from . import spelling
 from .bots import BUILTIN_BOTS, SearchBots
 from .found import Found
@@ -77,11 +78,11 @@ class State:
     def __init__(self, path: Path):
         self.path = path
         self.data = {"progress": {}, "mylist": [], "recent": []}
-        if path.exists():
-            try:
-                self.data.update(json.loads(path.read_text("utf-8")))
-            except ValueError:
-                pass
+        self.data.update(read_state(path))
+        if not isinstance(self.data.get("people", {}), dict):
+            self.data.pop("people")
+        if self.data.get("profiles"):
+            self.data.setdefault("people", {})
 
     def person(self, request: Request) -> dict:
         """The progress, My List and recent searches of the profile the page is using."""
@@ -635,7 +636,7 @@ async def search(request: Request, q: str, bots: int = 0):
         found.put(query, videos, bots=False)
     titles = await titles_for(query, videos, names)
     print(f"[search] {query!r} {'with bots ' if bots else ''}found={len(videos)} titles: " + "; ".join(
-        f"{t.get('meta', {}).get('name') or t['title']}"
+        f"{(t.get('meta') or {}).get('name') or t['title']}"
         + (f" seasons {[s['season'] for s in t.get('seasons', [])]}" if t.get("kind") == "series" else "")
         for t in titles[:6]))
     more = bool(telegram.bots) and not bots
@@ -1408,9 +1409,8 @@ async def complete_now(request: Request):
 
 
 @app.get("/api/complete")
-async def completion_overview():
-    await library_titles()
-    return completer.overview()
+async def completion_overview(request: Request):
+    return completer.overview(visible_titles(state.person(request), await library_titles()))
 
 
 async def video_exists(vid: str) -> bool | None:
@@ -1555,7 +1555,8 @@ async def push_subscribe(request: Request):
 async def push_unsubscribe(request: Request):
     endpoint = str((await request.json()).get("endpoint") or "")
     pid = state.profile_id(request)
-    state.data.setdefault("push", {})[pid] = [s for s in state.data["push"].get(pid) or [] if s.get("endpoint") != endpoint]
+    subs = state.data.setdefault("push", {})
+    subs[pid] = [s for s in subs.get(pid) or [] if s.get("endpoint") != endpoint]
     state.save()
     return {"ok": True}
 

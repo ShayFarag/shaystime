@@ -20,15 +20,20 @@ NOISE = re.compile(
 LEADING_NOISE = re.compile(r"^(?:[\s\[\(\-_.|]*(?:" + NOISE.pattern + r")[\s\]\)\-_.|]*)+", re.IGNORECASE)
 
 EPISODE_PATTERNS = [
-    re.compile(r"(?<![A-Za-z0-9])S(?P<s>\d{1,2})[ ._-]*EP?[ ._-]*(?P<e>\d{1,3})(?![A-Za-z0-9])", re.IGNORECASE),
+    re.compile(r"(?<![A-Za-z0-9])S(?P<s>\d{1,2})[ ._-]*EP?[ ._-]*(?P<e>\d{1,3})(?:(?=EP?\d{1,3}(?![A-Za-z0-9]))|(?![A-Za-z0-9]))", re.IGNORECASE),
     re.compile(r"(?<![A-Za-z0-9])(?P<s>\d{1,2})x(?P<e>\d{2,3})(?![A-Za-z0-9])", re.IGNORECASE),
     re.compile(r"(?<![A-Za-z0-9])Season[ ._-]*(?P<s>\d{1,2})[ ,._-]*(?:Episode|Ep)[ ._-]*(?P<e>\d{1,3})(?![A-Za-z0-9])", re.IGNORECASE),
     # "עונה 5 פרק 7", "ע5 פ7", "ע'5 פ'7", "ע5פ7".
-    re.compile(r"(?<![^\W\d_])(?:עונה|ע)['׳\"]?[ ._-]*(?P<s>\d{1,2})[ ,._-]*(?:פרק|פ)['׳\"]?[ ._-]*(?P<e>\d{1,3})(?!\d)"),
+    re.compile(r"(?<![^\W\d_])(?:עונה|ע)['׳\"]?[ ._-]*(?P<s>\d{1,2})[ ,._-]*(?:פרקים|פרק|פ)['׳\"]?[ ._-]*(?P<e>\d{1,3})(?!\d)"),
     # "פרק 7 עונה 5", "פ7 ע5": episode first.
     re.compile(r"(?<![^\W\d_])(?:פרק|פ)['׳\"]?[ ._-]*(?P<e>\d{1,3})[ ,._-]*(?:עונה|ע)['׳\"]?[ ._-]*(?P<s>\d{1,2})(?!\d)"),
     re.compile(r"(?<![A-Za-z0-9])(?:Episode|EP?)[ ._-]*(?P<e>\d{1,4})(?![A-Za-z0-9])(?P<s>)", re.IGNORECASE),
-    re.compile(r"פרק[ ._-]*(?P<e>\d{1,3})(?P<s>)"),
+    re.compile(r"פרק(?:ים)?[ ._-]*(?P<e>\d{1,3})(?![\dpP])(?P<s>)"),
+]
+# A file of two episodes: "S01E01E02", "S01E01-E02", "S01E01-02", "פרקים 1-2".
+SPANS = [
+    re.compile(r"(?<![A-Za-z0-9])S\d{1,2}[ ._-]*EP?[ ._-]*(\d{1,3})(?:[ ._]*[-+&]?[ ._]*EP?|-)(\d{1,3})(?![A-Za-z0-9])", re.IGNORECASE),
+    re.compile(r"פרק(?:ים)?[ ._]*(\d{1,3})[ ._]*(?:[-–+]|ו-?)[ ._]*(\d{1,3})(?![\dA-Za-z])"),
 ]
 
 # Lookarounds, so "2012.2009" finds both years ("1917.2019", "2012.2009.1080p").
@@ -83,6 +88,19 @@ def name_source(file_name: str | None, caption: str | None = None) -> str:
     if not source or GENERIC_NAME.fullmatch(source) or not LEADING_NOISE.sub("", source).strip(" -_.|()[]"):
         source = _first_line(caption or "") or source
     return EXTENSION.sub("", source)
+
+
+def last_episode(file_name: str | None, caption: str | None = None) -> int | None:
+    """The last episode of a file that holds more than one ("S01E01E02": 2), else None."""
+    source = name_source(file_name, caption)
+    for pattern in SPANS:
+        match = pattern.search(source)
+        if match:
+            first, last = int(match.group(1)), int(match.group(2))
+            # Far apart, the second number is something else, unless the name says "episodes".
+            if first < last <= first + (60 if "פרקים" in match.group(0) else 3):
+                return last
+    return None
 
 
 def parse_name(file_name: str | None, caption: str | None = None) -> dict:

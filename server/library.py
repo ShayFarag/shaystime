@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 
-from .parse import compact, name_source, parse_name, title_key
+from .parse import compact, last_episode, name_source, parse_name, title_key
 
 # The best standard quality first: 1080p. 4K only when there is no 1080p (huge files that not
 # every device plays), then 720p. A file whose quality is not known comes before the low ones.
@@ -107,7 +107,7 @@ def group_results(videos: list[dict], by_year: bool = True) -> list[dict]:
                 {
                     "season": s,
                     "episodes": [
-                        {"episode": e, "versions": _versions(seasons[s][e])} for e in sorted(seasons[s])
+                        _episode(e, _versions(seasons[s][e])) for e in sorted(seasons[s])
                     ],
                 }
                 for s in sorted(seasons)
@@ -124,6 +124,14 @@ def group_results(videos: list[dict], by_year: bool = True) -> list[dict]:
     # Shows with many episodes and titles with many copies are what most people are looking for.
     result.sort(key=lambda g: (g["count"], g["latest"]), reverse=True)
     return result
+
+
+def _episode(number: int, versions: list[dict]) -> dict:
+    out = {"episode": number, "versions": versions}
+    last = last_episode(versions[0].get("file_name"), versions[0].get("caption")) if versions else None
+    if last and last > number:
+        out["last"] = last  # The file goes on to the next episodes too.
+    return out
 
 
 def _one_season_if_numbered_as_seasons(seasons: dict[int, dict[int, list]]) -> dict[int, dict[int, list]]:

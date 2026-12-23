@@ -2804,12 +2804,12 @@ async function openTitle(key, season) {
       .map((e) => {
         const v = e.versions[0];
         const part = Math.max(0, ...e.versions.map((x) => seen[x.id] || 0));
-        return `<li class="episode${v.id === resume.id ? " is-next" : ""}" tabindex="0" data-play="${esc(v.id)}" data-ep="${e.episode}">
+        return `<li class="episode${v.id === resume.id ? " is-next" : ""}" tabindex="0" data-play="${esc(v.id)}" data-ep="${e.episode}" data-label="${e.last ? `${e.episode}–${e.last}` : e.episode}">
           <div class="ep-top">
             <div class="thumb">${v.has_thumb ? `<img src="/thumb/${encodeURIComponent(v.id)}" alt="" loading="lazy" onerror="this.remove()">` : ""}<span class="ep-play">${ICONS.play}</span>${
               part > 0 ? `<div class="progress"><span style="width:${(Math.min(1, part) * 100).toFixed(1)}%"></span></div>` : ""
             }</div>
-            <div class="ep-text"><h4><span class="ep-name">פרק ${e.episode}</span>${part >= 0.95 ? ` <span class="seen-mark" title="נצפה">✓</span>` : ""}</h4>
+            <div class="ep-text"><h4><span class="ep-name">${e.last ? `פרקים ${e.episode}–${e.last}` : `פרק ${e.episode}`}</span>${part >= 0.95 ? ` <span class="seen-mark" title="נצפה">✓</span>` : ""}</h4>
               <div class="small">${esc(duration(v.duration) || "")}</div></div>
             ${dlButton(v, episodeInfo(t, chosen.season, e.episode)).replace('class="dl"', 'class="dl ep-dl"')}
           </div>
@@ -2871,7 +2871,7 @@ async function loadExtras(t, season) {
   }
   for (const li of document.querySelectorAll("#titleBody [data-ep]")) {
     const e = extras.episodes[li.dataset.ep];
-    if (e?.name) li.querySelector(".ep-name").textContent = `${li.dataset.ep}. ${e.name}`;
+    if (e?.name) li.querySelector(".ep-name").textContent = `${li.dataset.label}. ${e.name}`;
     const about = li.querySelector(".ep-about");
     if (e?.about) {
       about.textContent = e.about;
@@ -2985,7 +2985,7 @@ function rangeText(list) {
 
 /* What a show lacks by TMDB's count, and the button that looks for it. The Mac also does this
    by itself for every show; here the show goes first, and the page fills in as things are found. */
-const STEPS = { queue: "ממתין בתור…", tmdb: "בודק ב-TMDB כמה עונות ופרקים יש…", chats: "מחפש בכל הערוצים…", episodes: "מחפש את הפרקים החסרים אחד אחד…", bots: "שואל את בוטי החיפוש…" };
+const STEPS = { queue: "ממתין בתור…", wait: "טלגרם ביקש הפסקה מהחיפושים. הבדיקה תתחיל לבד כשהיא תיגמר.", tmdb: "בודק ב-TMDB כמה עונות ופרקים יש…", chats: "מחפש בכל הערוצים…", episodes: "מחפש את הפרקים החסרים אחד אחד…", bots: "שואל את בוטי החיפוש…" };
 const openSeason = () => Number($("#seasonSelect")?.value) || openedTitle?.seasons?.[0]?.season;
 const showOpen = (key) => !$("#titleModal").hidden && $("#titleModal").dataset.key === key;
 const missingKnown = {}; // What each show's line last said: drawn at once when its page is drawn again.
@@ -3035,6 +3035,7 @@ async function followCompletion(key, asked = false) {
   let shown = first;
   while (following === me && showOpen(key)) {
     await new Promise((r) => setTimeout(r, 2500));
+    if (!$("#player").hidden) continue; // Watching: the page under the player is drawn again later.
     const st = await api(`/api/title/complete?key=${encodeURIComponent(key)}`).catch(() => null);
     if (following !== me || !showOpen(key)) break;
     if (!st) continue;
@@ -3063,8 +3064,9 @@ async function followCompletion(key, asked = false) {
 
 /* How complete the shows are, in the settings. */
 async function loadCompletion() {
-  const r = await api("/api/complete"), card = $("#completeCard");
+  const r = await api("/api/complete").catch(() => null), card = $("#completeCard");
   if (!card) return;
+  if (!r) return void (card.querySelector("p").textContent = "אין כרגע חיבור למק.");
   card.innerHTML = `<h3>📚 השלמת סדרות</h3>
     <p class="small">המק משווה כל סדרה ל-TMDB, ומחפש לבד את העונות והפרקים החסרים. סדרות שאתם רואים קודם.</p>
     <div class="mac-facts"><span class="mac-chip ok">✓ ${r.full} מלאות</span><span class="mac-chip">${r.part.length} חלקיות</span>${r.added ? `<span class="mac-chip">נוספו ${r.added} פרקים</span>` : ""}${r.unknown ? `<span class="mac-chip">${r.unknown} לא מוכרות ל-TMDB</span>` : ""}</div>

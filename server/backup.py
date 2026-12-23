@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -36,7 +37,7 @@ class Backups:
     def _write(self, folder: Path, name: str, text: str) -> bool:
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            tmp = folder / (name + ".tmp")
+            tmp = folder / f"{name}.{threading.get_ident()}-{time.monotonic_ns()}.tmp"
             tmp.write_text(text, "utf-8")
             os.replace(tmp, folder / name)
             return True

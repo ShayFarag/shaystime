@@ -19,6 +19,7 @@ from pathlib import Path
 
 import httpx
 
+from .kept import read_dict
 from .categories import normalize_genres
 from .parse import compact
 
@@ -78,6 +79,16 @@ def season_counts(item: dict) -> dict:
     return counts
 
 
+def maze_counts(episodes: list[dict]) -> dict:
+    """The same from TVmaze's list of a show's episodes."""
+    today = time.strftime("%Y-%m-%d")
+    counts: dict[str, int] = {}
+    for e in episodes:
+        if e.get("season") and e.get("number") and (e.get("airdate") or "9") <= today:
+            counts[str(e["season"])] = max(counts.get(str(e["season"]), 0), e["number"])
+    return counts
+
+
 def pick_trailer(videos: list[dict]) -> str | None:
     """The YouTube trailer to show: an official one, in Hebrew if there is one, else in English."""
     def score(v: dict) -> tuple:
@@ -104,12 +115,7 @@ class Metadata:
     def __init__(self, cache_file: Path, tmdb_key: str | None):
         self.cache_file = cache_file
         self.tmdb_key = tmdb_key or None
-        self.cache: dict[str, dict | None] = {}
-        if cache_file.exists():
-            try:
-                self.cache = json.loads(cache_file.read_text("utf-8"))
-            except ValueError:
-                self.cache = {}
+        self.cache: dict[str, dict | None] = read_dict(cache_file)
         self.http = httpx.AsyncClient(timeout=8, follow_redirects=True)
         self.lock: asyncio.Lock | None = None  # Made on first use, inside the running event loop.
         self.dirty = False
@@ -254,12 +260,28 @@ class Metadata:
             self.cache[cache_key] = {"at": time.time(), **value}
             self.dirty = True
 
+    def _new_counts(self, meta_id: str, counts: dict, **more) -> None:
+        for result in list(self.cache.values()):
+            if isinstance(result, dict) and result.get("id") == meta_id and "name" in result:
+                if counts and result.get("season_counts") != counts:
+                    result["season_counts"] = counts
+                    self.version += 1
+                result.update({k: v for k, v in more.items() if v != ""})
+
     async def show_facts(self, meta_id: str) -> list[str]:
         """Asks TMDB again how many episodes each season has by now (a show goes on after it was
         first looked up), and gives the show's other names, for searching. At most twice a day."""
         source, _, rest = str(meta_id or "").partition(":")
         cache_key = f"facts|{meta_id}"
         known = self.cache.get(cache_key)
+        if source == "tvmaze" and rest and not (isinstance(known, dict) and time.time() - known.get("at", 0) < 12 * 3600):
+            try:
+                r = await self.http.get(f"https://api.tvmaze.com/shows/{rest}/episodes")
+                r.raise_for_status()
+                self._new_counts(meta_id, maze_counts(r.json() or []))
+            except (httpx.HTTPError, ValueError):
+                return []
+            await self._remember(cache_key, {"names": []})
         if source != "tmdb" or not rest.startswith("tv:") or not self.tmdb_key:
             return []
         if isinstance(known, dict) and time.time() - known.get("at", 0) < 12 * 3600:
@@ -274,14 +296,8 @@ class Metadata:
         names = [x.get("data", {}).get("name") for x in (item.get("translations") or {}).get("translations") or [] if x.get("iso_639_1") in ("he", "en")]
         names += [x.get("title") for x in (item.get("alternative_titles") or {}).get("results") or [] if x.get("iso_3166_1") in ("IL", "US", "GB")]
         names = list(dict.fromkeys(n for n in names if n))[:6]
-        counts = season_counts(item)
-        for result in list(self.cache.values()):
-            if isinstance(result, dict) and result.get("id") == meta_id and "name" in result:
-                if counts and result.get("season_counts") != counts:
-                    result["season_counts"] = counts
-                    self.version += 1
-                result["on_air"] = bool(item.get("in_production")) or item.get("status") == "Returning Series"
-                result["last_aired"] = item.get("last_air_date") or result.get("last_aired") or ""
+        self._new_counts(meta_id, season_counts(item), on_air=bool(item.get("in_production")) or item.get("status") == "Returning Series",
+                         last_aired=item.get("last_air_date") or "")
         await self._remember(cache_key, {"names": names})
         return names
 
@@ -580,12 +596,7 @@ class Metadata:
                 result["last_aired"] = show.get("ended") or ""
                 episodes = await self.http.get(f"https://api.tvmaze.com/shows/{rest}/episodes")
                 if episodes.is_success:
-                    today = time.strftime("%Y-%m-%d")
-                    counts: dict[str, int] = {}
-                    for e in episodes.json() or []:
-                        if e.get("season") and e.get("number") and (e.get("airdate") or "9") <= today:
-                            counts[str(e["season"])] = max(counts.get(str(e["season"]), 0), e["number"])
-                    result["season_counts"] = counts
+                    result["season_counts"] = maze_counts(episodes.json() or [])
         elif source == "itunes":
             response = await self.http.get("https://itunes.apple.com/lookup", params={"id": rest})
             response.raise_for_status()

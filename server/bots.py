@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from telethon import errors
 from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
 
+from .kept import read_dict
 from .parse import parse_name
 
 LINK = re.compile(r"(?:https?://)?(?:t|telegram)\.me/(?:(c)/)?([\w]+)/(\d+)", re.IGNORECASE)
@@ -114,12 +115,7 @@ class SearchBots:
         self.telegram = telegram
         self.usernames = [u.strip().lstrip("@") for u in usernames if u.strip()]
         self.store = store
-        self.files: dict[str, str] = {}  # result id -> id of the video message the bot sent
-        if store.exists():
-            try:
-                self.files = json.loads(store.read_text("utf-8"))
-            except ValueError:
-                self.files = {}
+        self.files: dict[str, str] = read_dict(store)  # result id -> id of the video message the bot sent
         self.locks: dict[str, asyncio.Lock] = {}
 
     def _lock(self, username: str) -> asyncio.Lock:
