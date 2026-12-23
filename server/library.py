@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 from .parse import compact, name_source, parse_name, title_key
 
@@ -207,6 +208,19 @@ def years_apart(videos: list[dict]) -> set:
     return out
 
 
+def _year_in_run(year, meta: dict):
+    """A show's files often carry the year of their season ("Game of Thrones 2017 S07"): any year
+    from the show's first to its last is the show's own year, so its seasons stay one title."""
+    def number(value):
+        text = str(value or "")[:4]
+        return int(text) if text.isdigit() else None
+    first, got = number(meta.get("year")), number(year)
+    if not first or not got:
+        return year
+    last = number(meta.get("last_aired")) or (time.localtime().tm_year if meta.get("on_air") or not meta.get("last_aired") else first)
+    return first if first - 1 <= got <= max(last, first) + 1 else year
+
+
 def merge_same_titles(videos: list[dict], groups: list[dict], joined: dict | None = None,
                       together: dict | None = None) -> list[dict]:
     """Titles that are really one become one, with all their versions:
@@ -260,6 +274,8 @@ def merge_same_titles(videos: list[dict], groups: list[dict], joined: dict | Non
             # Files that say another year ("Spider-Man 1994" and "Spider-Man 2017") are another
             # show or movie, even when the lookup matched them to the same one.
             year = group.get("year") or meta.get("year")
+            if group["kind"] == "series":
+                year = _year_in_run(year, meta)
             claim(("meta", group["kind"], meta.get("id") or title_key(meta["name"]), year), group["key"])
     # Titles people said are one.
     for key, other in (joined or {}).items():
@@ -324,3 +340,51 @@ def relevant(query: str, video: dict) -> bool:
     # above it does not count.
     lines = [line for line in caption.splitlines() if LETTER.search(line)][:3]
     return any(matches(query, text) for text in [video.get("title"), video.get("file_name"), *lines])
+
+
+CLIP_WORDS = re.compile(r"trailer|teaser|promo|טריילר|טיזר|פרומו|קדימון|מאחורי הקלעים|making of", re.I)
+
+
+def is_clip(t: dict) -> bool:
+    """A "movie" that is only a trailer, a promo or a short clip: every copy is short."""
+    if t.get("kind") != "movie":
+        return False
+    lengths = [v.get("duration") or 0 for v in t.get("versions") or []]
+    if not lengths or not all(lengths):
+        return False
+    longest = max(lengths)
+    words = " ".join(f"{v.get('file_name') or ''} {(v.get('caption') or '')[:200]}" for v in t.get("versions") or [])
+    return longest < 4 * 60 or (longest < 12 * 60 and bool(CLIP_WORDS.search(f"{t.get('title') or ''} {words}")))
+
+
+def match_score(query: str, names: list[str], t: dict) -> int:
+    """How well a title's names answer a search: 3 the very name, 2 starts with it, 1 has it."""
+    m = t.get("meta") or {}
+    own = [n for n in (t.get("title"), m.get("name"), m.get("original"), m.get("name_en")) if n]
+    best = 0
+    for q in [query, *names]:
+        cq = compact(re.sub(r"\b(?:19|20)\d\d\b", " ", q))
+        if not cq:
+            continue
+        for n in own:
+            cn = compact(n)
+            if cn == cq or (HEBREW_PREFIX.match(cq) and cn == cq[1:]) or (HEBREW_PREFIX.match(cn) and cn[1:] == cq):
+                best = max(best, 3)
+            elif cn.startswith(cq) or cq.startswith(cn) and len(cn) >= 4:
+                best = max(best, 2)
+            elif matches(q, n):
+                best = max(best, 1)
+    return best
+
+
+def arrange_results(query: str, names: list[str], titles: list[dict]) -> list[dict]:
+    """The best match first: the title of that very name, then the ones that start with it, then
+    the rest; among equals the shows with more episodes and titles with more copies. Trailers and
+    short clips are left out (unless that is all there is)."""
+    kept = [t for t in titles if not is_clip(t)] or titles
+    year = next(iter(re.findall(r"\b(?:19|20)\d\d\b", query)), None)
+    def key(t):
+        m = t.get("meta") or {}
+        same_year = bool(year) and str(m.get("year") or t.get("year") or "") == year
+        return (match_score(query, names, t), same_year, bool(m.get("name")), t.get("count") or 0, t.get("latest") or "")
+    return sorted(kept, key=key, reverse=True)

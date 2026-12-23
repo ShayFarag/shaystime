@@ -38,7 +38,7 @@ from .invites import Invites, TailscaleError as InviteError
 from .catalog import Catalog
 from .downloads import Downloads
 from .jellyfin import Jellyfin
-from .library import group_results, matches, merge_same_titles, relevant
+from .library import arrange_results, group_results, matches, merge_same_titles, relevant
 from .meta import Metadata
 from .parse import compact, title_key
 from .tg import Telegram
@@ -411,7 +411,42 @@ async def titles_for(query: str, videos: list[dict], names: list[str] | None = N
                 have.add(vid)
     groups = group_results(videos)
     await enrich(groups)
-    return merge_same_titles(videos, groups, None, catalog.together)
+    titles = merge_same_titles(videos, groups, None, catalog.together)
+    for t in titles:
+        try:
+            t["tags"] = categories.tags_for(t)  # For the filters over the results.
+        except Exception:
+            t["tags"] = []
+    return arrange_results(query, names, titles)
+
+
+SHELF_NAMES = {sid: name for sid, name, *_ in categories.STUDIOS + categories.GENRES}
+
+
+def tag_names(titles: list[dict]) -> dict:
+    """The names of the shelves the results are on, for the filters over them."""
+    return {tag: SHELF_NAMES[tag] for t in titles for tag in t.get("tags") or [] if tag in SHELF_NAMES}
+
+
+async def person_for(me: dict, query: str, titles: list[dict]) -> dict | None:
+    """A search for an actor or a director: what they made that is here, and what is not."""
+    try:
+        person = await asyncio.wait_for(meta.person(query), 5)
+    except Exception:
+        return None
+    if not person:
+        return None
+    by_meta: dict[str, dict] = {}
+    for t in (await library_titles()) + (await found_titles())["titles"]:
+        mid = (t.get("meta") or {}).get("id")
+        if mid and "~apart" not in t["key"]:
+            by_meta.setdefault(mid, t)
+    have = [by_meta[w["id"]] for w in person["works"] if w["id"] in by_meta]
+    if not have and titles:
+        return None  # Results of that name and none of this person's: the search was not for them.
+    return {"name": person["name"], "photo": person.get("photo"), "role": person.get("role"),
+            "have": visible_titles(me, list({t["key"]: t for t in have}.values()))[:30],
+            "missing": [w for w in person["works"] if w["id"] not in by_meta][:12]}
 
 
 async def look_for(query: str) -> list[dict]:
@@ -483,8 +518,10 @@ async def search(request: Request, q: str, bots: int = 0):
             asyncio.create_task(refresh_search(query))
         more = bool(telegram.bots) and not known.get("bots") and telegram.connected()
         titles = await titles_for(query, known["videos"], names)
-        maybe = None if titles or more else await did_you_mean(query)
-        return {"query": query, "titles": visible_titles(me, titles), "more": more, "remembered": True, "maybe": maybe}
+        person = await person_for(me, query, titles)
+        maybe = None if titles or more or person else await did_you_mean(query)
+        return {"query": query, "titles": visible_titles(me, titles), "more": more, "remembered": True, "maybe": maybe, "person": person,
+                "tag_names": tag_names(titles)}
     if not telegram.connected():
         local = await titles_for(query, [], names)
         if local:
@@ -507,7 +544,9 @@ async def search(request: Request, q: str, bots: int = 0):
         + (f" seasons {[s['season'] for s in t.get('seasons', [])]}" if t.get("kind") == "series" else "")
         for t in titles[:6]))
     more = bool(telegram.bots) and not bots
-    return {"query": query, "titles": visible_titles(me, titles), "more": more, "maybe": None if titles or more else await did_you_mean(query)}
+    person = await person_for(me, query, titles)
+    return {"query": query, "titles": visible_titles(me, titles), "more": more, "person": person, "tag_names": tag_names(titles),
+            "maybe": None if titles or more or person else await did_you_mean(query)}
 
 
 async def did_you_mean(query: str) -> str | None:

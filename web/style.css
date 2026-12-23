@@ -1542,3 +1542,29 @@ body.tv .row.wide { grid-auto-columns: clamp(300px, 22vw, 420px); }
 .trailer-close { position: absolute; top: calc(env(safe-area-inset-top) + 14px); left: 14px; }
 .season-seen { margin-inline-start: auto; font-size: .88rem; }
 .season-bar { display: flex; align-items: center; gap: 12px; }
+
+/* Filters over the search results. */
+.filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 14px; align-items: center; }
+.filter-chip { border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.06); color: inherit; border-radius: 999px;
+  padding: 6px 14px; font: inherit; font-size: .9rem; cursor: pointer; }
+.filter-chip.on { background: var(--accent, #c49a45); border-color: transparent; color: #111; font-weight: 700; }
+.filter-decade { background: rgba(255,255,255,.06); color: inherit; border: 1px solid rgba(255,255,255,.22); border-radius: 999px; padding: 6px 12px; font: inherit; font-size: .9rem; }
+/* An actor or a director. */
+.person-head { display: flex; align-items: center; gap: 14px; margin: 8px 0 16px; }
+.person-head img, .person-dot { width: 76px; height: 76px; border-radius: 50%; object-fit: cover; flex: none; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
+.person-dot { display: grid; place-items: center; background: #2a2a30; font-size: 2rem; font-weight: 800; }
+.person-head h2 { margin: 0 0 4px; }
+.person-sub { margin: 22px 0 8px; font-size: 1rem; opacity: .85; }
+/* The microphone in the search box. */
+.search-mic { position: absolute; inset-inline-start: auto !important; inset-inline-end: 6px; top: 50%; padding: 0 !important; transform: translateY(-50%); background: none; border: 0; color: inherit; opacity: .75;
+  width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; z-index: 2; }
+.search-mic.on { opacity: 1; color: #fff; background: #c0392b; animation: micPulse 1.2s infinite; }
+@keyframes micPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(192,57,43,.6); } 50% { box-shadow: 0 0 0 8px rgba(192,57,43,0); } }
+body.search-compact:not(.search-open) .search-mic { display: none; }
+
+.search.has-mic input { padding-inline-end: 46px; }
+@media (max-width: 700px) {
+  .filters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -4vw; padding-inline: 4vw; }
+  .filters::-webkit-scrollbar { display: none; }
+  .filter-chip, .filter-decade { flex: none; white-space: nowrap; }
+}

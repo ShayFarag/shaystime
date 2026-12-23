@@ -19,6 +19,7 @@ from pathlib import Path
 import httpx
 
 from .categories import normalize_genres
+from .parse import compact
 
 TMDB_IMAGE = "https://image.tmdb.org/t/p/"
 HEBREW = re.compile(r"[\u0590-\u05FF]")
@@ -252,6 +253,71 @@ class Metadata:
             self.cache[cache_key] = {"at": time.time(), "ids": ids}
             self.dirty = True
         return ids
+
+    async def person(self, query: str) -> dict | None:
+        """An actor or a director by that name, with what they played in or made, most popular
+        first ("טום הנקס" → Forrest Gump, Toy Story…). Remembered for a week; None without TMDB."""
+        words = " ".join(KIND_WORDS.sub(" ", query).split())
+        if not self.tmdb_key or len(words) < 4 or re.search(r"\d", words):
+            return None
+        cache_key = f"person|{words.lower()}"
+        known = self.cache.get(cache_key)
+        if isinstance(known, dict) and time.time() - known.get("at", 0) < 7 * 86400:
+            return known.get("person")
+        try:
+            response = await self.http.get("https://api.themoviedb.org/3/search/person", params={
+                "api_key": self.tmdb_key, "query": words, "language": "he-IL", "include_adult": "false"})
+            response.raise_for_status()
+            people = response.json().get("results") or []
+            found = None
+            top = people[0] if people else None
+            # Only someone well known whose name is what was typed: a search for a show is not
+            # answered with an extra who happens to share a word of its name.
+            if top and (top.get("popularity") or 0) >= 4 and top.get("known_for_department") in ("Acting", "Directing", "Writing", "Creator"):
+                if compact(top.get("name") or "") == compact(words) or (HEBREW.search(words) and not LATIN.search(words)):
+                    found = top
+            person = None
+            if found:
+                credits = await self.http.get(f"https://api.themoviedb.org/3/person/{found['id']}/combined_credits",
+                                              params={"api_key": self.tmdb_key, "language": "he-IL"})
+                credits.raise_for_status()
+                body = credits.json()
+                directing = found.get("known_for_department") == "Directing"
+                rows = (body.get("crew") or []) if directing else (body.get("cast") or [])
+                if directing:
+                    rows = [r for r in rows if r.get("job") in ("Director", "Creator", "Executive Producer")] or rows
+                works, seen = [], set()
+                for r in sorted(rows, key=lambda r: r.get("popularity") or 0, reverse=True):
+                    kind = r.get("media_type")
+                    if kind not in ("movie", "tv") or not r.get("id"):
+                        continue
+                    # Talk shows, the news and award nights are not their work.
+                    if set(r.get("genre_ids") or []) & {10767, 10763} or re.search(r"\bself\b|himself|herself", r.get("character") or "", re.I):
+                        continue
+                    mid = f"tmdb:{kind}:{r['id']}"
+                    if mid in seen:
+                        continue
+                    seen.add(mid)
+                    date = r.get("release_date") or r.get("first_air_date") or ""
+                    works.append({"id": mid, "kind": "series" if kind == "tv" else "movie",
+                                  "name": r.get("title") or r.get("name") or "",
+                                  "original": r.get("original_title") or r.get("original_name") or "",
+                                  "year": int(date[:4]) if date[:4].isdigit() else None,
+                                  "poster": TMDB_IMAGE + "w342" + r["poster_path"] if r.get("poster_path") else None})
+                    if len(works) >= 40:
+                        break
+                if works:
+                    person = {"id": found["id"], "name": found.get("name") or words,
+                              "photo": TMDB_IMAGE + "w185" + found["profile_path"] if found.get("profile_path") else None,
+                              "role": "במאי" if directing else "שחקן", "works": works}
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return None
+        if self.lock is None:
+            self.lock = asyncio.Lock()
+        async with self.lock:
+            self.cache[cache_key] = {"at": time.time(), "person": person}
+            self.dirty = True
+        return person
 
     async def upcoming(self, meta_id: str) -> dict | None:
         """The next episode of a show still on the air: {date, season, episode, name}, or None.

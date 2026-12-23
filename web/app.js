@@ -2183,6 +2183,13 @@ async function showSearch(query, openKey) {
     }
   }
   const titles = current.titles;
+  const person = current.person;
+  if (person) for (const t of person.have) if (!current.titles.some((x) => x.key === t.key)) current.titles.push(t);
+  if (!titles.length && person) {
+    main.innerHTML = personHtml(person, query);
+    if (current.more) addBotResults(query);
+    return;
+  }
   if (!titles.length) {
     main.innerHTML = current.more
       ? `<div class="spinner"></div><p class="empty" style="padding-top:0">עוד מחפש בספרייה של שי…</p>`
@@ -2191,13 +2198,109 @@ async function showSearch(query, openKey) {
     if (current.more) addBotResults(query);
     return;
   }
-  main.innerHTML = `${heroHtml(titles[0])}
-    <section class="section"><h2>תוצאות עבור: <bdi>${esc(query)}</bdi> (${titles.length})</h2>
-      <div class="grid">${titles.map(titleCard).join("")}</div>
+  const shown = person ? titles.filter((t) => !person.have.some((h) => h.key === t.key)) : titles;
+  main.innerHTML = `${person ? personHtml(person, query) : heroHtml(titles[0])}
+    ${shown.length ? `<section class="section search-results"><h2>תוצאות עבור: <bdi>${esc(query)}</bdi> (<span id="resultCount">${shown.length}</span>)</h2>
+      ${filtersHtml(shown, current.tag_names || {})}
+      <div class="grid" id="resultGrid">${shown.map(titleCard).join("")}</div>
       <p class="want-line small">לא מה שחיפשת? ${wantButton(query, true)}</p>
-    </section>`;
+    </section>` : ""}`;
+  bindFilters(shown);
   if (openKey) openTitle(openKey);
   if (current.more) addBotResults(query);
+}
+
+/* An actor or a director: what they made that is here, and what is not (a search away). */
+function personHtml(p, query) {
+  const missing = p.missing.map((w) => cardHtml({ poster: w.poster, title: w.name, sub: [w.year, w.kind === "series" ? "סדרה" : "סרט"].filter(Boolean).join(" · "),
+    attrs: `data-search="${esc(w.original && /[A-Za-z]/.test(w.original) ? w.original : w.name)}"` })).join("");
+  return `<section class="section person-block">
+    <div class="person-head">${p.photo ? `<img src="${esc(p.photo)}" alt="">` : `<span class="person-dot">${esc(p.name[0] || "?")}</span>`}
+      <div><h2>${esc(p.name)}</h2><p class="small">${esc(p.role || "")} · ${p.have.length ? `${p.have.length} כותרים שלו זמינים כאן` : "אין עדיין כותרים שלו בספרייה"}</p></div></div>
+    ${p.have.length ? `<div class="grid">${p.have.map(titleCard).join("")}</div>` : ""}
+    ${missing ? `<h3 class="person-sub">עוד שלו, לחיפוש בטלגרם</h3><div class="row">${missing}</div>` : ""}
+  </section>`;
+}
+
+/* Filters over the results: series or movies, dubbed, a kind of story, a decade. */
+let resultFilter = { kind: "", tag: "", decade: "" };
+function decadeOf(t) {
+  const y = +(t.meta?.year || t.year || 0);
+  return y ? `${Math.floor(y / 10) * 10}` : "";
+}
+function filtersHtml(titles, names) {
+  resultFilter = { kind: "", tag: "", decade: "" };
+  if (titles.length < 4) return "";
+  const chips = [];
+  const kinds = new Set(titles.map((t) => t.kind));
+  if (kinds.size > 1) chips.push(`<button type="button" class="filter-chip" data-filter-kind="series">סדרות</button>`, `<button type="button" class="filter-chip" data-filter-kind="movie">סרטים</button>`);
+  const count = {};
+  for (const t of titles) for (const tag of t.tags || []) if (names[tag]) count[tag] = (count[tag] || 0) + 1;
+  const tags = Object.keys(count).filter((k) => count[k] < titles.length).sort((a, b) => (b === "dubbed") - (a === "dubbed") || count[b] - count[a]).slice(0, 7);
+  chips.push(...tags.map((k) => `<button type="button" class="filter-chip" data-filter-tag="${esc(k)}">${esc(names[k])}</button>`));
+  const decades = [...new Set(titles.map(decadeOf).filter(Boolean))].sort().reverse();
+  const select = decades.length > 1 ? `<select class="filter-decade" id="filterDecade" aria-label="שנים"><option value="">כל השנים</option>${decades.map((d) => `<option value="${d}">שנות ה-${d.slice(2)}${d >= "2000" ? ` (${d})` : ""}</option>`).join("")}</select>` : "";
+  if (!chips.length && !select) return "";
+  return `<div class="filters" role="group" aria-label="סינון">${chips.join("")}${select}</div>`;
+}
+function bindFilters(titles) {
+  const apply = () => {
+    const list = titles.filter((t) => (!resultFilter.kind || t.kind === resultFilter.kind) &&
+      (!resultFilter.tag || (t.tags || []).includes(resultFilter.tag)) && (!resultFilter.decade || decadeOf(t) === resultFilter.decade));
+    $("#resultGrid").innerHTML = list.map(titleCard).join("") || `<p class="small">אין תוצאות שמתאימות לסינון.</p>`;
+    $("#resultCount").textContent = list.length;
+    main.querySelectorAll("[data-filter-kind]").forEach((b) => b.classList.toggle("on", b.dataset.filterKind === resultFilter.kind));
+    main.querySelectorAll("[data-filter-tag]").forEach((b) => b.classList.toggle("on", b.dataset.filterTag === resultFilter.tag));
+  };
+  main.querySelectorAll("[data-filter-kind]").forEach((b) => (b.onclick = () => { resultFilter.kind = resultFilter.kind === b.dataset.filterKind ? "" : b.dataset.filterKind; apply(); }));
+  main.querySelectorAll("[data-filter-tag]").forEach((b) => (b.onclick = () => { resultFilter.tag = resultFilter.tag === b.dataset.filterTag ? "" : b.dataset.filterTag; apply(); }));
+  const decade = $("#filterDecade");
+  if (decade) decade.onchange = () => { resultFilter.decade = decade.value; apply(); };
+}
+
+/* Searching by voice: the phone's own speech recognition, in Hebrew. */
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (Speech) {
+  const mic = document.createElement("button");
+  mic.type = "button";
+  mic.className = "search-mic";
+  mic.setAttribute("aria-label", "חיפוש קולי");
+  mic.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1a7 7 0 0 0 6-6.9z"/></svg>`;
+  $("#searchForm").querySelector("button[type=submit]").after(mic);
+  $("#searchForm").classList.add("has-mic");
+  let listening = null;
+  mic.onclick = () => {
+    if (listening) return listening.stop();
+    const r = new Speech();
+    r.lang = "he-IL";
+    r.interimResults = true;
+    r.maxAlternatives = 1;
+    listening = r;
+    mic.classList.add("on");
+    const before = $("#searchInput").placeholder;
+    $("#searchInput").placeholder = "מקשיב… אמרו שם של סרט או סדרה";
+    let said = "";
+    r.onresult = (e) => {
+      said = [...e.results].map((x) => x[0].transcript).join(" ").trim();
+      $("#searchInput").value = said;
+    };
+    r.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") toast("צריך לאשר גישה למיקרופון בהגדרות של הדפדפן");
+      else if (e.error !== "no-speech" && e.error !== "aborted") toast("לא הצלחתי לשמוע. נסו שוב");
+    };
+    r.onend = () => {
+      listening = null;
+      mic.classList.remove("on");
+      $("#searchInput").placeholder = before;
+      if (said) $("#searchForm").requestSubmit();
+    };
+    try {
+      r.start();
+    } catch {
+      listening = null;
+      mic.classList.remove("on");
+    }
+  };
 }
 
 function maybeHtml(name) {
