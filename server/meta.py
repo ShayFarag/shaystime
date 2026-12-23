@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 
 import asyncio
+import html
 import json
 import os
 import re
@@ -37,7 +38,7 @@ def needs_translation(text: str | None) -> bool:
     return bool(text) and not HEBREW.search(text) and bool(LATIN.search(text))
 
 
-DETAILS_VERSION = 4  # 2: recommendations, age rating and whether a show is still on the air. 3: trailer. 4: episodes per season.
+DETAILS_VERSION = 5  # 2: recommendations, age rating and whether a show is still on the air. 3: trailer. 4: episodes per season. 5: logo.
 
 ADULT_RATINGS = {"TV-MA", "R", "NC-17", "18", "18+", "X"}
 TEEN_RATINGS = {"TV-14", "PG-13", "16", "15", "14"}
@@ -84,6 +85,19 @@ def pick_trailer(videos: list[dict]) -> str | None:
                 v.get("iso_639_1") == "en", v.get("type") == "Teaser", v.get("published_at") or "")
     usable = [v for v in videos if v.get("site") == "YouTube" and v.get("key") and v.get("type") in ("Trailer", "Teaser")]
     return max(usable, key=score)["key"] if usable else None
+
+
+def pick_logo(logos: list[dict]) -> dict | None:
+    """The title's own lettering, as a picture: the Hebrew one if there is one, else the English."""
+    usable = [i for i in logos if str(i.get("file_path") or "").endswith(".png") and i.get("iso_639_1") in ("he", "en")
+              and 1.2 <= (i.get("aspect_ratio") or 0) <= 8]
+    if not usable:
+        return None
+    best = max(usable, key=lambda i: (i["iso_639_1"] == "he", i.get("vote_average") or 0, i.get("vote_count") or 0))
+    return {"url": TMDB_IMAGE + "w500" + best["file_path"], "he": best["iso_639_1"] == "he"}
+
+
+PLAIN_EPISODE = re.compile(r"^\s*(?:פרק|episode|ep\.?|chapter|part|#)?\s*\d+\s*$", re.I)  # "Episode 4": no name at all.
 
 
 class Metadata:
@@ -218,6 +232,113 @@ class Metadata:
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             return None
 
+    async def translate_lines(self, lines: list[str]) -> list[str]:
+        """Each line in Hebrew, asked for together; a line that could not be translated stays."""
+        out = [" ".join((line or "").split()) for line in lines]
+        waiting = [i for i, line in enumerate(out) if needs_translation(line)]
+        while waiting:
+            part, length = [], 0
+            while waiting and (not part or length + len(out[waiting[0]]) < 3500):
+                length += len(out[waiting[0]]) + 1
+                part.append(waiting.pop(0))
+            answer = ((await self.translate("\n".join(out[i] for i in part))) or "").split("\n")
+            if len(answer) == len(part):
+                for i, text in zip(part, answer):
+                    out[i] = text.strip() or out[i]
+        return out
+
+    async def _remember(self, cache_key: str, value: dict) -> None:
+        if self.lock is None:
+            self.lock = asyncio.Lock()
+        async with self.lock:
+            self.cache[cache_key] = {"at": time.time(), **value}
+            self.dirty = True
+
+    async def cast(self, meta_id: str) -> list[dict]:
+        """Who plays in a title: [{name, role, photo}], the main ones first. Remembered for two months."""
+        source, _, rest = str(meta_id or "").partition(":")
+        cache_key = f"cast|{meta_id}"
+        known = self.cache.get(cache_key)
+        if isinstance(known, dict) and time.time() - known.get("at", 0) < 60 * 86400:
+            return known.get("cast") or []
+        cast: list[dict] = []
+        try:
+            if source == "tmdb" and self.tmdb_key:
+                path, _, number = rest.partition(":")
+                part = "aggregate_credits" if path == "tv" else "credits"
+                r = await self.http.get(f"https://api.themoviedb.org/3/{path}/{number}/{part}", params={"api_key": self.tmdb_key, "language": "he-IL"})
+                r.raise_for_status()
+                rows = sorted(r.json().get("cast") or [], key=lambda c: c.get("order") if c.get("order") is not None else 999)
+                for c in rows[:14]:
+                    role = c.get("character") or next((x.get("character") for x in c.get("roles") or [] if x.get("character")), "")
+                    cast.append({"name": c.get("name") or "", "role": role or "",
+                                 "photo": TMDB_IMAGE + "w185" + c["profile_path"] if c.get("profile_path") else None})
+            elif source == "tvmaze":
+                r = await self.http.get(f"https://api.tvmaze.com/shows/{rest}/cast")
+                r.raise_for_status()
+                for c in (r.json() or [])[:14]:
+                    person = c.get("person") or {}
+                    cast.append({"name": person.get("name") or "", "role": (c.get("character") or {}).get("name") or "",
+                                 "photo": (person.get("image") or {}).get("medium")})
+            else:
+                return []
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            return []
+        cast = [c for c in cast if c["name"]]
+        await self._remember(cache_key, {"cast": cast})
+        return cast
+
+    def plays_somewhere(self, name: str) -> bool:
+        """Whether this name was shown in the cast of a title: pressing it searches for them."""
+        wanted = compact(name)
+        return any(compact(c["name"]) == wanted for k, v in list(self.cache.items()) if k.startswith("cast|") and isinstance(v, dict)
+                   for c in v.get("cast") or [])
+
+    async def episodes(self, meta_id: str, season: int, on_air: bool = False) -> dict:
+        """The names and stories of a season's episodes: {"4": {name, about}}. In Hebrew, translated
+        where there is only English. Remembered; a show on the air is asked about again each day."""
+        source, _, rest = str(meta_id or "").partition(":")
+        cache_key = f"season|{meta_id}|{season}"
+        known = self.cache.get(cache_key)
+        if isinstance(known, dict) and time.time() - known.get("at", 0) < (1 if on_air else 60) * 86400:
+            return known.get("episodes") or {}
+        rows: dict[str, dict] = {}
+        try:
+            if source == "tmdb" and rest.startswith("tv:") and self.tmdb_key:
+                url = f"https://api.themoviedb.org/3/tv/{rest[3:]}/season/{season}"
+                answers = await asyncio.gather(*(self.http.get(url, params={"api_key": self.tmdb_key, "language": lang}) for lang in ("he-IL", "en-US")))
+                for r in answers:
+                    if r.status_code != 404:
+                        r.raise_for_status()
+                for r in answers:
+                    for e in (r.json().get("episodes") or []) if r.is_success else []:
+                        row = rows.setdefault(str(e.get("episode_number")), {"name": "", "about": "", "still": None})
+                        row["still"] = row["still"] or (TMDB_IMAGE + "w780" + e["still_path"] if e.get("still_path") else None)
+                        name = (e.get("name") or "").strip()
+                        if not row["name"] and not PLAIN_EPISODE.match(name):
+                            row["name"] = name
+                        row["about"] = row["about"] or (e.get("overview") or "").strip()
+            elif source == "tvmaze":
+                r = await self.http.get(f"https://api.tvmaze.com/shows/{rest}/episodes")
+                r.raise_for_status()
+                for e in r.json() or []:
+                    if e.get("season") == season and e.get("number"):
+                        name = (e.get("name") or "").strip()
+                        rows[str(e["number"])] = {"name": "" if PLAIN_EPISODE.match(name) else name,
+                                                  "about": html.unescape(re.sub(r"<[^>]+>", "", e.get("summary") or "")).strip(),
+                                                  "still": (e.get("image") or {}).get("original")}
+            else:
+                return {}
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            return (known or {}).get("episodes") or {}
+        rows = {n: e for n, e in rows.items() if e["name"] or e["about"] or e["still"]}
+        order = list(rows)
+        lines = await self.translate_lines([rows[n]["name"] for n in order] + [rows[n]["about"] for n in order])
+        for i, n in enumerate(order):
+            rows[n] = {**rows[n], "name": lines[i], "about": lines[len(order) + i]}
+        await self._remember(cache_key, {"episodes": rows})
+        return rows
+
     async def translate_known(self, limit: int = 60) -> int:
         """Translate descriptions looked up before translation existed. Returns how many are left."""
         waiting = [k for k, r in self.cache.items() if isinstance(r, dict) and not r.get("translated") and needs_translation(r.get("overview"))]
@@ -291,7 +412,7 @@ class Metadata:
             top = people[0] if people else None
             # Only someone well known whose name is what was typed: a search for a show is not
             # answered with an extra who happens to share a word of its name.
-            if top and (top.get("popularity") or 0) >= 4 and top.get("known_for_department") in ("Acting", "Directing", "Writing", "Creator"):
+            if top and ((top.get("popularity") or 0) >= 4 or self.plays_somewhere(words)) and top.get("known_for_department") in ("Acting", "Directing", "Writing", "Creator"):
                 if compact(top.get("name") or "") == compact(words) or (HEBREW.search(words) and not LATIN.search(words)):
                     found = top
             person = None
@@ -373,11 +494,11 @@ class Metadata:
         source, _, rest = str(result.get("id") or "").partition(":")
         if source == "tmdb" and self.tmdb_key:
             path, _, number = rest.partition(":")
-            extra = "recommendations,similar,videos," + ("content_ratings" if path == "tv" else "release_dates")
+            extra = "recommendations,similar,videos,images," + ("content_ratings" if path == "tv" else "release_dates")
             response = await self.http.get(
                 f"https://api.themoviedb.org/3/{path}/{number}",
                 params={"api_key": self.tmdb_key, "language": "he-IL", "append_to_response": extra,
-                        "include_video_language": "he,en,null"},
+                        "include_video_language": "he,en,null", "include_image_language": "he,en"},
             )
             if response.status_code != 404:
                 response.raise_for_status()
@@ -410,6 +531,7 @@ class Metadata:
                     dates = sorted(item.get("release_dates", {}).get("results") or [], key=lambda r: r.get("iso_3166_1") != "US")
                     result["age"] = age_of([d.get("certification") or "" for r in dates for d in r.get("release_dates") or []])
                 result["popularity"] = item.get("popularity")
+                result["logo"] = pick_logo((item.get("images") or {}).get("logos") or [])
                 result["trailer"] = pick_trailer((item.get("videos") or {}).get("results") or [])
         elif source == "tvmaze":
             response = await self.http.get(f"https://api.tvmaze.com/shows/{rest}")

@@ -15,6 +15,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from html import escape
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
@@ -42,6 +43,8 @@ from .library import arrange_results, group_results, matches, merge_same_titles,
 from .meta import Metadata
 from .parse import compact, title_key
 from .tg import Telegram
+from .mybot import BotError, MyBot
+from .remote import Remote
 from .wanted import Wanted
 from .warm import Warm
 
@@ -238,6 +241,7 @@ async def lifespan(app: FastAPI):
     browser = asyncio.create_task(keep_catalog_fresh())
     watcher = asyncio.create_task(keep_watch())
     waiter = asyncio.create_task(keep_looking())
+    mybot.start()
     downloads.start()
     if not transcoder.available:
         print("ffmpeg was not found: AVI and MKV files will open only in another player.")
@@ -247,6 +251,7 @@ async def lifespan(app: FastAPI):
     browser.cancel()
     watcher.cancel()
     waiter.cancel()
+    await mybot.stop()
     await downloads.stop()
     meta.save()
     await meta.close()
@@ -470,9 +475,94 @@ async def tell_arrived(pid: str, item: dict):
     name = item["found"]["name"]
     await push_to(pid, {"title": f"🎉 הגיע: {name}", "body": f"חיפשת \"{item['q']}\", ועכשיו זה זמין לצפייה",
                         "url": "/#/search/" + quote(item["q"], safe=""), "tag": "wanted-" + item["q"]})
+    await mybot.tell(pid, f"🎉 הגיע: <b>{escape(name)}</b>\nחיפשת \"{escape(item['q'])}\", ועכשיו זה זמין לצפייה.")
 
 
 wanted = Wanted(state, lambda q: look_for(q), lambda pid, item: tell_arrived(pid, item), lambda person, titles: visible_titles(person, titles))
+
+
+class BotLibrary:
+    """What the family's bot may do in the app, for the profile that writes to it."""
+
+    @staticmethod
+    def _person(pid: str) -> dict:
+        return state.data["people"].setdefault(pid, {"progress": {}, "mylist": [], "recent": []})
+
+    def name(self, pid: str) -> str:
+        return next((p["name"] for p in state.data.get("profiles") or [] if p["id"] == pid), "")
+
+    async def find(self, pid: str, query: str) -> list[dict]:
+        me = self._person(pid)
+        titles = []
+        for t in await library_titles():
+            m = t.get("meta") or {}
+            if any(n and matches(query, str(n)) for n in (m.get("name"), m.get("original"), t.get("title"))):
+                titles.append(t)
+        titles.sort(key=lambda t: len((t.get("meta") or {}).get("name") or t["title"]))  # The closest name first.
+        if not titles and telegram.connected():
+            known = found.get(query)
+            titles = await titles_for(query, known["videos"]) if known else await look_for(query)
+        listed = {m["key"] for m in me["mylist"]}
+        out = []
+        for t in visible_titles(me, titles)[:6]:
+            m = t.get("meta") or {}
+            name, year = m.get("name") or t["title"], m.get("year") or t.get("year")
+            out.append({"label": f"{name}{f' ({year})' if year else ''} · {'סדרה' if t['kind'] == 'series' else 'סרט'}", "listed": t["key"] in listed,
+                        "key": t["key"], "title": name, "poster": m.get("poster"), "thumb_id": t.get("thumb_id"), "query": query})
+        return out
+
+    def add(self, pid: str, choice: dict) -> bool:
+        return add_to_list(self._person(pid), choice)
+
+    def wait(self, pid: str, query: str):
+        wanted.add(self._person(pid), query)
+
+    def mylist(self, pid: str) -> list[str]:
+        return [m["title"] for m in self._person(pid)["mylist"]]
+
+    def waiting(self, pid: str) -> list[str]:
+        return [w["q"] for w in self._person(pid).get("wanted") or [] if not w.get("found")]
+
+
+mybot = MyBot(DATA / "mybot.json", BotLibrary())
+
+
+@app.get("/api/mybot")
+async def mybot_status(request: Request):
+    return {**mybot.status(state.profile_id(request)), "may_change": await may_restore(request)}
+
+
+@app.post("/api/mybot")
+async def mybot_connect(request: Request):
+    """The token made at @BotFather, pasted in the settings by the owner. It is never sent back."""
+    if not await may_restore(request):
+        raise HTTPException(403)
+    try:
+        await mybot.connect(str((await request.json()).get("token") or ""))
+    except BotError as error:
+        return JSONResponse({"error": str(error)}, status_code=502 if str(error) == "network" else 400)
+    return await mybot_status(request)
+
+
+@app.delete("/api/mybot")
+async def mybot_forget(request: Request):
+    if not await may_restore(request):
+        raise HTTPException(403)
+    await mybot.forget()
+    return await mybot_status(request)
+
+
+@app.post("/api/mybot/link")
+async def mybot_link(request: Request):
+    if not mybot.data.get("username"):
+        raise HTTPException(404)
+    return {"url": mybot.link(state.profile_id(request))}
+
+
+@app.delete("/api/mybot/link")
+async def mybot_unlink(request: Request):
+    mybot.unlink(state.profile_id(request))
+    return await mybot_status(request)
 
 
 @app.get("/api/wanted")
@@ -845,7 +935,15 @@ async def describe_library() -> int:
 
 def card(t: dict) -> dict:
     """What a title's card needs; the whole title comes from /api/title when it is opened."""
-    return {k: t.get(k) for k in ("key", "title", "kind", "count", "year", "meta", "thumb_id", "latest", "sources", "tags")}
+    return {**{k: t.get(k) for k in ("key", "title", "kind", "count", "year", "meta", "thumb_id", "latest", "sources", "tags")}, "uhd": is_uhd(t)}
+
+
+def is_uhd(t: dict) -> bool:
+    """A movie with a 4K copy, or a show that has most of its episodes in 4K."""
+    if t["kind"] == "movie":
+        return any(v.get("quality") == "2160p" for v in t.get("versions") or [])
+    episodes = [e for s in t.get("seasons") or [] for e in s["episodes"]]
+    return bool(episodes) and 2 * sum(any(v.get("quality") == "2160p" for v in e["versions"]) for e in episodes) >= len(episodes)
 
 
 def want_posters(titles: list[dict]):
@@ -888,7 +986,7 @@ async def browse(request: Request):
     # The big pictures at the top take turns, like on the Apple TV: a different few every day.
     day = int(time.time() // 86400)
     heroes = with_picture[:1] + sorted(with_picture[1:], key=lambda t: hash((t["key"], day)))[:5]
-    return {"titles": on_home, "rows": rows, "hero": hero["key"] if hero else None, "heroes": [t["key"] for t in heroes],
+    return {"titles": [{**t, "uhd": is_uhd(t)} for t in on_home], "rows": rows, "hero": hero["key"] if hero else None, "heroes": [t["key"] for t in heroes],
             "shelves": library_cache.get("shelves") or [], **reading_status()}
 
 
@@ -1146,6 +1244,22 @@ async def one_title(key: str, name: str = ""):
     ]
     family.sort(key=lambda t: ((t["meta"]["collection"].get("order") or 999), (t.get("meta") or {}).get("year") or t.get("year") or 9999))
     return {**title, "collection": {**title["meta"]["collection"], "titles": [card(t) for t in family]}}
+
+
+@app.get("/api/title/extras")
+async def title_extras(key: str, season: int = 0):
+    """What the title page adds once it is open: who plays, and the season's episodes by name."""
+    await library_titles()
+    t = library_title(key, "") or next((t for t in (await found_titles())["titles"] if t["key"] == key), None)
+    m = (t or {}).get("meta") or {}
+    if not m.get("id"):
+        return {"cast": [], "episodes": {}}
+    episodes = {}
+    if t["kind"] == "series" and season:
+        cast, episodes = await asyncio.gather(meta.cast(m["id"]), meta.episodes(m["id"], season, bool(m.get("on_air"))))
+    else:
+        cast = await meta.cast(m["id"])
+    return {"cast": cast, "episodes": episodes}
 
 
 more_checked: dict[str, float] = {}
@@ -2420,13 +2534,13 @@ PREFS = {
     "player_skin": ("cinema", "capsule", "classic"),
     "accent": ("gold", "red", "blue", "purple", "green", "pink"),
     "auto_dl": ("0", "1", "2", "3"),
-    "autoplay": bool, "intro": bool, "pip": bool, "kids_only": bool, "show_top10": bool, "show_foryou": bool, "show_new": bool,
+    "autoplay": bool, "intro": bool, "pip": bool, "hero_trailer": bool, "kids_only": bool, "show_top10": bool, "show_foryou": bool, "show_new": bool,
     "hide_tags": list,
 }
 
 
 def prefs_of(person: dict) -> dict:
-    return {"player_skin": "cinema", "accent": "gold", "autoplay": True, "intro": True, "pip": True, "auto_dl": "0", "kids_only": False,
+    return {"player_skin": "cinema", "accent": "gold", "autoplay": True, "intro": True, "pip": True, "hero_trailer": True, "auto_dl": "0", "kids_only": False,
             "show_top10": True, "show_foryou": True, "show_new": True, "hide_tags": [], **(person.get("prefs") or {})}
 
 
@@ -2571,6 +2685,63 @@ async def upcoming(request: Request):
     return {"titles": with_own_posters(out)}
 
 
+# ---------- what to watch tonight ----------
+@app.get("/api/tonight")
+async def tonight(request: Request, minutes: int = 0, kind: str = "", seed: int = 0):
+    """One suggestion after another, by the profile's taste and the time it has."""
+    me = state.person(request)
+    titles = visible_titles(me, await library_titles())
+    by_key = {t["key"]: t for t in titles}
+    picks = foryou.tonight(me, titles, max(0, min(minutes, 600)), kind if kind in ("movie", "series") else "", seed=seed)
+    want_posters([by_key[p["key"]] for p in picks])
+    name = lambda key: (by_key[key].get("meta") or {}).get("name") or by_key[key]["title"]
+    return {"picks": [{**p, "why": name(p["why"]) if p["why"] else None, "title": card(by_key[p["key"]])} for p in picks]}
+
+
+# ---------- the phone as a remote ----------
+remote = Remote()
+
+
+@app.get("/api/remote/screens")
+async def remote_screens():
+    return {"screens": remote.open_screens()}
+
+
+@app.get("/api/remote/next")
+async def remote_next(client: str, name: str = "", after: int = -1):
+    """Asked by the screen: what was pressed for it (waits for the next press)."""
+    return await remote.presses(client[:40], name, after)
+
+
+@app.post("/api/remote/showing")
+async def remote_showing(request: Request):
+    body = await request.json()
+    remote.showing(str(body["client"])[:40], str(body.get("name") or ""), body.get("state") or {})
+    return {}
+
+
+@app.post("/api/remote/leave")
+async def remote_leave(client: str):
+    remote.leave(client[:40])
+    return {}
+
+
+@app.post("/api/remote/press")
+async def remote_press(request: Request):
+    body = await request.json()
+    if not remote.press(str(body["screen"]), str(body.get("do") or ""), body.get("value")):
+        raise HTTPException(404)
+    return {}
+
+
+@app.get("/api/remote/watch")
+async def remote_watch(screen: str, since: int = 0):
+    view = await remote.watch(screen, since)
+    if not view:
+        raise HTTPException(404)
+    return view
+
+
 # ---------- watching together ----------
 # A room per shared viewing, with a four-digit code: what plays, where, and whether it plays.
 # Each device asks for the next change (waiting up to 25 seconds for one) and tells its own.
@@ -2699,6 +2870,22 @@ async def rate(request: Request):
     return {"ok": True, "vote": vote}
 
 
+def add_to_list(me: dict, item: dict) -> bool:
+    """Puts a title first in My List. False when it is already there."""
+    key = str(item["key"])
+    if any(m["key"] == key for m in me["mylist"]):
+        return False
+    title_name = str(item.get("title") or "")[:200]
+    me["mylist"].insert(0, {"key": key, "title": title_name, "poster": item.get("poster"), "thumb_id": item.get("thumb_id"),
+                            "query": str(item.get("query") or title_name)[:200]})
+    # What the show has now is not news; from here on, every new episode is.
+    title = library_title(key)
+    if title and title.get("kind") == "series":
+        me.setdefault("episodes_known", {})[key] = sorted(news.episodes_of(title))
+    state.save()
+    return True
+
+
 @app.post("/api/mylist")
 async def toggle_mylist(request: Request):
     body = await request.json()
@@ -2709,21 +2896,7 @@ async def toggle_mylist(request: Request):
         me["mylist"] = [m for m in me["mylist"] if m["key"] != key]
         added = False
     else:
-        me["mylist"].insert(
-            0,
-            {
-                "key": key,
-                "title": str(body.get("title") or "")[:200],
-                "poster": body.get("poster"),
-                "thumb_id": body.get("thumb_id"),
-                "query": str(body.get("query") or body.get("title") or "")[:200],
-            },
-        )
-        added = True
-        # What the show has now is not news; from here on, every new episode is.
-        title = library_title(key)
-        if title and title.get("kind") == "series":
-            me.setdefault("episodes_known", {})[key] = sorted(news.episodes_of(title))
+        added = add_to_list(me, {**body, "key": key})
     state.save()
     return {"added": added}
 

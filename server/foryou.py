@@ -7,6 +7,7 @@ often each feature appears in what it chose, newest choices counting a little mo
 from __future__ import annotations
 
 import math
+import random
 import time
 
 from .parse import compact
@@ -201,3 +202,55 @@ def last_watched(person: dict, by_key: dict) -> str | None:
         if p.get("key") in by_key and p["key"] not in no:
             return p["key"]
     return None
+
+
+def length(t: dict) -> float:
+    """How long one sitting of a title takes, in minutes: the movie, or a usual episode."""
+    if t.get("kind") == "movie":
+        lengths = [v.get("duration") for v in t.get("versions") or []][:1]
+    else:
+        lengths = [v.get("duration") for s in t.get("seasons") or [] for e in s["episodes"] for v in e["versions"][:1]]
+    lengths = sorted(x for x in lengths if x)
+    return lengths[len(lengths) // 2] / 60 if lengths else 0
+
+
+def tonight(person: dict, titles: list[dict], minutes: int = 0, kind: str = "", limit: int = 12, seed: int = 0) -> list[dict]:
+    """What to watch now, for this taste and this much free time (0: all evening), best first.
+    Each: {key, minutes, why (key of the title it resembles, or None), going (a show in the middle)}."""
+    by_key = {t["key"]: t for t in titles}
+    picks = chosen(person, by_key)
+    no = disliked(person)
+    progress = list((person.get("progress") or {}).values())
+    finished = {p.get("key") for p in progress if p.get("duration") and p.get("position", 0) >= p["duration"] * 0.95}
+    started = {p.get("key") for p in progress}
+    saved = {m.get("key") for m in person.get("mylist") or []}
+    rank = {k: i for i, k in enumerate(for_you(person, titles, limit=300))}
+    rng = random.Random(seed)
+    scored = []
+    for t in titles:
+        key = t["key"]
+        if key in no or (kind and t.get("kind") != kind):
+            continue
+        if t["kind"] == "movie" and key in started:
+            continue  # Seen, or waiting in "continue watching".
+        takes = length(t)
+        if not takes or (minutes and takes > minutes + 5):
+            continue
+        score = 1 - rank[key] / 300 if key in rank else 0.0
+        score += 0.45 * (key in saved)
+        going = t["kind"] == "series" and key in started
+        score += 0.35 * going
+        rating = (t.get("meta") or {}).get("rating")
+        score += (rating - 6) / 12 if isinstance(rating, (int, float)) and rating else 0
+        score += 0.15 * bool((t.get("meta") or {}).get("overview")) + 0.15 * bool((t.get("meta") or {}).get("backdrop"))
+        if minutes and t["kind"] == "movie":
+            score += 0.25 * min(1, takes / minutes)  # A movie that fills the time, not a short one.
+        scored.append((score + rng.random() * 0.3, t, takes, going))  # Another evening, another order.
+    scored.sort(key=lambda x: -x[0])
+    reasons = sorted((k for k in picks if k in started | saved or (person.get("rated") or {}).get(k, 0) > 0), key=lambda k: -picks[k])[:25]
+    out = []
+    for _, t, takes, going in scored[:limit]:
+        near = max(((similarity(by_key[k], t), k) for k in reasons if k != t["key"]), default=(0, None))
+        out.append({"key": t["key"], "minutes": round(takes), "going": going, "saved": t["key"] in saved,
+                    "why": near[1] if near[0] >= 1.0 else None})
+    return out

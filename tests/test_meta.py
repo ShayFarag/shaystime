@@ -109,3 +109,56 @@ def test_hebrew_search_without_tmdb_is_translated(tmp_path):
         await meta.close()
 
     asyncio.run(run())
+
+
+def test_logo_cast_and_episode_names(tmp_path):
+    import httpx
+
+    from server.meta import pick_logo
+
+    he = {"file_path": "/he.png", "iso_639_1": "he", "aspect_ratio": 2.5, "vote_average": 1}
+    en = {"file_path": "/en.png", "iso_639_1": "en", "aspect_ratio": 2.5, "vote_average": 9}
+    assert pick_logo([en, he])["url"].endswith("w500/he.png") and pick_logo([en, he])["he"]
+    assert pick_logo([en])["he"] is False
+    assert pick_logo([{**en, "file_path": "/x.svg"}, {**en, "iso_639_1": "fr"}]) is None
+
+    asked = []
+
+    def answer(request: httpx.Request):
+        path, lang = request.url.path, request.url.params.get("language")
+        asked.append((path, lang))
+        if path == "/3/tv/7/aggregate_credits":
+            return httpx.Response(200, json={"cast": [
+                {"name": "Second", "order": 1, "roles": [{"character": "B"}]},
+                {"name": "First", "order": 0, "roles": [{"character": "A"}], "profile_path": "/a.jpg"}]})
+        if path == "/3/tv/7/season/2":
+            he = lang == "he-IL"
+            return httpx.Response(200, json={"episodes": [
+                {"episode_number": 1, "name": "פרק 1" if he else "Pilot", "overview": "" if he else "It begins.", "still_path": "/s.jpg"},
+                {"episode_number": 2, "name": "השני" if he else "Second", "overview": "סיפור" if he else "Story"},
+                {"episode_number": 3, "name": "פרק 3" if he else "Episode 3", "overview": ""}]})
+        return httpx.Response(500)
+
+    async def run():
+        meta = Metadata(tmp_path / "m.json", "k" * 32)
+        await meta.http.aclose()
+        meta.http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+        async def fake_translate(text, to="iw"):
+            return "\n".join("עברית " + line for line in text.split("\n"))
+
+        meta.translate = fake_translate
+        cast = await meta.cast("tmdb:tv:7")
+        assert [(c["name"], c["role"]) for c in cast] == [("First", "A"), ("Second", "B")]
+        assert cast[0]["photo"].endswith("w185/a.jpg") and cast[1]["photo"] is None
+        assert meta.plays_somewhere("first") and not meta.plays_somewhere("nobody")
+        episodes = await meta.episodes("tmdb:tv:7", 2)
+        assert episodes["1"].pop("still").endswith("w780/s.jpg")
+        assert episodes == {"1": {"name": "עברית Pilot", "about": "עברית It begins."}, "2": {"name": "השני", "about": "סיפור", "still": None}}
+        before = len(asked)
+        await meta.cast("tmdb:tv:7"), await meta.episodes("tmdb:tv:7", 2)
+        assert len(asked) == before  # Remembered.
+        assert await meta.episodes("tmdb:tv:8", 1) == {} and "season|tmdb:tv:8|1" not in meta.cache  # An error is not.
+        await meta.close()
+
+    asyncio.run(run())

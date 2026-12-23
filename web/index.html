@@ -39,13 +39,14 @@
       <div class="suggest" id="suggest" role="listbox" hidden></div>
     </form>
     <nav class="tabs" aria-label="תפריט">
-      <a href="#/"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3 2 11.5h3V21h5.5v-6h3v6H19v-9.5h3z"/></svg><span>בית</span></a>
-      <a href="#/series"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5h18v12H3zm2 2v8h14V7zm3 12h8v2H8z"/></svg><span>סדרות</span></a>
-      <a href="#/movies"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 4h2l2 3h3L9 4h2l2 3h3l-2-3h2l2 3h3V20H3V4zm-1 5v9h18V9z"/></svg><span>סרטים</span></a>
-      <a href="#/channels"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.7 3.3 2.9 10.2c-1.2.5-1.2 1.2-.2 1.5l4.6 1.4 1.7 5.4c.2.6.4.8.8.8.4 0 .6-.2.9-.4l2.2-2.1 4.6 3.4c.8.5 1.4.2 1.6-.8l3-14c.3-1.2-.5-1.8-1.4-1.4zM8.6 13l9.3-5.9-7.4 7-.3 3.2z"/></svg><span>ערוצים</span></a>
-      <a href="#/mylist"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z"/></svg><span>הרשימה שלי</span></a>
-      <a href="#/downloads" id="navDownloads"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M11 3h2v10l3.5-3.5 1.4 1.4L12 16.8l-5.9-5.9 1.4-1.4L11 13zM4 19h16v2H4z"/></svg><span>הורדות</span><b id="dlCount" hidden></b></a>
+      <a href="#/"><svg class="t-home" viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M4 10.7 12 4l8 6.7V19a1.6 1.6 0 0 1-1.6 1.6H5.6A1.6 1.6 0 0 1 4 19z"/><path class="t-door" d="M9.6 20.5v-5.7h4.8v5.7"/></svg><span>בית</span></a>
+      <a href="#/series"><svg class="t-tv" viewBox="0 0 24 24" aria-hidden="true"><rect class="f" x="3.5" y="7.2" width="17" height="12.3" rx="2.6"/><path class="t-antenna" d="m8.4 3.6 3.6 3.6 3.6-3.6"/></svg><span>סדרות</span></a>
+      <a href="#/movies"><svg class="t-film" viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M3.6 10.4h16.8v8a2 2 0 0 1-2 2H5.6a2 2 0 0 1-2-2z"/><g class="t-clap"><path d="m3.6 10.4-.7-3.2L19.3 3.7l.7 3.2z"/><path d="m8 6.1 2.2 2.9M13.2 5l2.2 2.9"/></g></svg><span>סרטים</span></a>
+      <a href="#/channels"><svg class="t-plane" viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M20.6 3.9 3.4 10.7l6 2.5 2.5 6.4z"/><path d="M9.4 13.2 20.6 3.9"/></svg><span>ערוצים</span></a>
+      <a href="#/mylist"><svg class="t-list" viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M7 3.8h10a1.4 1.4 0 0 1 1.4 1.4v15L12 15.9l-6.4 4.3v-15A1.4 1.4 0 0 1 7 3.8z"/></svg><span>הרשימה שלי</span></a>
+      <a href="#/downloads" id="navDownloads"><svg class="t-down" viewBox="0 0 24 24" aria-hidden="true"><path class="t-arrow" d="M12 3.8v11M7.4 10.4l4.6 4.5 4.6-4.5"/><path class="f" d="M4 16.2v2.2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2.2"/></svg><span>הורדות</span><b id="dlCount" hidden></b></a>
     </nav>
+    <a class="settings-link remote-link" id="remoteButton" href="#/remote" aria-label="שלט לטלוויזיה" title="שלט לטלוויזיה" hidden><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="7.5" y="2.8" width="9" height="18.4" rx="3.2"/><circle cx="12" cy="8" r="2"/><path d="M10.6 13h.01M13.4 13h.01M10.6 16.4h.01M13.4 16.4h.01"/></g></svg></a>
     <a class="settings-link" href="#/settings" aria-label="הגדרות" title="הגדרות"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.5 7.5 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.5 7.5 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.5 7.5 0 0 0 1.7 1l.3 2.6h4l.4-2.6a7.5 7.5 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg></a>
     <button class="profile-button" id="profileButton" aria-label="בחירת פרופיל"></button>
   </header>
@@ -86,6 +87,7 @@
       <div class="pi-note" id="introNote"></div>
     </div>
     <div class="player-tv-bg" id="playerTvBg" hidden></div>
+    <div class="pause-info" id="pauseInfo" hidden></div>
     <div class="player-ui" id="playerUi">
       <div class="player-bar">
         <button class="p-round" id="playerBack" aria-label="חזרה"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8.6 4.6 7.2 6l6 6-6 6 1.4 1.4 7.4-7.4z"/></svg></button>
@@ -126,10 +128,10 @@
       <button class="btn ptv-back" id="ptvBack">📱 החזרה לטלפון</button>
     </div>
     <div class="up-next" id="upNext" hidden>
-      <img class="up-next-thumb" id="upNextThumb" alt="" hidden>
-      <div class="up-next-text"><small>הפרק הבא</small><b id="upNextName"></b></div>
-      <button class="btn primary up-next-go" id="upNextGo"><span class="up-next-fill" id="upNextFill"></span><span>▶ נגן</span></button>
-      <button class="p-round small" id="upNextClose" aria-label="הסתר">✕</button>
+      <div class="up-next-pic"><img class="up-next-thumb" id="upNextThumb" alt="" hidden>
+        <button class="up-next-go" id="upNextGo" aria-label="לפרק הבא עכשיו"><svg class="up-next-ring" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="28"/><circle class="up-next-fill" id="upNextFill" cx="32" cy="32" r="28" pathLength="100"/></svg><svg class="up-next-play" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg></button>
+        <button class="p-round small" id="upNextClose" aria-label="הסתר">✕</button></div>
+      <div class="up-next-text"><small id="upNextCount">הפרק הבא</small><b id="upNextName"></b><p id="upNextAbout" hidden></p></div>
     </div>
     <div class="player-error" id="playerError" hidden>
       <p id="errText"></p>

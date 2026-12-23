@@ -1,5 +1,6 @@
 import time
 
+from server import foryou
 from server.foryou import for_you, like, last_watched
 
 
@@ -90,3 +91,20 @@ def test_thumbs_up_and_down():
     assert "thor" not in for_you(watched, LIB)
     watched["rated"]["iron man"] = -1
     assert last_watched(watched, {x["key"]: x for x in LIB}) is None
+
+
+def test_tonight_fits_the_time_and_the_taste():
+    movie = lambda key, minutes, genre, **more: {"key": key, "title": key, "kind": "movie", "tags": [], "versions": [{"id": key, "duration": minutes * 60}],
+                                                 "meta": {"id": key, "name": key, "genres": [genre], "lang": "fr", "rating": 7}, **more}
+    show = lambda key, minutes: {"key": key, "title": key, "kind": "series", "tags": [], "meta": {"id": key, "genres": ["comedy"], "lang": "fr"},
+                                 "seasons": [{"season": 1, "episodes": [{"episode": n, "versions": [{"id": f"{key}{n}", "duration": minutes * 60}]} for n in (1, 2, 3)]}]}
+    titles = [movie("seen", 100, "horror"), movie("alike", 105, "horror"), movie("long", 190, "horror"), movie("no", 100, "horror"), show("short", 22), show("hour", 58),
+              {"key": "unknown", "title": "unknown", "kind": "movie", "tags": [], "meta": None, "versions": [{"id": "u", "duration": None}]}]
+    person = {"progress": {"seen": {"key": "seen", "position": 6000, "duration": 6000, "updated": 1e10}}, "rated": {"no": -1}}
+    keys = lambda minutes, kind="": [p["key"] for p in foryou.tonight(person, titles, minutes, kind, seed=1)]
+    assert keys(30) == ["short"]
+    assert set(keys(120)) == {"alike", "short", "hour"} and keys(120)[0] == "alike"
+    assert "long" in keys(0) and "seen" not in keys(0) and "unknown" not in keys(0)
+    assert keys(120, "series") and "alike" not in keys(120, "series")
+    top = foryou.tonight(person, titles, 120, "movie")[0]
+    assert top["minutes"] == 105 and top["why"] == "seen"
