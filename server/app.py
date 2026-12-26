@@ -1215,9 +1215,9 @@ async def shelves():
 
 
 @app.get("/api/marvel")
-async def marvel(order: str = "story"):
+async def marvel(request: Request, order: str = "story"):
     """The Marvel movies and shows in watching order, with the ones the library has."""
-    titles = await library_titles()
+    titles = visible_titles(state.person(request), await library_titles())
     entries = categories.marvel_order(titles, order)
     by_key = library_cache["by_key"]
     have = [by_key[e["key"]] for e in entries if e["key"]]

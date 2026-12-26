@@ -716,7 +716,7 @@ async function showHome() {
   if (browse.shelves) shelfCache = browse.shelves;
   browse.rows.forEach((row, i) => {
     const titles = row.keys.map((k) => byKey[k]).filter(Boolean);
-    const heading = row.more ? `<a href="${row.more}">${esc(row.name)} ›</a>` : esc(row.name);
+    const heading = rowHeading(row);
     const cards = row.inbox
       ? titles.map((t) => inboxCard(t, row.from[t.key]))
       : row.news
@@ -781,6 +781,13 @@ async function showMyList() {
     : emptyHtml("list", "הרשימה שלך ריקה", "לחצו על <b>＋</b> בפינת כל סרט או סדרה, והם יחכו לכם כאן.", goTo("#/movies", "לבחור סרט") + `<a class="btn" href="#/series">לבחור סדרה</a>`);
 }
 
+/* The way to the Marvel watching order: from the movies and series pages, the Marvel shelf and
+   row, a Marvel title and a search for Marvel. */
+const marvelLink = (cls = "chip") => (prefs.kids_only ? "" : `<a class="${cls} marvel-link" href="#/c/marvel-order">מארוול: סדר הצפייה ›</a>`);
+const rowHeading = (row) => (row.more ? `<a href="${row.more}">${esc(row.name)} ›</a>${row.more === "#/c/marvel" ? ` ${marvelLink()}` : ""}` : esc(row.name));
+
+const marvelSearch = (query) => (/מארוול|מארבל|marvel|\bmcu\b/i.test(query) ? `<p>${marvelLink()}</p>` : "");
+
 let kindObserver = null;
 /* The series page and the movies page: a few big pictures, then rows (new, series of movies,
    best rated, every kind of story and studio), like a streaming service. All of them: at the end. */
@@ -800,11 +807,11 @@ async function showKind(kind) {
   }
   const heroes = page.heroes.map((k) => byKey[k]).filter(Boolean);
   let html = heroes.length > 1 ? carouselHtml(heroes) : heroes.length ? heroHtml(heroes[0]) : "";
-  html += `<div class="kind-head"><h1>${name}</h1><a class="chip" href="${all}">כל ה${name} (${page.total}) ›</a></div>`;
+  html += `<div class="kind-head"><h1>${name}</h1><a class="chip" href="${all}">כל ה${name} (${page.total}) ›</a><a class="chip" href="#/shelves">קטגוריות ›</a>${marvelLink()}</div>`;
   for (const row of page.rows) {
     const titles = row.keys.map((k) => byKey[k]).filter(Boolean);
     if (!titles.length) continue;
-    const heading = row.more ? `<a href="${row.more}">${esc(row.name)} ›</a>` : esc(row.name);
+    const heading = rowHeading(row);
     const cards = row.label
       ? titles.map((t) => newsCard(t, row.label[t.key], ["סדרת סרטים"]))
       : row.top
@@ -908,7 +915,7 @@ async function showList({ name, hash, params, empty, filters = false }) {
         .map(([k, label]) => `<button class="chip${k === kind ? " on" : ""}" data-list-kind="${k}">${label}</button>`)
         .join("")}</div>`
     : "";
-  main.innerHTML = `${reading}<section class="section page"><h2>${esc(name)} (<span id="listTotal">${first.total}</span>)</h2>${filterButtons}
+  main.innerHTML = `${reading}<section class="section page"><h2>${esc(name)} (<span id="listTotal">${first.total}</span>)</h2>${hash === "#/c/marvel" ? `<p>${marvelLink()}</p>` : ""}${filterButtons}
     <div class="grid" id="kindGrid">${first.titles.map(titleCard).join("")}</div><div id="kindMore" class="more-marker"></div></section>`;
   let offset = first.titles.length;
   let total = first.total;
@@ -944,6 +951,7 @@ async function showList({ name, hash, params, empty, filters = false }) {
 function tagChips(t) {
   const names = Object.fromEntries(shelfCache.map((x) => [x.id, x.name]));
   const links = (t.tags || []).filter((id) => names[id]).map((id) => `<a class="tag-chip" href="#/c/${esc(id)}">${esc(names[id])}</a>`);
+  if ((t.tags || []).includes("marvel")) links.push(marvelLink("tag-chip"));
   return links.length ? `<div class="tag-chips">${links.join("")}</div>` : "";
 }
 
@@ -2426,7 +2434,7 @@ async function showSearch(query, openKey) {
   if (!titles.length) {
     main.innerHTML = current.more
       ? `<div class="spinner"></div><p class="empty" style="padding-top:0">עוד מחפש בספרייה של שי…</p>`
-      : `<div class="empty"><svg class="empty-art" viewBox="0 0 160 110" aria-hidden="true">${ARTS.search}</svg><h2>לא נמצאו סרטונים</h2>${maybeHtml(current.maybe)}<p>נסו שם אחר, באנגלית או בעברית.</p>
+      : `<div class="empty"><svg class="empty-art" viewBox="0 0 160 110" aria-hidden="true">${ARTS.search}</svg><h2>לא נמצאו סרטונים</h2>${maybeHtml(current.maybe)}${marvelSearch(query)}<p>נסו שם אחר, באנגלית או בעברית.</p>
         <p class="small">אם זה חדש ועוד לא עלה לטלגרם, נחפש בשבילך שוב כל שעתיים ונודיע כשזה יגיע.</p>${wantButton(query)}</div>`;
     if (current.more) addBotResults(query);
     return;
@@ -2434,7 +2442,7 @@ async function showSearch(query, openKey) {
   const shown = person ? titles.filter((t) => !person.have.some((h) => h.key === t.key)) : titles;
   main.innerHTML = `${person ? personHtml(person, query) : heroHtml(titles[0])}
     ${shown.length ? `<section class="section search-results"><h2>תוצאות עבור: <bdi>${esc(query)}</bdi> (<span id="resultCount">${shown.length}</span>)</h2>
-      ${filtersHtml(shown, current.tag_names || {})}
+      ${marvelSearch(query)}${filtersHtml(shown, current.tag_names || {})}
       <div class="grid" id="resultGrid">${shown.map(titleCard).join("")}</div>
       <p class="want-line small">לא מה שחיפשת? ${wantButton(query, true)}</p>
     </section>` : ""}`;

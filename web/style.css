@@ -1309,8 +1309,8 @@ main.page-in > * { animation: page-in .6s cubic-bezier(.25, .1, .25, 1) both; }
 .pick-bar .btn:disabled { opacity: .45; }
 
 /* The series and movies pages */
-.kind-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 4vw 0; }
-.kind-head h1 { margin: 0; font-size: 1.7rem; }
+.kind-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 18px 4vw 0; }
+.kind-head h1 { margin: 0; margin-inline-end: auto; font-size: 1.7rem; }
 .kind-all { display: block; text-align: center; margin: 8px auto 20px; max-width: 360px; }
 
 /* The side tab for picking titles: a small arrow on the screen's left edge, opening into the button. */
@@ -1813,3 +1813,6 @@ body:has(.tonight) .pick-tab { display: none; }
 .missing-line.quiet > div { gap: 4px 12px; } .missing-line .link-button { min-height: 40px; padding: 6px 0; }
 .missing-busy { color: var(--accent-2); }
 #completeCard summary { cursor: pointer; padding: 10px 0; font-weight: 600; }
+
+.marvel-link { border-color: #c8102e; }
+h2 .marvel-link { vertical-align: middle; }
