@@ -952,6 +952,8 @@ function tagChips(t) {
   const names = Object.fromEntries(shelfCache.map((x) => [x.id, x.name]));
   const links = (t.tags || []).filter((id) => names[id]).map((id) => `<a class="tag-chip" href="#/c/${esc(id)}">${esc(names[id])}</a>`);
   if ((t.tags || []).includes("marvel")) links.push(marvelLink("tag-chip"));
+  const saga = t.kind === "movie" && !prefs.kids_only && t.meta?.collection;
+  if (saga && /^\d+$/.test(saga.id)) links.push(`<a class="tag-chip saga-link" href="#/saga/${saga.id}">${esc((saga.name || "כל הסדרה").replace(/\s*[-–]?\s*(אוסף|collection)$/i, ""))}: כל הסרטים לפי הסדר ›</a>`);
   return links.length ? `<div class="tag-chips">${links.join("")}</div>` : "";
 }
 
@@ -1039,6 +1041,132 @@ async function showMarvel() {
   };
   await render();
 }
+/* ---------- every movie of one series of movies ---------- */
+
+// Words that may ask for a list ("סדרת הסרטים של…", "all … movies"); the Mac decides.
+const LIST_WORDS = /סרטי|סרטים|סדר|רשימ|אוסף|טרילוג|סאג|איך |^כל |\b(all|every|movies|films|order|collection|saga|franchise|trilogy)\b/i;
+const sagaAnswers = new Map(); // What each search leads to, asked once.
+function askSaga(query) {
+  if (prefs.kids_only) return Promise.resolve(null);
+  const known = sagaAnswers.get(query);
+  if (known) return known;
+  const asked = api(`/api/saga/ask?q=${encodeURIComponent(query)}`).catch(() => null);
+  sagaAnswers.set(query, asked);
+  setTimeout(() => sagaAnswers.delete(query), 60000);
+  return asked;
+}
+const sagaCount = (n) => (n === 1 ? "סרט אחד" : `${n} סרטים`);
+
+// Above the results of a search for one of its movies, or for its name.
+function sagaBanner(r) {
+  if (!r?.saga) return "";
+  const s = r.saga;
+  const have = s.parts.filter((p) => p.key).length;
+  const pics = s.parts.filter((p) => p.poster).slice(0, 3);
+  return `<a class="saga-banner" href="#/saga/${s.id}"><span class="saga-pics" aria-hidden="true">${pics.map((p) => `<img src="${esc(p.poster)}" alt="">`).join("")}</span>
+    <span class="saga-text"><b>כל הסרטים של ${esc(s.name)}, לפי הסדר</b><small>${sagaCount(s.parts.length)} · ${have} אצלך בספרייה</small></span><span aria-hidden="true">›</span></a>`;
+}
+
+async function showSaga(id) {
+  const hash = location.hash;
+  $("#searchInput").value = "";
+  document.title = "סדרת סרטים · Shay's Time";
+  main.innerHTML = `<div class="spinner"></div>`;
+  let saga;
+  try {
+    saga = await api(`/api/saga/${encodeURIComponent(id)}`);
+  } catch (error) {
+    if (location.hash !== hash || error.message === "pin") return;
+    if (error.message !== "HTTP 404") throw error;
+    main.innerHTML = `<div class="empty"><h2>הרשימה לא נמצאה</h2><p><a href="#/movies"><u>לדף הסרטים</u></a></p></div>`;
+    return;
+  }
+  if (location.hash === hash) renderSaga(saga, hash);
+}
+
+// The list itself: on its own page, or as the answer to a search that asked for it.
+function renderSaga(saga, hash, asked = null) {
+  let order = saga.story ? localStorage.getItem("sagaOrder") || "release" : "release";
+  let shown = "";
+  document.title = `${saga.name} · Shay's Time`;
+  const draw = () => {
+    current = { query: "", titles: saga.titles };
+    const byKey = Object.fromEntries(saga.titles.map((t) => [t.key, t]));
+    const parts = [...saga.parts];
+    if (order === "story") parts.sort((a, b) => a.story - b.story);
+    const out = parts.filter((p) => p.out || p.key);
+    const missing = out.filter((p) => !p.key);
+    const job = saga.job;
+    const none = new Set(job?.none || []);
+    let status = "";
+    if (job?.running) status = `<p class="saga-status" role="status"><span class="dot"></span>${job.now ? `מחפש את <bdi>${esc(job.now)}</bdi> (${Math.min(job.done + 1, job.total)} מתוך ${job.total})` : "מתחיל לחפש"}. אפשר להמשיך לגלוש, החיפוש ממשיך לבד.</p>`;
+    else if (job?.stopped) status = `<p class="saga-status">החיפוש נעצר באמצע, כי טלגרם ביקש להמתין או שאין חיבור. נסו שוב עוד כמה דקות.</p>`;
+    else if (job && job.total) status = `<p class="saga-status">✓ החיפוש הסתיים: ${job.found ? `נמצאו ${sagaCount(job.found)}` : "לא נמצאו סרטים חדשים"}.</p>`;
+    const html = `<section class="section page saga-page">
+      <h2>${esc(saga.name)}: כל הסרטים לפי הסדר</h2>
+      <p class="small">${out.length - missing.length} מתוך ${out.length} נמצאים בספרייה שלך.${missing.length ? " מה שחסר אפשר לחפש בלחיצה." : " יש לך את כולם 🎉"}</p>
+      ${saga.story ? `<div class="chips list-filter">
+        <button type="button" class="chip${order === "release" ? " on" : ""}" data-saga-order="release">לפי סדר היציאה</button>
+        <button type="button" class="chip${order === "story" ? " on" : ""}" data-saga-order="story">לפי הסיפור (כרונולוגי)</button></div>` : ""}
+      ${missing.length && !job?.running ? `<button type="button" class="btn primary" data-saga-search>${missing.length === 1 ? "לחפש את הסרט שחסר" : `לחפש את כל ${missing.length} הסרטים שחסרים`}</button>` : ""}
+      ${status}
+      <ol class="watch-order">${parts.map((p, i) => {
+        const t = p.key && byKey[p.key];
+        const about = `סרט${p.year ? ` · ${p.year}` : ""}${p.extra ? " · סרט צד" : ""}${p.en && p.en !== p.name ? ` · <span dir="ltr">${esc(p.en)}</span>` : ""}`;
+        const poster = (t && posterOf(t)) || p.poster;
+        const inside = (state, note = "") => `<span class="wo-num">${i + 1}</span>
+          ${poster ? `<img class="wo-poster" src="${esc(poster)}" alt="" loading="lazy">` : `<span class="wo-poster blank">?</span>`}
+          <span class="wo-text"><b dir="auto">${esc(p.name)}</b><span class="small">${about}${note}</span></span><span class="wo-state">${state}</span>`;
+        if (t) return `<li class="wo-item has" data-open="${esc(t.key)}" tabindex="0">${inside("▶")}</li>`;
+        if (!p.out) return `<li class="wo-item missing soon">${inside("", " · עוד לא יצא")}</li>`;
+        if (none.has(p.id)) return `<li class="wo-item not-found">${inside(wantButton(p.name, true), " · לא נמצא בטלגרם")}</li>`;
+        return `<li class="wo-item missing" data-search="${esc(p.name)}" tabindex="0">${inside("חיפוש ›", " · לא בספרייה")}</li>`;
+      }).join("")}</ol>
+      ${asked?.others?.length ? `<h3 class="person-sub">התכוונת לסדרה אחרת?</h3><div class="chips">${asked.others.map((o) => `<a class="chip" href="#/saga/${o.id}">${esc(o.name)} (${o.count}) ›</a>`).join("")}</div>` : ""}
+      ${asked ? `<p class="want-line small"><a href="#/search/${encodeURIComponent(asked.name)}"><u>לתוצאות החיפוש הרגיל של "${esc(asked.name)}"</u></a></p>` : ""}
+    </section>`;
+    if (html === shown) return;
+    shown = html;
+    main.innerHTML = html;
+    main.querySelectorAll("[data-saga-order]").forEach((b) => (b.onclick = () => {
+      order = b.dataset.sagaOrder;
+      localStorage.setItem("sagaOrder", order);
+      draw();
+    }));
+    const search = main.querySelector("[data-saga-search]");
+    if (search) search.onclick = async () => {
+      search.disabled = true;
+      try {
+        saga = await api(`/api/saga/${saga.id}/search`, { method: "POST" });
+      } catch (_) {
+        search.disabled = false;
+        return toast("אין חיבור לטלגרם כרגע. נסו שוב עוד מעט.", "error");
+      }
+      if (location.hash !== hash) return;
+      draw();
+      follow();
+    };
+  };
+  const here = () => location.hash === hash && main.querySelector(".saga-page");
+  let following = false;
+  const follow = async () => {
+    if (following) return;
+    following = true;
+    while (saga.job?.running && here()) {
+      await new Promise((done) => setTimeout(done, 2500));
+      if (!here()) break;
+      const now = await api(`/api/saga/${saga.id}`).catch(() => null);
+      if (!now || !here()) continue;
+      saga = now;
+      if ($("#titleModal").hidden && $("#player").hidden) draw();
+    }
+    following = false;
+    if (here() && $("#titleModal").hidden && $("#player").hidden) draw();
+  };
+  draw();
+  if (saga.job?.running) follow();
+}
+
 /* Settings: the TMDB key, pasted here instead of in a file. */
 /* ---------- each profile's own settings ---------- */
 
@@ -2414,12 +2542,29 @@ async function showSearch(query, openKey) {
   document.title = `${query} · Shay's Time`;
   if (document.activeElement !== $("#searchInput")) $("#searchInput").value = ""; // The page says what was searched.
   if (current.query !== query) {
-    main.innerHTML = `<p class="searching"><span class="dot"></span>מחפש בספרייה של שי…</p>${skeleton("grid")}`;
     const page = location.hash;
+    main.innerHTML = `<p class="searching"><span class="dot"></span>מחפש בספרייה של שי…</p>${skeleton("grid")}`;
+    if (LIST_WORDS.test(query)) {
+      const asked = await askSaga(query);
+      if (location.hash !== page) return;
+      if (asked?.marvel) return location.replace("#/c/marvel-order");
+      if (asked?.how && asked.saga) return renderSaga(asked.saga, page, asked);
+      // "הסרטים של טום הנקס": no such list, so only the name is searched.
+      if (asked?.how === "list" && asked.name && asked.name !== query) return location.replace(`#/search/${encodeURIComponent(asked.name)}`);
+    }
+    const saga = askSaga(query);
     try {
       const found = await api(`/api/search?q=${encodeURIComponent(query)}`);
+      // The banner comes with the results, unless it is slow.
+      found.saga = await Promise.race([saga, new Promise((done) => setTimeout(done, 700))]);
       if (location.hash !== page) return; // Moved to another page meanwhile.
       current = found;
+      if (!found.saga) saga.then((late) => {
+        const slot = main.querySelector("#sagaSlot");
+        if (!late?.saga || current.query !== query) return;
+        current.saga = late;
+        if (slot) slot.innerHTML = sagaBanner(late);
+      });
     } catch (error) {
       if (location.hash !== page) return;
       if (error.message === "HTTP 503") {
@@ -2441,7 +2586,7 @@ async function showSearch(query, openKey) {
   if (!titles.length) {
     main.innerHTML = current.more
       ? `<div class="spinner"></div><p class="empty" style="padding-top:0">עוד מחפש בספרייה של שי…</p>`
-      : `<div class="empty"><svg class="empty-art" viewBox="0 0 160 110" aria-hidden="true">${ARTS.search}</svg><h2>לא נמצאו סרטונים</h2>${maybeHtml(current.maybe)}${marvelSearch(query)}<p>נסו שם אחר, באנגלית או בעברית.</p>
+      : `<div class="empty"><svg class="empty-art" viewBox="0 0 160 110" aria-hidden="true">${ARTS.search}</svg><h2>לא נמצאו סרטונים</h2>${maybeHtml(current.maybe)}${marvelSearch(query)}<div id="sagaSlot">${sagaBanner(current.saga)}</div><p>נסו שם אחר, באנגלית או בעברית.</p>
         <p class="small">אם זה חדש ועוד לא עלה לטלגרם, נחפש בשבילך שוב כל שעתיים ונודיע כשזה יגיע.</p>${wantButton(query)}</div>`;
     if (current.more) addBotResults(query);
     return;
@@ -2449,7 +2594,7 @@ async function showSearch(query, openKey) {
   const shown = person ? titles.filter((t) => !person.have.some((h) => h.key === t.key)) : titles;
   main.innerHTML = `${person ? personHtml(person, query) : heroHtml(titles[0])}
     ${shown.length ? `<section class="section search-results"><h2>תוצאות עבור: <bdi>${esc(query)}</bdi> (<span id="resultCount">${shown.length}</span>)</h2>
-      ${marvelSearch(query)}${filtersHtml(shown, current.tag_names || {})}
+      ${marvelSearch(query)}<div id="sagaSlot">${sagaBanner(current.saga)}</div>${filtersHtml(shown, current.tag_names || {})}
       <div class="grid" id="resultGrid">${shown.map(titleCard).join("")}</div>
       <p class="want-line small">לא מה שחיפשת? ${wantButton(query, true)}</p>
     </section>` : ""}`;
@@ -2575,7 +2720,7 @@ async function addBotResults(query) {
   const openKey = $("#titleModal").hidden ? null : $("#titleModal").dataset.key;
   const openSeason = openKey && $("#seasonSelect") ? Number($("#seasonSelect").value) : undefined;
   const openScroll = $("#titleModal").scrollTop;
-  current = { ...answer, more: false };
+  current = { ...answer, more: false, saga: current.saga };
   if (!$("#player").hidden) return; // Playing: the new results are there when the player closes.
   await showSearch(query);
   if (openKey) {
@@ -5078,6 +5223,7 @@ function route(event) {
   else if (hash === "#/channels") showChannels().catch(failed);
   else if (hash.startsWith("#/together/")) showTogetherJoin(hash.slice(11)).catch(failed);
   else if (hash.startsWith("#/ch/")) showChannel(decodeURIComponent(hash.slice(5))).catch(failed);
+  else if (hash.startsWith("#/saga/")) showSaga(hash.slice(7)).catch(failed);
   else if (hash === "#/c/marvel-order") showMarvel().catch(failed);
   else if (hash.startsWith("#/t/")) {
     // From a notification: the home page with the show open on it.

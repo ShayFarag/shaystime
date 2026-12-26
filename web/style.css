@@ -1817,3 +1817,20 @@ body:has(.tonight) .pick-tab { display: none; }
 
 .marvel-link { border-color: #c8102e; }
 h2 .marvel-link { vertical-align: middle; }
+
+/* A series of movies: the list, and the way to it from a search. */
+.saga-banner { display: flex; align-items: center; gap: 14px; max-width: 760px; margin: 10px 0 18px; padding: 10px 14px; border-radius: 14px; background: var(--panel-2); border: 1px solid rgba(255,255,255,.1); }
+.saga-banner:hover, .saga-banner:focus-visible { background: #2a2a36; }
+.saga-pics { display: flex; flex: none; }
+.saga-pics img { width: 40px; height: 60px; object-fit: cover; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.6); background: #1c1c24; }
+.saga-pics img + img { margin-inline-start: -20px; }
+.saga-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.saga-text small { color: var(--muted); }
+.saga-page > .btn { margin: 4px 0 14px; }
+.saga-status { color: var(--muted); margin: 0 0 14px; }
+.saga-status .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); margin-inline-end: 8px; animation: pulse 1.2s ease-in-out infinite; }
+.wo-item.soon, .wo-item.not-found { cursor: default; }
+.wo-item.not-found .wo-text { opacity: .7; }
+.wo-item.not-found { flex-wrap: wrap; }
+.wo-item.not-found .wo-text { min-width: 55%; }
+.saga-page .person-sub { margin-top: 26px; }

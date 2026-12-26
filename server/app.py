@@ -47,6 +47,8 @@ from .parse import compact, title_key
 from .tg import Telegram
 from .mybot import BotError, MyBot
 from .remote import Remote
+from . import sagas as sagas_module
+from .sagas import Hunt, Sagas, with_library
 from .wanted import Wanted
 from .warm import Warm
 
@@ -1223,6 +1225,105 @@ async def marvel(request: Request, order: str = "story"):
     have = [by_key[e["key"]] for e in entries if e["key"]]
     want_posters(have)
     return {"entries": entries, "titles": [card(t) for t in have]}
+
+
+sagas = Sagas(meta)
+
+
+async def look_for_part(part: dict) -> bool:
+    """Search for one movie of a list, by its Hebrew and its English name."""
+    if not telegram or not telegram.connected():
+        raise ConnectionError("Telegram is away")
+    query = part["name"]
+    names = [part["en"]] if part["en"] and part["en"].lower() != query.lower() else []
+    videos = await search_chats(query, names)
+    asked_bots = bool(telegram.bots)
+    for q in [query, *names] if telegram.bots else []:
+        try:
+            videos = unique(videos + await telegram.bots.search(q))
+        except Exception as error:
+            asked_bots = False
+            print(f"The search bots did not answer for {q!r}: {error!r}")
+    found.put(query, videos, bots=asked_bots)
+    titles = await titles_for(query, videos, names)
+    return bool(with_library({"parts": [part]}, titles)[0]["key"])
+
+
+hunt = Hunt(lambda part: look_for_part(part), lambda: getattr(telegram, "asked_to_wait", 0))
+
+
+async def saga_page(saga: dict) -> dict:
+    """A list with what of it is here, if any."""
+    everything = with_own_posters((await library_titles()) + (await found_titles())["titles"])
+    parts = with_library(saga, everything)
+    keys = {p["key"] for p in parts if p["key"]}
+    titles = list({t["key"]: card(t) for t in reversed(everything) if t["key"] in keys}.values())
+    return {**{k: saga[k] for k in ("id", "name", "en", "story")}, "parts": parts, "titles": titles, "job": hunt.public(saga["id"])}
+
+
+@app.get("/api/saga/ask")
+async def saga_ask(request: Request, q: str):
+    """The list of movies a search asks for ("סדרת הסרטים של מהיר ועצבני"). how: "list" when a list
+    was clearly asked for, "maybe" when it could be a name too, "" when only a name was typed."""
+    me = state.person(request)
+    name, how = sagas_module.read(q)
+    if not name or prefs_of(me)["kids_only"]:
+        return {"name": name, "how": how, "saga": None}
+    if how and sagas_module.is_marvel(name):
+        return {"name": name, "how": how, "marvel": True, "saga": None}
+
+    async def look():
+        # "סדר הצפייה בהארי פוטר": the first letter may be "in" and not part of the name.
+        for n in [name] + ([name[1:]] if how == "list" and name[0] == "ב" and len(name) > 3 else []):
+            lists = await sagas.find(n, await other_names(n), sure=how == "list")
+            if lists:
+                return lists
+        return []
+
+    try:  # Goes on by itself when it is slow, so the next time it is known.
+        lists = await asyncio.wait_for(asyncio.shield(asyncio.ensure_future(look())), 9 if how else 4)
+    except Exception as error:
+        print(f"[saga] {q!r}: {error!r}")
+        return {"name": name, "how": how, "saga": None}
+    if not lists:
+        return {"name": name, "how": how, "saga": None}
+    if how:
+        me["recent"] = [q.strip()] + [r for r in me["recent"] if r.lower() != q.strip().lower()][:19]
+        state.save()
+    return {"name": name, "how": how, "saga": await saga_page(lists[0]),
+            "others": [{"id": s["id"], "name": s["name"], "count": len(s["parts"])} for s in lists[1:]]}
+
+
+async def saga_of(me: dict, ident: int) -> dict:
+    if prefs_of(me)["kids_only"]:
+        raise HTTPException(404)
+    try:
+        saga = await sagas.saga(ident)
+    except Exception as error:
+        print(f"[saga] {ident}: {error!r}")
+        raise HTTPException(502)
+    if not saga:
+        raise HTTPException(404)
+    return saga
+
+
+@app.get("/api/saga/{ident}")
+async def get_saga(request: Request, ident: int):
+    me = state.person(request)
+    return await saga_page(await saga_of(me, ident))
+
+
+@app.post("/api/saga/{ident}/search")
+async def search_saga(request: Request, ident: int):
+    """Search Telegram for every movie of the list that is not here."""
+    me = state.person(request)
+    saga = await saga_of(me, ident)
+    if not telegram or not telegram.connected():
+        return JSONResponse({"error": "offline"}, status_code=503)
+    missing = [p for p in (await saga_page(saga))["parts"] if p["out"] and not p["key"]]
+    if missing:
+        hunt.start(saga, missing)
+    return await saga_page(saga)
 
 
 @app.get("/api/title")
