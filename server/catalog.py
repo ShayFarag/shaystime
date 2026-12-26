@@ -115,6 +115,10 @@ class Catalog:
                 found.append(video)
         return found
 
+    def matching_hidden(self, queries: list[str]) -> list[dict]:
+        """The videos people hid that a search would otherwise have found."""
+        return [self.videos[id] for id in list(self.hidden) if id in self.videos and any(relevant(q, self.videos[id]) for q in queries)]
+
     def _save_chat(self, peer: str):
         chat = self.chats[peer]
         self.db.execute(

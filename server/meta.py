@@ -663,7 +663,9 @@ class Metadata:
             return await self._tmdb(title, kind, None)
         if not results:
             return None
-        item = results[0]
+        return await self._tmdb_row(path, results[0])
+
+    async def _tmdb_row(self, path: str, item: dict) -> dict:
         date = item.get("first_air_date") or item.get("release_date") or ""
         overview = item.get("overview")
         if not overview:
@@ -681,12 +683,127 @@ class Metadata:
             "rating": round(item["vote_average"], 1) if item.get("vote_average") else None,
         }
 
+    # ---------- a title that was taken for another ----------
+    async def candidates(self, query: str, kind: str) -> list[dict]:
+        """The movies or shows of that name, for a person to say which one it is:
+        [{id, name, original, year, poster}]. Raises when nobody could be asked."""
+        words = " ".join(query.split())[:120]
+        year = next(iter(re.findall(r"\b(?:19|20)\d\d\b", words)), None)
+        bare = " ".join(re.sub(r"\b(?:19|20)\d\d\b", " ", words).split())
+        rows: list[dict] = []
+        if self.tmdb_key:
+            path = "tv" if kind == "series" else "movie"
+            for text in dict.fromkeys([words, bare] if bare else [words]):  # "1917", "Blade Runner 2049": a year may be the name.
+                response = await self.http.get(f"https://api.themoviedb.org/3/search/{path}", params={
+                    "api_key": self.tmdb_key, "query": text, "language": "he-IL", "include_adult": "false"})
+                response.raise_for_status()
+                rows += [self.listed(path, r) for r in response.json().get("results") or [] if r.get("id")]
+        elif kind == "series":
+            response = await self.http.get("https://api.tvmaze.com/search/shows", params={"q": bare or words})
+            response.raise_for_status()
+            for show in (r.get("show") or {} for r in response.json() or []):
+                day = show.get("premiered") or ""
+                rows.append({"id": f"tvmaze:{show.get('id')}", "kind": kind, "name": show.get("name") or "", "original": "",
+                             "year": int(day[:4]) if day[:4].isdigit() else None, "poster": (show.get("image") or {}).get("medium"), "rating": None})
+        else:
+            response = await self.http.get("https://itunes.apple.com/search", params={"term": bare or words, "media": "movie", "entity": "movie", "limit": 15})
+            response.raise_for_status()
+            for item in response.json().get("results") or []:
+                day = item.get("releaseDate") or ""
+                rows.append({"id": f"itunes:{item.get('trackId')}", "kind": kind, "name": item.get("trackName") or "", "original": "",
+                             "year": int(day[:4]) if day[:4].isdigit() else None,
+                             "poster": (item.get("artworkUrl100") or "").replace("100x100bb", "400x600bb") or None, "rating": None})
+        rows = list({r["id"]: r for r in reversed(rows) if r["name"]}.values())[::-1]
+        if year:
+            rows.sort(key=lambda r: str(r["year"]) != year)
+        return rows[:15]
+
+    @staticmethod
+    def listed(path: str, r: dict) -> dict:
+        """One of TMDB's answers as a card shows it."""
+        day = r.get("release_date") or r.get("first_air_date") or ""
+        return {"id": f"tmdb:{path}:{r['id']}", "kind": "series" if path == "tv" else "movie",
+                "name": r.get("title") or r.get("name") or "", "original": r.get("original_title") or r.get("original_name") or "",
+                "year": int(day[:4]) if day[:4].isdigit() else None, "rating": round(r["vote_average"], 1) if r.get("vote_average") else None,
+                "poster": TMDB_IMAGE + "w342" + r["poster_path"] if r.get("poster_path") else None}
+
+    def known_id(self, ident: str) -> dict | None:
+        """The details of a title a person said it is (see by_id)."""
+        entry = self.cache.get(f"id|{ident}")
+        return entry if isinstance(entry, dict) and entry.get("name") else None
+
+    async def by_id(self, ident: str) -> dict | None:
+        """All about one title by its id, kept like any other. None when there is no such title;
+        raises when nobody could be asked."""
+        if self.known_id(ident):
+            return self.known_id(ident)
+        source, _, rest = ident.partition(":")
+        result = None
+        if source == "tmdb" and self.tmdb_key:
+            path, _, number = rest.partition(":")
+            response = await self.http.get(f"https://api.themoviedb.org/3/{path}/{number}", params={"api_key": self.tmdb_key, "language": "he-IL"})
+            if response.status_code != 404:
+                response.raise_for_status()
+                result = await self._tmdb_row(path, response.json())
+        elif source == "tvmaze":
+            response = await self.http.get(f"https://api.tvmaze.com/shows/{rest}")
+            if response.status_code != 404:
+                response.raise_for_status()
+                result = self._tvmaze_row(response.json())
+        elif source == "itunes":
+            response = await self.http.get("https://itunes.apple.com/lookup", params={"id": rest})
+            response.raise_for_status()
+            items = response.json().get("results") or []
+            result = self._itunes_row(items[0]) if items else None
+        if not result or not result.get("name"):
+            return None
+        try:
+            await self.details(result)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            pass  # Asked again later by detail_known().
+        if needs_translation(result.get("overview")):
+            result["overview"] = await self.translate(result["overview"]) or result["overview"]
+            result["translated"] = True
+        if self.lock is None:
+            self.lock = asyncio.Lock()
+        async with self.lock:
+            self.cache[f"id|{ident}"] = result
+            self.dirty = True
+            self.version += 1
+        self.save()
+        return result
+
+    async def discover(self, path: str, asked: dict) -> list[dict]:
+        """TMDB's movies or shows by kind, years, language and rating. Remembered for a day."""
+        if not self.tmdb_key:
+            return []
+        cache_key = f"discover|{path}|{json.dumps(asked, sort_keys=True)}"
+        known = self.cache.get(cache_key)
+        if isinstance(known, dict) and time.time() - known.get("at", 0) < 86400:
+            return known.get("rows") or []
+        for old in [k for k, v in list(self.cache.items()) if k.startswith("discover|") and time.time() - (v or {}).get("at", 0) > 86400]:
+            self.cache.pop(old, None)
+        rows = []
+        try:
+            answers = await asyncio.gather(*(self.http.get(f"https://api.themoviedb.org/3/discover/{path}", params={
+                "api_key": self.tmdb_key, "language": "he-IL", "page": page, **asked}) for page in (1, 2)))
+            for answer in answers:
+                answer.raise_for_status()
+                rows += [self.listed(path, r) for r in answer.json().get("results") or [] if r.get("id")]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return []
+        await self._remember(cache_key, {"rows": rows})
+        return rows
+
     async def _tvmaze(self, title: str) -> dict | None:
         response = await self.http.get("https://api.tvmaze.com/singlesearch/shows", params={"q": title})
         if response.status_code == 404:
             return None
         response.raise_for_status()
-        show = response.json()
+        return self._tvmaze_row(response.json())
+
+    @staticmethod
+    def _tvmaze_row(show: dict) -> dict:
         image = show.get("image") or {}
         premiered = show.get("premiered") or ""
         return {
@@ -708,7 +825,10 @@ class Metadata:
             results.sort(key=lambda r: (r.get("releaseDate", "")[:4] != str(year)))
         if not results:
             return None
-        item = results[0]
+        return self._itunes_row(results[0])
+
+    @staticmethod
+    def _itunes_row(item: dict) -> dict:
         art = (item.get("artworkUrl100") or "").replace("100x100bb", "600x900bb")
         date = item.get("releaseDate") or ""
         return {
