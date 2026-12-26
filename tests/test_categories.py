@@ -1,4 +1,4 @@
-from server.categories import marvel_order, normalize_genres, shelves, tags_for
+from server.categories import MARVEL_STORY, marvel_order, normalize_genres, shelves, tags_for
 
 
 def title(name, kind="movie", files=(), sources=(), **meta):
@@ -69,11 +69,40 @@ def test_shelves_and_marvel_order():
     assert marvel["count"] == 3 and marvel["posters"] == ["p1"]
     story = marvel_order(titles)
     names = [e["name"] for e in story if e["key"]]
-    assert names == ["Captain Marvel", "Iron Man", "Loki"]
+    assert names == ["Captain Marvel", "Iron Man", "Loki", "Loki"]  # Two seasons, two places.
     assert next(e for e in story if e["name"] == "Iron Man")["key"] == titles[0]["key"]
     release = [e["name"] for e in marvel_order(titles, "release") if e["key"]]
-    assert release == ["Iron Man", "Captain Marvel", "Loki"]
+    assert release == ["Iron Man", "Captain Marvel", "Loki", "Loki"]
     assert [e["name"] for e in marvel_order(titles, "release")][:3] == ["Iron Man", "The Incredible Hulk", "Iron Man 2"]
+
+
+def test_marvel_list_is_the_official_one():
+    keys = [(name, season) for name, _, _, season in MARVEL_STORY]
+    assert len(keys) == len(set(keys)) == 78
+    assert keys[0] == ("Eyes of Wakanda", 1) and keys[-1] == ("Wonder Man", 1)
+    at = keys.index
+    # Where the official order differs from the order of release.
+    run = [("Iron Fist", 1), ("The Defenders", 1), ("Captain America: Civil War", None), ("Black Widow", None), ("Black Panther", None)]
+    assert keys[at(run[0]) : at(run[0]) + 5] == run
+    assert at(("Loki", 1)) < at(("Hawkeye", 1)) < at(("Loki", 2)) < at(("What If...?", 3)) < at(("Daredevil: Born Again", 1))
+
+
+def test_marvel_seasons_stand_on_their_own():
+    def show(name, year, seasons):
+        t = title(name, "series", year=year, original=name)
+        t["seasons"] = [{"season": n, "episodes": []} for n in seasons]
+        return t
+
+    old, new = show("Marvel's Daredevil", 2015, [1, 3]), show("Daredevil: Born Again", 2025, [1, 2])
+    what = show("What If...?", 2021, [2])
+    film = title("Agent Carter", year=2013, original="Marvel One-Shot: Agent Carter")
+    found = {(e["name"], e["season"]): e for e in marvel_order([old, new, what, film])}
+    assert [found["Daredevil", n]["here"] for n in (1, 2, 3)] == [True, False, True]
+    assert found["Daredevil", 2]["key"] == old["key"]  # The show is in, that season is not.
+    assert found["Daredevil: Born Again", 2]["key"] == new["key"] and found["Daredevil: Born Again", 2]["since"]
+    assert not found["What If...?", 1]["here"] and found["What If...?", 2]["here"]
+    assert found["Agent Carter", None]["here"]
+    assert not found["The Punisher", 1]["key"]
 
 
 def test_hashtags_do_not_make_a_shelf():

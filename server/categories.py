@@ -213,89 +213,137 @@ def shelves(titles: list[dict]) -> list[dict]:
     return out
 
 
-# The Marvel Cinematic Universe in the order of its story (as Disney+ arranges it), with the day
-# each came out. Shows are "series"; everything else is a movie.
+# Marvel's own watching order: "MCU Complete Timeline" of marvel.com and Disney+
+# (marvel.com/articles/movies/mcu-timeline-order-disney-plus), each season of a show in its place.
+# (name, the day it came out, kind, season); "short" is a Marvel One-Shot, a film of a few minutes.
 MARVEL_STORY = [
-    ("Captain America: The First Avenger", "2011-07-22", "movie"),
-    ("Captain Marvel", "2019-03-08", "movie"),
-    ("Iron Man", "2008-05-02", "movie"),
-    ("Iron Man 2", "2010-05-07", "movie"),
-    ("The Incredible Hulk", "2008-06-13", "movie"),
-    ("Thor", "2011-05-06", "movie"),
-    ("The Avengers", "2012-05-04", "movie"),
-    ("Thor: The Dark World", "2013-11-08", "movie"),
-    ("Iron Man 3", "2013-05-03", "movie"),
-    ("Captain America: The Winter Soldier", "2014-04-04", "movie"),
-    ("Guardians of the Galaxy", "2014-08-01", "movie"),
-    ("Guardians of the Galaxy Vol. 2", "2017-05-05", "movie"),
-    ("Avengers: Age of Ultron", "2015-05-01", "movie"),
-    ("Ant-Man", "2015-07-17", "movie"),
-    ("Captain America: Civil War", "2016-05-06", "movie"),
-    ("Black Widow", "2021-07-09", "movie"),
-    ("Black Panther", "2018-02-16", "movie"),
-    ("Spider-Man: Homecoming", "2017-07-07", "movie"),
-    ("Doctor Strange", "2016-11-04", "movie"),
-    ("Thor: Ragnarok", "2017-11-03", "movie"),
-    ("Ant-Man and the Wasp", "2018-07-06", "movie"),
-    ("Avengers: Infinity War", "2018-04-27", "movie"),
-    ("Avengers: Endgame", "2019-04-26", "movie"),
-    ("Loki", "2021-06-09", "series"),
-    ("What If...?", "2021-08-11", "series"),
-    ("WandaVision", "2021-01-15", "series"),
-    ("The Falcon and the Winter Soldier", "2021-03-19", "series"),
-    ("Shang-Chi and the Legend of the Ten Rings", "2021-09-03", "movie"),
-    ("Eternals", "2021-11-05", "movie"),
-    ("Spider-Man: Far From Home", "2019-07-02", "movie"),
-    ("Spider-Man: No Way Home", "2021-12-17", "movie"),
-    ("Doctor Strange in the Multiverse of Madness", "2022-05-06", "movie"),
-    ("Hawkeye", "2021-11-24", "series"),
-    ("Moon Knight", "2022-03-30", "series"),
-    ("Black Panther: Wakanda Forever", "2022-11-11", "movie"),
-    ("Echo", "2024-01-09", "series"),
-    ("She-Hulk: Attorney at Law", "2022-08-18", "series"),
-    ("Ms. Marvel", "2022-06-08", "series"),
-    ("Thor: Love and Thunder", "2022-07-08", "movie"),
-    ("Werewolf by Night", "2022-10-07", "movie"),
-    ("The Guardians of the Galaxy Holiday Special", "2022-11-25", "movie"),
-    ("Ant-Man and the Wasp: Quantumania", "2023-02-17", "movie"),
-    ("Guardians of the Galaxy Vol. 3", "2023-05-05", "movie"),
-    ("Secret Invasion", "2023-06-21", "series"),
-    ("The Marvels", "2023-11-10", "movie"),
-    ("Agatha All Along", "2024-09-18", "series"),
-    ("Deadpool & Wolverine", "2024-07-26", "movie"),
-    ("Captain America: Brave New World", "2025-02-14", "movie"),
-    ("Daredevil: Born Again", "2025-03-04", "series"),
-    ("Thunderbolts*", "2025-05-02", "movie"),
-    ("Ironheart", "2025-06-24", "series"),
-    ("The Fantastic Four: First Steps", "2025-07-25", "movie"),
-    ("Spider-Man: Brand New Day", "2026-07-31", "movie"),
-    ("Avengers: Doomsday", "2026-12-18", "movie"),
+    ("Eyes of Wakanda", "2025-08-01", "series", 1),
+    ("Captain America: The First Avenger", "2011-07-22", "movie", None),
+    ("Agent Carter", "2013-09-03", "short", None),
+    ("Captain Marvel", "2019-03-08", "movie", None),
+    ("Iron Man", "2008-05-02", "movie", None),
+    ("Iron Man 2", "2010-05-07", "movie", None),
+    ("The Incredible Hulk", "2008-06-13", "movie", None),
+    ("A Funny Thing Happened on the Way to Thor's Hammer", "2011-10-25", "short", None),
+    ("Thor", "2011-05-06", "movie", None),
+    ("The Consultant", "2011-09-13", "short", None),
+    ("The Avengers", "2012-05-04", "movie", None),
+    ("Item 47", "2012-09-25", "short", None),
+    ("Thor: The Dark World", "2013-11-08", "movie", None),
+    ("Iron Man 3", "2013-05-03", "movie", None),
+    ("All Hail the King", "2014-02-04", "short", None),
+    ("Captain America: The Winter Soldier", "2014-04-04", "movie", None),
+    ("Guardians of the Galaxy", "2014-08-01", "movie", None),
+    ("Guardians of the Galaxy Vol. 2", "2017-05-05", "movie", None),
+    ("I Am Groot", "2022-08-10", "series", 1),
+    ("I Am Groot", "2023-09-06", "series", 2),
+    ("Daredevil", "2015-04-10", "series", 1),
+    ("Jessica Jones", "2015-11-20", "series", 1),
+    ("Avengers: Age of Ultron", "2015-05-01", "movie", None),
+    ("Ant-Man", "2015-07-17", "movie", None),
+    ("Daredevil", "2016-03-18", "series", 2),
+    ("Luke Cage", "2016-09-30", "series", 1),
+    ("Iron Fist", "2017-03-17", "series", 1),
+    ("The Defenders", "2017-08-18", "series", 1),
+    ("Captain America: Civil War", "2016-05-06", "movie", None),
+    ("Black Widow", "2021-07-09", "movie", None),
+    ("Black Panther", "2018-02-16", "movie", None),
+    ("Spider-Man: Homecoming", "2017-07-07", "movie", None),
+    ("The Punisher", "2017-11-17", "series", 1),
+    ("Doctor Strange", "2016-11-04", "movie", None),
+    ("Jessica Jones", "2018-03-08", "series", 2),
+    ("Luke Cage", "2018-06-22", "series", 2),
+    ("Iron Fist", "2018-09-07", "series", 2),
+    ("Daredevil", "2018-10-19", "series", 3),
+    ("Thor: Ragnarok", "2017-11-03", "movie", None),
+    ("The Punisher", "2019-01-18", "series", 2),
+    ("Jessica Jones", "2019-06-14", "series", 3),
+    ("Ant-Man and the Wasp", "2018-07-06", "movie", None),
+    ("Avengers: Infinity War", "2018-04-27", "movie", None),
+    ("Avengers: Endgame", "2019-04-26", "movie", None),
+    ("Loki", "2021-06-09", "series", 1),
+    ("What If...?", "2021-08-11", "series", 1),
+    ("Marvel Zombies", "2025-09-24", "series", 1),
+    ("WandaVision", "2021-01-15", "series", 1),
+    ("Shang-Chi and the Legend of the Ten Rings", "2021-09-03", "movie", None),
+    ("The Falcon and the Winter Soldier", "2021-03-19", "series", 1),
+    ("Spider-Man: Far From Home", "2019-07-02", "movie", None),
+    ("Eternals", "2021-11-05", "movie", None),
+    ("Spider-Man: No Way Home", "2021-12-17", "movie", None),
+    ("Doctor Strange in the Multiverse of Madness", "2022-05-06", "movie", None),
+    ("Hawkeye", "2021-11-24", "series", 1),
+    ("Moon Knight", "2022-03-30", "series", 1),
+    ("Black Panther: Wakanda Forever", "2022-11-11", "movie", None),
+    ("Echo", "2024-01-09", "series", 1),
+    ("She-Hulk: Attorney at Law", "2022-08-18", "series", 1),
+    ("Ms. Marvel", "2022-06-08", "series", 1),
+    ("Thor: Love and Thunder", "2022-07-08", "movie", None),
+    ("Ironheart", "2025-06-24", "series", 1),
+    ("Werewolf by Night", "2022-10-07", "movie", None),
+    ("The Guardians of the Galaxy Holiday Special", "2022-11-25", "movie", None),
+    ("Ant-Man and the Wasp: Quantumania", "2023-02-17", "movie", None),
+    ("Guardians of the Galaxy Vol. 3", "2023-05-05", "movie", None),
+    ("Secret Invasion", "2023-06-21", "series", 1),
+    ("The Marvels", "2023-11-10", "movie", None),
+    ("Loki", "2023-10-05", "series", 2),
+    ("What If...?", "2023-12-22", "series", 2),
+    ("Deadpool & Wolverine", "2024-07-26", "movie", None),
+    ("Agatha All Along", "2024-09-18", "series", 1),
+    ("What If...?", "2024-12-22", "series", 3),
+    ("Daredevil: Born Again", "2025-03-04", "series", 1),
+    ("Captain America: Brave New World", "2025-02-14", "movie", None),
+    ("Thunderbolts*", "2025-05-02", "movie", None),
+    ("The Fantastic Four: First Steps", "2025-07-25", "movie", None),
+    ("Wonder Man", "2026-01-27", "series", 1),
+]
+# Out since Marvel last updated its list: at its end, by the day they came out.
+MARVEL_SINCE = [
+    ("Daredevil: Born Again", "2026-03-24", "series", 2),
+    ("The Punisher: One Last Kill", "2026-05-12", "movie", None),
+    ("Spider-Man: Brand New Day", "2026-07-31", "movie", None),
+    ("VisionQuest", "2026-10-13", "series", 1),
+    ("Avengers: Doomsday", "2026-12-18", "movie", None),
 ]
 
 
 def _mcu_key(name: str) -> str:
-    return compact(re.sub(r"^the\s+", "", name or "", flags=re.IGNORECASE))
+    name = re.sub(r"^marvel(?:['’]s| studios['’]?| one-shot:?)\s+", "", name or "", flags=re.IGNORECASE)
+    name = re.sub(r"^the\s+", "", name, flags=re.IGNORECASE).replace("&", "and")
+    return compact(re.sub(r"\bfantastic 4\b", "Fantastic Four", name, flags=re.IGNORECASE))
 
 
 def marvel_order(titles: list[dict], order: str = "story") -> list[dict]:
-    """The MCU in watching order: each entry with the library title that is it, if there is one.
-    Matched by the original (English) name and year, or by an English file name."""
+    """The MCU in watching order: each entry with the library title that is it, if there is one,
+    and for a season of a show, whether that season is in. Matched by the original (English)
+    name and year, or by an English file name."""
     by_name: dict[str, list[dict]] = {}
     for t in titles:
         m = t.get("meta") or {}
-        for name in {m.get("original"), m.get("name"), t.get("title")}:
+        for name in {m.get("original"), m.get("name_en"), m.get("name"), t.get("title")}:
             if name:
                 by_name.setdefault(_mcu_key(name), []).append(t)
+    everything = MARVEL_STORY + MARVEL_SINCE
+    started = {}  # A show goes by the year of its first season.
+    for name, released, kind, season in everything:
+        if kind == "series":
+            started[name] = min(started.get(name, 9999), int(released[:4]))
     entries = []
-    for position, (name, released, kind) in enumerate(MARVEL_STORY, 1):
+    for position, (name, released, kind, season) in enumerate(everything, 1):
         year = int(released[:4])
         found = None
         for t in by_name.get(_mcu_key(name), []):
             t_year = (t.get("meta") or {}).get("year") or t.get("year")
-            if t["kind"] == kind and (not t_year or abs(t_year - year) <= 1):
+            if kind == "series":
+                # Files of a later season may carry its own year.
+                same_year = not t_year or started[name] - 1 <= t_year <= year + 1
+            else:
+                same_year = not t_year or abs(t_year - year) <= 1
+            if t["kind"] == ("series" if kind == "series" else "movie") and same_year:
                 found = t
                 break
-        entries.append({"position": position, "name": name, "year": year, "released": released, "kind": kind, "key": found["key"] if found else None})
+        here = bool(found) and (season is None or any(s["season"] == season for s in found.get("seasons") or []))
+        entries.append({"position": position, "name": name, "year": year, "released": released, "kind": kind, "season": season,
+                        "since": position > len(MARVEL_STORY), "key": found["key"] if found else None, "here": here})
     if order == "release":
         entries.sort(key=lambda e: e["released"])
     return entries

@@ -998,10 +998,16 @@ async function showMarvel() {
     if (location.hash !== hash) return;
     const byKey = Object.fromEntries(data.titles.map((t) => [t.key, t]));
     current = { query: "", titles: data.titles };
-    const have = data.entries.filter((e) => e.key).length;
+    const have = data.entries.filter((e) => e.here).length;
+    const seasonsOf = {};
+    for (const e of data.entries) if (e.season) seasonsOf[e.name] = (seasonsOf[e.name] || 0) + 1;
+    const kindOf = (e) =>
+      e.kind === "short" ? "סרטון קצר" : e.kind === "movie" ? "סרט" : seasonsOf[e.name] > 1 ? `סדרה · עונה ${e.season}` : "סדרה";
+    const since = data.entries.findIndex((e) => e.since);
+    const sinceNote = `<li class="wo-note">יצאו אחרי העדכון האחרון של הרשימה הרשמית, לפי תאריך היציאה</li>`;
     main.innerHTML = `<section class="section page marvel-page">
       <h2>מארוול: סדר הצפייה</h2>
-      <p class="small">${have} מתוך ${data.entries.length} נמצאים בספרייה שלך. מה שחסר אפשר לחפש בלחיצה.</p>
+      <p class="small">הרשימה הרשמית של מארוול ו-Disney+, עם כל עונה במקום שלה.<br>${have} מתוך ${data.entries.length} נמצאים בספרייה שלך. מה שחסר אפשר לחפש בלחיצה.</p>
       <div class="chips list-filter">
         <button class="chip${order === "story" ? " on" : ""}" data-marvel-order="story">לפי הסיפור (כרונולוגי)</button>
         <button class="chip${order === "release" ? " on" : ""}" data-marvel-order="release">לפי סדר היציאה</button>
@@ -1009,14 +1015,15 @@ async function showMarvel() {
       <ol class="watch-order">${data.entries
         .map((e, i) => {
           const t = e.key && byKey[e.key];
-          const kind = e.kind === "series" ? "סדרה" : "סרט";
+          const kind = kindOf(e);
+          const note = order === "story" && i === since ? sinceNote : "";
           if (t)
-            return `<li class="wo-item has" data-open="${esc(t.key)}" tabindex="0">
+            return `${note}<li class="wo-item ${e.here ? "has" : "missing"}" data-open="${esc(t.key)}"${e.season ? ` data-season-open="${e.season}"` : ""} tabindex="0">
               <span class="wo-num">${i + 1}</span>
               <img class="wo-poster" src="${esc(posterOf(t))}" alt="" loading="lazy">
-              <span class="wo-text"><b>${esc(t.meta?.name || t.title)}</b><span class="small">${kind} · ${e.year}${(t.meta?.name || t.title) === e.name ? "" : ` · <span dir="ltr">${esc(e.name)}</span>`}</span></span>
-              <span class="wo-state">▶</span></li>`;
-          return `<li class="wo-item missing" data-search="${esc(e.name)}" tabindex="0">
+              <span class="wo-text"><b>${esc(t.meta?.name || t.title)}</b><span class="small">${kind} · ${e.year}${(t.meta?.name || t.title) === e.name ? "" : ` · <span dir="ltr">${esc(e.name)}</span>`}${e.here ? "" : " · העונה לא בספרייה"}</span></span>
+              <span class="wo-state">${e.here ? "▶" : "לסדרה ›"}</span></li>`;
+          return `${note}<li class="wo-item missing" data-search="${esc(e.name)}" tabindex="0">
             <span class="wo-num">${i + 1}</span><span class="wo-poster blank">?</span>
             <span class="wo-text"><b dir="ltr">${esc(e.name)}</b><span class="small">${kind} · ${e.year} · לא בספרייה</span></span>
             <span class="wo-state">חיפוש ›</span></li>`;
@@ -4549,7 +4556,7 @@ document.addEventListener("click", (event) => {
     pendingOpen = d.open || null;
     if (location.hash === target) route();
     else location.hash = target;
-  } else if (d.open) openTitle(d.open);
+  } else if (d.open) openTitle(d.open, d.seasonOpen ? Number(d.seasonOpen) : undefined);
 });
 
 document.addEventListener("keydown", (event) => {
