@@ -69,6 +69,27 @@ def disliked(person: dict) -> set[str]:
     return {k for k, v in (person.get("rated") or {}).items() if v < 0}
 
 
+def not_for(person: dict, titles: list[dict]) -> set[str]:
+    """The keys of what the profile marked "not for me". A title whose key changed since (merged,
+    or a better name) is known by its id in TMDB or TVmaze, kept when it was marked."""
+    keys = disliked(person)
+    if not keys:
+        return keys
+    about = person.setdefault("not_for_me", {})
+    for t in titles:  # Marked before ids were kept.
+        if t["key"] in keys and t["key"] not in about:
+            about[t["key"]] = about_title(t)
+    for k in [k for k in about if k not in keys]:
+        del about[k]
+    ids = {a["id"] for a in about.values() if a.get("id")}
+    return keys | {t["key"] for t in titles if (t.get("meta") or {}).get("id") in ids} if ids else keys
+
+
+def about_title(t: dict) -> dict:
+    m = t.get("meta") or {}
+    return {"id": m.get("id"), "name": m.get("name") or t["title"], "poster": m.get("poster")}
+
+
 def taste(picks: dict[str, float], by_key: dict) -> dict[str, float]:
     weights: dict[str, float] = {}
     for key, weight in picks.items():

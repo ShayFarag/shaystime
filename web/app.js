@@ -1246,6 +1246,7 @@ function personalSettings() {
       <div class="tag-chips">${HIDEABLE.map((id) => `<button type="button" class="chip${prefs.hide_tags.includes(id) ? " on" : ""}" data-hide-tag="${id}">${prefs.hide_tags.includes(id) ? "🚫 " : ""}${esc(TAG_NAMES[id] || id)}</button>`).join("")}</div>
     </div>
     <div class="setting-card" id="pushCard"></div>
+    <div class="setting-card" id="notForMeCard" hidden></div>
     <div class="setting-card" id="wantedCard"></div>
     <div class="setting-card"><h3>פרופילים</h3>
       <p class="small">שם, תמונה, ומי עוד צופה כאן.</p>
@@ -1339,6 +1340,7 @@ async function showSettings() {
   bindChannels().catch(() => {});
   bindPush().catch(() => {});
   bindWanted().catch(() => {});
+  bindNotForMe().catch(() => {});
   loadBot().catch(() => {});
   loadCompletion().catch(() => {});
   loadBackups().catch(() => {});
@@ -1466,6 +1468,30 @@ function keyBytes(b64) {
   const pad = "=".repeat((4 - (b64.length % 4)) % 4);
   const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+
+// What this profile marked "not for me", to bring back.
+async function bindNotForMe() {
+  const { hidden = [] } = await api("/api/rate");
+  const card = $("#notForMeCard");
+  if (!card) return;
+  card.hidden = !hidden.length;
+  card.innerHTML = `<h3>👎 לא בשבילי (${hidden.length})</h3>
+    <p class="small">לא מופיעים במסכים שלך, אבל עדיין קיימים: אפשר למצוא אותם בחיפוש, ופרופילים אחרים רואים אותם כרגיל.</p>
+    <ul class="wanted-list">${hidden.map((h) => `<li class="wanted-item"><span><b>${esc(h.name)}</b></span>
+      <button type="button" class="btn want-small" data-bring-back="${esc(h.key)}">להחזיר</button></li>`).join("")}</ul>`;
+  card.querySelectorAll("[data-bring-back]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try {
+      await api("/api/rate", { method: "POST", body: JSON.stringify({ key: b.dataset.bringBack, vote: 0 }) });
+    } catch (_) {
+      b.disabled = false;
+      return toast("לא נשמר. נסו שוב.", "error");
+    }
+    rated = null;
+    toast("חזר למסכים שלך ✓");
+    bindNotForMe().catch(() => {});
+  }));
 }
 
 async function bindWanted() {
@@ -2798,6 +2824,7 @@ document.addEventListener("click", async (event) => {
   const key = b.dataset.rate;
   await loadRated();
   const vote = rated[key] === +b.dataset.vote ? 0 : +b.dataset.vote;
+  const wasNo = rated[key] < 0;
   try {
     await api("/api/rate", { method: "POST", body: JSON.stringify({ key, vote }) });
   } catch {
@@ -2811,7 +2838,7 @@ document.addEventListener("click", async (event) => {
   const list = box.querySelector("[data-mylist]");
   list.insertAdjacentHTML("afterend", rateActions(key));
   pop(box.querySelector(`[data-rate][data-vote="${b.dataset.vote}"]`));
-  toast(vote > 0 ? "נשמר: אהבתי. נמליץ על עוד כאלה ✓" : vote < 0 ? "נשמר: פחות כאלה בהמלצות ✓" : "הסימון בוטל");
+  toast(vote > 0 ? "נשמר: אהבתי. נמליץ על עוד כאלה ✓" : vote < 0 ? "לא נציג לך את זה יותר ✓ אפשר תמיד למצוא בחיפוש, או להחזיר בהגדרות" : wasNo ? "חזר למסכים שלך ✓" : "הסימון בוטל");
 }, true);
 
 const ICONS = {
@@ -4720,6 +4747,7 @@ async function toggleMyList(key) {
     ? { key, title: t.meta?.name || t.title, poster: t.meta?.poster || null, thumb_id: t.thumb_id, query: current.query || t.meta?.name || t.title }
     : { key };
   const result = await api("/api/mylist", { method: "POST", body: JSON.stringify(body) });
+  if (result.added && rated?.[key] < 0) rated = null; // Adding it took back "not for me".
   if (result.added) myList.add(key);
   else myList.delete(key);
   document.querySelectorAll(`[data-mylist="${CSS.escape(key)}"]`).forEach((button) => {

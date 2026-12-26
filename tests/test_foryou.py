@@ -108,3 +108,15 @@ def test_tonight_fits_the_time_and_the_taste():
     assert keys(120, "series") and "alike" not in keys(120, "series")
     top = foryou.tonight(person, titles, 120, "movie")[0]
     assert top["minutes"] == 105 and top["why"] == "seen"
+
+
+def test_not_for_me_follows_a_title_whose_key_changed():
+    def movie(key, ident):
+        return {"key": key, "title": key, "kind": "movie", "tags": [], "meta": {"id": ident, "name": key}}
+
+    person = {"rated": {"old": -1, "liked": 1}}
+    assert foryou.not_for(person, [movie("old", "tmdb:movie:1"), movie("liked", "tmdb:movie:2"), movie("x", None)]) == {"old"}
+    assert person["not_for_me"]["old"]["id"] == "tmdb:movie:1"
+    assert foryou.not_for(person, [movie("new", "tmdb:movie:1"), movie("x", None)]) == {"old", "new"}
+    person["rated"].pop("old")
+    assert foryou.not_for(person, [movie("new", "tmdb:movie:1")]) == set()

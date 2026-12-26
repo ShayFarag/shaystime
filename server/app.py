@@ -975,7 +975,8 @@ async def browse(request: Request):
     """The home page rows. Answers at once with what is known; missing posters arrive later."""
     person = state.person(request)
     prefs = prefs_of(person)
-    titles = visible_titles(person, await library_titles())
+    everything = visible_titles(person, await library_titles())
+    titles = for_screens(person, everything)
     rows = catalog_module.rows(titles) if prefs["show_new"] else []
     rows[1:1] = shelf_rows(titles)
     if prefs["show_top10"]:
@@ -983,7 +984,7 @@ async def browse(request: Request):
         top = [t for pair in zip(*tops) for t in pair] + tops[0][len(tops[1]):] + tops[1][len(tops[0]):]
         if len(top) >= 3:
             rows.insert(0, {"name": "טופ 10 השבוע", "keys": [t["key"] for t in top[:10]], "top": True})
-    rows[0:0] = personal_rows(person, titles, prefs["show_foryou"])
+    rows[0:0] = personal_rows(person, everything, prefs["show_foryou"])
     shown = {k for row in rows for k in row["keys"]}
     on_home = [t for t in titles if t["key"] in shown]
     want_posters(on_home)
@@ -1000,7 +1001,8 @@ async def browse(request: Request):
 def personal_rows(person: dict, titles: list[dict], guesses: bool = True) -> list[dict]:
     """Rows made for the profile: what others recommended to it, what it would like, and more
     like the last thing it watched."""
-    by_key = library_cache.get("by_key") or {}
+    no = foryou.not_for(person, titles)
+    by_key = {k: t for k, t in (library_cache.get("by_key") or {}).items() if k not in no}
     rows = []
     started = {p.get("key") for p in (person.get("progress") or {}).values()}
     fresh = news.unseen(person, by_key)
@@ -1014,13 +1016,13 @@ def personal_rows(person: dict, titles: list[dict], guesses: bool = True) -> lis
     if not guesses:
         return rows
     try:
-        picks = foryou.for_you(person, titles)
+        picks = [k for k in foryou.for_you(person, titles) if k not in no]
         if len(picks) >= 4:
             rows.append({"name": "מומלץ בשבילך", "keys": picks})
         last = foryou.last_watched(person, by_key)
         if last:
             seen_keys = {p.get("key") for p in (person.get("progress") or {}).values()}
-            similar = foryou.like(by_key[last], titles, skip=seen_keys | foryou.disliked(person))
+            similar = foryou.like(by_key[last], titles, skip=seen_keys | no)
             if len(similar) >= 4:
                 name = (by_key[last].get("meta") or {}).get("name") or by_key[last]["title"]
                 rows.append({"name": f"כי צפית ב{name}", "keys": similar})
@@ -1055,7 +1057,8 @@ def shelf_rows(titles: list[dict]) -> list[dict]:
 @app.get("/api/library")
 async def library(request: Request, kind: str = "", chat: str = "", shelf: str = "", offset: int = 0, limit: int = 60):
     """One page of the whole library: all series, all movies, one chat's or one shelf's titles."""
-    titles = visible_titles(state.person(request), await library_titles())
+    me = state.person(request)
+    titles = for_screens(me, visible_titles(me, await library_titles()))
     if shelf:
         titles = [t for t in titles if shelf in (t.get("tags") or [])]
         if shelf in CURRENT_SHELVES:  # What is on the air now first, newest first.
@@ -1119,7 +1122,7 @@ async def kind_page(request: Request, kind: str):
         raise HTTPException(400)
     person = state.person(request)
     everything = visible_titles(person, await library_titles())
-    titles = [t for t in everything if t["kind"] == kind]
+    titles = [t for t in for_screens(person, everything) if t["kind"] == kind]
     size = catalog_module.ROW_SIZE
     series = kind == "series"
     word = "סדרות" if series else "סרטים"
@@ -2451,16 +2454,17 @@ async def home(request: Request):
     if refresh_mylist(me):
         state.save()
     progress = sorted(me["progress"].values(), key=lambda p: p["updated"], reverse=True)
+    no = foryou.not_for(me, await library_titles())
     def pictured(item: dict) -> dict:
         # A picture added to the title since this was saved.
         url = own_poster_of({"key": item.get("key"), "id": item.get("id")}) or own_poster_of(library_title(item.get("key") or "") or {})
         return {**item, "poster": url} if url else item
     return {
         "wanted": Wanted.public(me),
-        "continue": [pictured(c) for c in continue_watching(progress)],
+        "continue": [pictured(c) for c in continue_watching([p for p in progress if p.get("key") not in no])],
         # How far each video was watched (0 to 1), for the bars on episodes and the "resume" button.
         "seen": {p["id"]: round(min(1, p["position"] / p["duration"]), 3) for p in progress if p["duration"]},
-        "mylist": [pictured(m) for m in me["mylist"]],
+        "mylist": [pictured(m) for m in me["mylist"] if m["key"] not in no],
         "recent": me["recent"][:12],
         "downloads": downloads.summary()["items"],
         "online": telegram.connected(),
@@ -2750,6 +2754,13 @@ def visible_titles(person: dict, titles: list[dict]) -> list[dict]:
     return titles
 
 
+def for_screens(person: dict, titles: list[dict]) -> list[dict]:
+    """What the app itself puts in front of a profile: without what it marked "not for me".
+    A search, and lists that say what exists (Marvel, a series of movies), still have it."""
+    no = foryou.not_for(person, library_cache.get("titles") or [])
+    return [t for t in titles if t["key"] not in no] if no else titles
+
+
 @app.get("/api/prefs")
 async def get_prefs(request: Request):
     return prefs_of(state.person(request))
@@ -2800,7 +2811,8 @@ async def more_like(request: Request, key: str):
     by_key = library_cache.get("by_key") or {}
     if key not in by_key:
         return {"titles": []}
-    titles = [by_key[k] for k in foryou.like(by_key[key], visible_titles(state.person(request), library_cache["titles"]))]
+    me = state.person(request)
+    titles = [by_key[k] for k in foryou.like(by_key[key], for_screens(me, visible_titles(me, library_cache["titles"])))]
     want_posters(titles)
     return {"titles": [card(t) for t in titles]}
 
@@ -2815,6 +2827,7 @@ async def upcoming(request: Request):
     keys = [m.get("key") for m in person.get("mylist") or []]
     keys += [p.get("key") for p in sorted((person.get("progress") or {}).values(), key=lambda p: -p.get("updated", 0))]
     shows, seen = [], set()
+    no = foryou.not_for(person, library_cache.get("titles") or [])
     found = None
     for k in keys:
         t = by_key.get(k) or (library_title(k) if k else None)
@@ -2822,7 +2835,7 @@ async def upcoming(request: Request):
             if found is None:
                 found = {x["key"]: x for x in (await found_titles())["titles"]}
             t = found.get(k)
-        if not t or t["kind"] != "series" or t["key"] in seen:
+        if not t or t["kind"] != "series" or t["key"] in seen or t["key"] in no:
             continue
         # The list made last may be older than the show's details: ask for them as they are now.
         m = t.get("meta") or meta.cached(t["title"], t["kind"], t["year"])[1] or {}
@@ -2855,7 +2868,8 @@ async def tonight(request: Request, minutes: int = 0, kind: str = "", seed: int 
     me = state.person(request)
     titles = visible_titles(me, await library_titles())
     by_key = {t["key"]: t for t in titles}
-    picks = foryou.tonight(me, titles, max(0, min(minutes, 600)), kind if kind in ("movie", "series") else "", seed=seed)
+    no = foryou.not_for(me, titles)
+    picks = foryou.tonight(me, [t for t in titles if t["key"] not in no or t["key"] in foryou.disliked(me)], max(0, min(minutes, 600)), kind if kind in ("movie", "series") else "", seed=seed)
     want_posters([by_key[p["key"]] for p in picks])
     name = lambda key: (by_key[key].get("meta") or {}).get("name") or by_key[key]["title"]
     return {"picks": [{**p, "why": name(p["why"]) if p["why"] else None, "title": card(by_key[p["key"]])} for p in picks]}
@@ -3010,7 +3024,22 @@ async def together_leave(code: str, client: str = ""):
 
 @app.get("/api/rate")
 async def my_ratings(request: Request):
-    return {"rated": state.person(request).get("rated") or {}}
+    me = state.person(request)
+    titles = await library_titles()
+    no = foryou.not_for(me, titles)
+    about = me.get("not_for_me") or {}
+    marked = [{"key": k, "name": (about.get(k) or {}).get("name") or k, "poster": (about.get(k) or {}).get("poster")}
+              for k in foryou.disliked(me)]
+    return {"rated": {**(me.get("rated") or {}), **{k: -1 for k in no}}, "hidden": sorted(marked, key=lambda m: m["name"])}
+
+
+def unmark(me: dict, key: str):
+    """Takes back a 👍 or 👎, also one given under a key the title had before."""
+    rated, about = me.get("rated") or {}, me.get("not_for_me") or {}
+    ident = (about.get(key) or {}).get("id") or ((library_title(key) or {}).get("meta") or {}).get("id")
+    for k in [key] + [k for k, a in about.items() if ident and a.get("id") == ident]:
+        rated.pop(k, None)
+        about.pop(k, None)
 
 
 @app.post("/api/rate")
@@ -3022,10 +3051,12 @@ async def rate(request: Request):
         raise HTTPException(400)
     me = state.person(request)
     rated = me.setdefault("rated", {})
+    unmark(me, key)
     if vote:
         rated[key] = vote
-    else:
-        rated.pop(key, None)
+    title = library_title(key) if vote < 0 else None
+    if title:
+        me.setdefault("not_for_me", {})[key] = foryou.about_title(title)
     if len(rated) > 2000:
         for k in list(rated)[:len(rated) - 2000]:
             del rated[k]
@@ -3055,7 +3086,11 @@ async def toggle_mylist(request: Request):
     me = state.person(request)
     key = str(body["key"])
     existing = [m for m in me["mylist"] if m["key"] == key]
-    if existing:
+    if key in foryou.not_for(me, await library_titles()):
+        # Marked "not for me", so the list did not show it: adding it now takes the mark back.
+        unmark(me, key)
+        added = add_to_list(me, {**body, "key": key}) or True
+    elif existing:
         me["mylist"] = [m for m in me["mylist"] if m["key"] != key]
         added = False
     else:

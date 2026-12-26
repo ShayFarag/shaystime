@@ -14,6 +14,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .foryou import disliked
+
 RECENT_DAYS = 4  # An episode posted earlier than this is not news.
 KEEP_DAYS = 14  # A news item stays on the home page this long, unless watched first.
 
@@ -49,6 +51,7 @@ def check(people: dict, by_key: dict, now: float | None = None) -> list[tuple[st
         known = person.setdefault("episodes_known", {})
         news = person.setdefault("news", [])
         watching = {m["key"] for m in person.get("mylist") or []}
+        unwanted = disliked(person)  # "Not for me": known, but not told about.
         for key in watching:
             title = by_key.get(key)
             if not title or title.get("kind") != "series":
@@ -63,6 +66,8 @@ def check(people: dict, by_key: dict, now: float | None = None) -> list[tuple[st
                     continue
                 season, episode = (int(x) for x in ep.split(":"))
                 name = (title.get("meta") or {}).get("name") or title["title"]
+                if key in unwanted:
+                    continue
                 item = {"key": key, "name": name, "season": season, "episode": episode, "at": now}
                 news.append(item)
                 found.append((pid, item))
@@ -164,7 +169,7 @@ def better_versions(people: dict, by_key: dict) -> list[tuple[str, dict]]:
             rank = QUALITY_RANK.get(best.get("quality"), 3)
             before = known.get(key)
             known[key] = max(rank, before or 0)
-            if before is not None and rank > before and rank >= QUALITY_RANK["1080p"]:
+            if before is not None and key not in disliked(person) and rank > before and rank >= QUALITY_RANK["1080p"]:
                 name = (title.get("meta") or {}).get("name") or title["title"]
                 found.append((pid, {"key": key, "name": name, "quality": best.get("quality")}))
         for key in list(known):
