@@ -235,6 +235,7 @@ async def lifespan(app: FastAPI):
     bots = [] if extra == ["off"] else list(dict.fromkeys(BUILTIN_BOTS + extra))
     if bots:
         telegram.bots = SearchBots(telegram, bots, DATA / "bot_files.json")
+        found.which = telegram.bots.usernames
     telegram.on_owner_message(invites.on_owner_message)  # The owner's answers to invite requests.
     # Telethon creates the session file before anyone logs in, so ask Telegram itself.
     try:
@@ -641,7 +642,7 @@ async def search(request: Request, q: str, bots: int = 0):
         if telegram.connected() and found.stale(query) and query.lower() not in refreshing:
             refreshing.add(query.lower())
             asyncio.create_task(refresh_search(query))
-        more = bool(telegram.bots) and not known.get("bots") and telegram.connected()
+        more = bool(telegram.bots) and not found.asked_bots(query) and telegram.connected()
         titles = await titles_for(query, known["videos"], names)
         person = await person_for(me, query, titles)
         maybe = None if titles or more or person else await did_you_mean(query)

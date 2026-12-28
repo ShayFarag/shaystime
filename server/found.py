@@ -26,10 +26,17 @@ class Found:
         self.path = path
         self.searches: dict[str, dict] = read_dict(path)  # query -> {"when", "videos", "bots"}
         self.version = 0
+        self.which: list[str] = []  # The search bots there are now.
 
     def get(self, query: str) -> dict | None:
         entry = self.searches.get(normal(query))
         return entry if entry and entry.get("depth") == DEPTH else None
+
+    def asked_bots(self, query: str) -> bool:
+        """Whether every search bot there is now was asked. After a bot is added, names that
+        were searched before are asked of the bots once more."""
+        entry = self.get(query)
+        return bool(entry and entry.get("bots") and set(self.which) <= set(entry.get("which") or []))
 
     def stale(self, query: str) -> bool:
         entry = self.get(query)
@@ -40,10 +47,11 @@ class Found:
         chats were asked again."""
         key = normal(query)
         old = self.searches.get(key)
+        which = list(self.which)
         if old and not bots and old.get("bots"):
             videos = videos + [v for v in old["videos"] if str(v["id"]).startswith("bot~")]
-            bots = True
-        self.searches[key] = {"when": time.time(), "videos": videos, "bots": bots, "depth": DEPTH}
+            bots, which = True, old.get("which") or []
+        self.searches[key] = {"when": time.time(), "videos": videos, "bots": bots, "which": which if bots else [], "depth": DEPTH}
         if len(self.searches) > MAX_SEARCHES:
             for oldest in sorted(self.searches, key=lambda k: self.searches[k]["when"])[: len(self.searches) - MAX_SEARCHES]:
                 del self.searches[oldest]

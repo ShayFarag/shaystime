@@ -34,7 +34,7 @@ NAVIGATION = re.compile(
     r"^[\W\d_]*$|הבא|הקודם|עמוד|חזרה|סגור|תפריט|ביטול|next|prev|back|close|menu|cancel|page|[«»◀▶⬅➡⏪⏩⏮⏭]",
     re.IGNORECASE,
 )
-BUILTIN_BOTS = ["Eliamra111bot", "searchgram_bbot", "searchgram_robot"]
+BUILTIN_BOTS = ["Eliamra111bot", "searchgram_bbot", "searchgram_robot", "uriel22bot"]
 LINKS_READ = 40  # Channel posts read from one answer.
 DURATION = re.compile(r"\(\s*(\d+)\s*(?:דק['׳]?|min)\s*\)\s*$", re.IGNORECASE)
 PAGE = re.compile(r"עמוד\s*(\d+)\s*מתוך\s*(\d+)")

@@ -22,3 +22,19 @@ def test_remembers_searches_across_restarts_and_keeps_bot_results(tmp_path):
     entry["when"] = time.time() - FRESH_SECONDS - 1
     assert again.stale("spider man")
     assert {v["id"] for v in again.videos()} == {"1:2", "bot~b~1~1~AA"}
+
+
+def test_a_new_bot_is_asked_about_old_searches(tmp_path):
+    found = Found(tmp_path / "s.json")
+    found.which = ["one"]
+    found.put("Moana", [{"id": "bot~one~1"}], bots=True)
+    assert found.asked_bots("moana")
+    found = Found(tmp_path / "s.json")
+    found.which = ["one", "two"]
+    assert not found.asked_bots("moana")
+    found.put("moana", [], bots=False)  # Only the chats were asked again.
+    assert not found.asked_bots("moana") and found.get("moana")["videos"]
+    found.put("moana", [{"id": "bot~two~1"}], bots=True)
+    assert found.asked_bots("moana")
+    del found.searches["moana"]["which"]  # Remembered before this was written down.
+    assert not found.asked_bots("moana")
