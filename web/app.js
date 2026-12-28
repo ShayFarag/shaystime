@@ -82,6 +82,23 @@ if (TABLET) {
   if (tabs) document.body.append(tabs);
 }
 
+/* On an iPhone or iPad only what is between the bars scrolls (#main), not the whole page. When the
+   page itself scrolled, iOS sometimes let the bars go and they moved away with the pictures. */
+const SHELL = APPLE_TOUCH;
+if (SHELL) {
+  document.documentElement.classList.add("shell");
+  // The floating menu sits outside the header; a phone held sideways has it inside, as on a computer.
+  const tabs = document.querySelector(".tabs"), narrow = matchMedia("(max-width: 640px)");
+  const place = () => {
+    if (TABLET || narrow.matches) {
+      if (tabs.parentElement !== document.body) document.body.append(tabs);
+    } else if (tabs.parentElement === document.body) document.querySelector("#searchForm").after(tabs);
+  };
+  place();
+  narrow.addEventListener("change", place);
+}
+const pager = () => (SHELL ? document.querySelector("#main") : document.scrollingElement);
+
 // A question in the app's own glass, instead of the browser's grey box. Resolves true or false.
 function askConfirm(title, text, ok = "אישור", danger = false) {
   return new Promise((resolve) => {
@@ -931,7 +948,7 @@ async function showList({ name, hash, params, empty, filters = false }) {
     offset += page.titles.length;
     current.titles = current.titles.concat(page.titles);
     $("#kindGrid")?.insertAdjacentHTML("beforeend", page.titles.map(titleCard).join(""));
-  }, { rootMargin: "800px" });
+  }, { root: SHELL ? main : null, rootMargin: "800px" });
   kindObserver.observe($("#kindMore"));
   main.querySelectorAll("[data-list-kind]").forEach((button) => {
     button.onclick = async () => {
@@ -1703,7 +1720,7 @@ async function showInvite(quiet = false) {
   const shown = JSON.stringify(st);
   if (quiet && shown === inviteShown && $(".invite-page")) return pollInvite(st);
   inviteShown = shown;
-  const scroll = window.scrollY;
+  const scroll = pager().scrollTop;
   const keyForm = (replace) => `
     <ol>
       <li>נכנסים ל<a href="https://login.tailscale.com/admin/settings/oauth" target="_blank" rel="noopener"><u>דף ה-OAuth של Tailscale</u></a> ולוחצים <b dir="ltr">Generate OAuth client…</b>.</li>
@@ -1745,7 +1762,7 @@ async function showInvite(quiet = false) {
       <ul class="invite-list">${st.items.map((i) => inviteItem(i, st.owner)).join("")}</ul></div>` : ""}
     ${st.owner && st.ready ? `<div class="setting-card" id="sharesCard">${sharesShown || `<h3>מי מחובר למק</h3><p class="small">טוען…</p>`}</div>` : ""}
   </section>`;
-  if (quiet) window.scrollTo(0, scroll);
+  if (quiet) pager().scrollTop = scroll;
   if ($("#sharesCard") && !quiet) loadShares().catch(() => {});
   else if ($("#sharesCard")) bindShares();
   const fail = (id, error, texts) => {
@@ -4006,7 +4023,8 @@ function markHome() {
   document.body.classList.toggle("home", home);
   document.documentElement.style.setProperty("--top-h", `${$(".top").offsetHeight}px`);
 }
-window.addEventListener("scroll", () => document.body.classList.toggle("scrolled", scrollY > 30), { passive: true });
+(SHELL ? main : window).addEventListener("scroll", () => document.body.classList.toggle("scrolled", pager().scrollTop > 30), { passive: true });
+if (SHELL && window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty("--top-h", `${$(".top").offsetHeight}px`)).observe($(".top"));
 window.addEventListener("resize", markHome);
 
 function moveTabMarker(to) {
@@ -5481,7 +5499,7 @@ document.addEventListener("click", (event) => {
   const a = event.target.closest(".tabs a");
   if (!a || a.getAttribute("href") !== (location.hash || "#/")) return;
   event.preventDefault();
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  pager().scrollTo({ top: 0, behavior: "smooth" });
   if (main.querySelector(".page-failed, .spinner:only-child, .skeleton:only-child") || offlineMode) {
     routeHash = "";
     route();
@@ -5506,7 +5524,7 @@ function route(event) {
     stopTrailer();
     tintPage(null);
     main.innerHTML = `<div class="spinner"></div>`;
-    window.scrollTo(0, 0);
+    pager().scrollTop = 0;
   }
   routeHash = hash || "#/";
   const failed = (error) => pageFailed(seq, error);
@@ -5956,7 +5974,7 @@ function tvFocus(el) {
   // Rows scroll sideways on their own; the page keeps the frame away from the very edges.
   const r = el.getBoundingClientRect();
   const layer = tvLayer();
-  const scroller = layer === document.body ? document.scrollingElement : layer;
+  const scroller = layer === document.body ? pager() : layer;
   if (r.top < 110) scroller.scrollBy({ top: r.top - 140, behavior: "smooth" });
   else if (r.bottom > innerHeight - 40) scroller.scrollBy({ top: r.bottom - innerHeight + 80, behavior: "smooth" });
 }

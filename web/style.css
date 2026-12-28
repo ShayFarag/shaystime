@@ -622,7 +622,7 @@ select {
 .report-posts { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 8px; }
 .report-posts li { display: flex; flex-direction: column; }
 .report-posts a { text-decoration: underline; text-underline-offset: 3px; }
-.invite-page .setting-card + .setting-card { margin-top: 14px; }
+.settings-page .setting-card + .setting-card { margin-top: 14px; }
 .invite-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .invite-item { padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.04); }
 .invite-row { display: flex; align-items: center; gap: 12px; }
@@ -801,7 +801,7 @@ select {
 /* A hint of the picture's color in the whole page. */
 @property --tint { syntax: "<color>"; inherits: true; initial-value: #0b0b0d; }
 @supports (color: color-mix(in srgb, red, blue)) {
-  :root { --bg: color-mix(in srgb, #0b0b0d 84%, var(--tint, #0b0b0d)); transition: --tint 1.4s ease; }
+  :root { --bg: color-mix(in srgb, #0b0b0d 84%, var(--tint, #0b0b0d)); transition: --tint var(--tint-time, 1.4s) ease; }
 }
 
 /* Continue watching: a rounded bar inside the picture, and how much is left. */
@@ -1881,3 +1881,16 @@ h2 .marvel-link { vertical-align: middle; }
 .identify-one img { width: 46px; height: 69px; object-fit: cover; border-radius: 6px; flex: none; }
 .identify-one > span:last-child { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .identify-one small { color: var(--muted); }
+
+/* iPhone and iPad: the bars stand still and only the page between them scrolls (see SHELL in app.js). */
+html.shell { height: 100%; overflow: hidden; --tint-time: 0s; }
+.shell body { position: relative; height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+@media (display-mode: standalone) { .shell body { height: 100vh; } }
+.shell .top { position: absolute; inset: 0 0 auto 0; }
+@media (max-width: 640px) { .shell .tabs { position: absolute; } }
+.shell body.tablet .tabs { position: absolute; }
+.shell #main {
+  position: absolute; inset: 0; margin: 0; padding-top: var(--top-h, 66px);
+  overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch;
+}
+@media (max-width: 640px) { .shell body.home #main { margin: 0; padding-top: 0; } }
