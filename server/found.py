@@ -26,7 +26,7 @@ class Found:
         self.path = path
         self.searches: dict[str, dict] = read_dict(path)  # query -> {"when", "videos", "bots"}
         self.version = 0
-        self.which: list[str] = []  # The search bots there are now.
+        self.which = list  # Gives the search bots there are now, without those that do not answer.
 
     def get(self, query: str) -> dict | None:
         entry = self.searches.get(normal(query))
@@ -36,7 +36,7 @@ class Found:
         """Whether every search bot there is now was asked. After a bot is added, names that
         were searched before are asked of the bots once more."""
         entry = self.get(query)
-        return bool(entry and entry.get("bots") and set(self.which) <= set(entry.get("which") or []))
+        return bool(entry and entry.get("bots") and set(self.which()) <= set(entry.get("which") or []))
 
     def stale(self, query: str) -> bool:
         entry = self.get(query)
@@ -47,7 +47,7 @@ class Found:
         chats were asked again."""
         key = normal(query)
         old = self.searches.get(key)
-        which = list(self.which)
+        which = list(self.which())
         if old and not bots and old.get("bots"):
             videos = videos + [v for v in old["videos"] if str(v["id"]).startswith("bot~")]
             bots, which = True, old.get("which") or []

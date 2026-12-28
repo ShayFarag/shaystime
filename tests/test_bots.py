@@ -123,3 +123,26 @@ def test_answers_read_from_buttons_without_length_and_from_links():
     text = "1. Inception 1080p t.me/moviesil/123\n2. Dune https://t.me/somebot?start=abc_1"
     linked = SimpleNamespace(buttons=None, message=text, entities=None)
     assert [u for u, _ in _links(linked)] == ["t.me/moviesil/123", "https://t.me/somebot?start=abc_1"]
+
+
+def test_a_bot_that_keeps_silent_does_not_hold_up_every_search(tmp_path, monkeypatch):
+    monkeypatch.setattr(bots_module, "ANSWER_SECONDS", 0.1)
+    chat = FakeBotChat()
+    bots = SearchBots(FakeTelegram(chat), ["good", "dead"], tmp_path / "bot_files.json")
+    asked, real = [], bots._search
+
+    async def search(username, *rest):
+        asked.append(username)
+        if username == "dead":
+            raise ValueError("blocked")
+        return await real(username, *rest)
+    monkeypatch.setattr(bots, "_search", search)
+    for _ in range(3):
+        assert asyncio.run(bots.search("המפגש"))
+    assert asked.count("dead") == 2 and asked.count("good") == 3 and bots.awake() == ["good"]
+    bots.silent["dead"] = (2, bots.silent["dead"][1] - bots_module.REST_SECONDS - 1)
+    assert bots.awake() == ["good", "dead"]  # Later it gets another chance,
+    asyncio.run(bots.search("המפגש"))
+    assert bots.awake() == ["good"]  # and one more silence is enough.
+    bots._answered("dead", True)
+    assert bots.awake() == ["good", "dead"]

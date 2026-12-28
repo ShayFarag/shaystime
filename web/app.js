@@ -97,6 +97,14 @@ if (SHELL) {
   place();
   narrow.addEventListener("change", place);
 }
+if (SHELL) {
+  // The keyboard pushes the whole screen up to show the field; iOS does not always put it back.
+  const typing = () => document.activeElement?.matches?.("input, textarea, select, [contenteditable]");
+  const settle = () => setTimeout(() => !typing() && (window.scrollY || document.body.scrollTop) && (window.scrollTo(0, 0), (document.body.scrollTop = 0)), 60);
+  document.addEventListener("focusout", settle);
+  window.addEventListener("scroll", settle, { passive: true });
+  window.visualViewport?.addEventListener("resize", settle);
+}
 const pager = () => (SHELL ? document.querySelector("#main") : document.scrollingElement);
 
 // A question in the app's own glass, instead of the browser's grey box. Resolves true or false.
@@ -3043,13 +3051,15 @@ async function openCardMenu(card, x, y) {
   });
 }
 {
-  let hold = null;
+  let hold = null, movedAt = 0;
+  // A finger put down to stop a page that is still rolling is not a long press.
+  document.addEventListener("scroll", () => (movedAt = Date.now()), { passive: true, capture: true });
   const drop = () => { clearTimeout(hold?.timer); hold = null; };
   const cardOf = (event) => event.target.closest?.("#main .card[data-open], #titleBody .card[data-open]");
   document.addEventListener("touchstart", (event) => {
     drop();
     const card = event.touches.length === 1 && cardOf(event);
-    if (!card) return;
+    if (!card || Date.now() - movedAt < 150) return;
     const { clientX: x, clientY: y } = event.touches[0];
     hold = { x, y, timer: setTimeout(() => { hold = null; openCardMenu(card, x, y); }, 480) };
   }, { passive: true });

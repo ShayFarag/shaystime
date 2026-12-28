@@ -22,6 +22,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from telethon import errors
+from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -235,7 +236,7 @@ async def lifespan(app: FastAPI):
     bots = [] if extra == ["off"] else list(dict.fromkeys(BUILTIN_BOTS + extra))
     if bots:
         telegram.bots = SearchBots(telegram, bots, DATA / "bot_files.json")
-        found.which = telegram.bots.usernames
+        found.which = telegram.bots.awake
     telegram.on_owner_message(invites.on_owner_message)  # The owner's answers to invite requests.
     # Telethon creates the session file before anyone logs in, so ask Telegram itself.
     try:
@@ -272,6 +273,26 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 
 
+class Compressed:
+    """The library's lists and the app's own code travel compressed (about a tenth of the size), which is
+    felt on a phone away from home. Videos and pictures are left alone: they are compressed already, and
+    are sent in parts."""
+
+    def __init__(self, app):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=1500, compresslevel=5)
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path") or ""
+        text = path == "/" or path.endswith((".js", ".css", ".html", ".svg")) or path.startswith("/api/") and not path.startswith(("/api/image", "/api/backup"))
+        if scope["type"] == "http" and text and not any(k == b"range" for k, _ in scope.get("headers") or []):
+            return await self.gzip(scope, receive, send)
+        return await self.app(scope, receive, send)
+
+
+app.add_middleware(Compressed)
+
+
 @app.exception_handler(Exception)
 async def bad_request_or_bug(request: Request, error: Exception):
     """A request whose body is not what the page sends (a list instead of an object, a missing
@@ -286,6 +307,8 @@ async def bad_request_or_bug(request: Request, error: Exception):
 @app.middleware("http")
 async def require_pin(request: Request, call_next):
     path = request.url.path
+    if "\0" in path:
+        return JSONResponse({"error": "not found"}, status_code=404)
     if PIN and (path.startswith("/api/") or path.startswith(("/stream/", "/thumb/", "/poster/", "/userposter/", "/avatars/", "/hls/", "/play/", "/chatpic/", "/frame/"))):
         token = request.cookies.get("tf") or request.query_params.get("t")
         if path != "/api/pin" and not (token and secrets.compare_digest(token, PIN_TOKEN)):

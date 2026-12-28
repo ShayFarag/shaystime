@@ -26,11 +26,11 @@ def test_remembers_searches_across_restarts_and_keeps_bot_results(tmp_path):
 
 def test_a_new_bot_is_asked_about_old_searches(tmp_path):
     found = Found(tmp_path / "s.json")
-    found.which = ["one"]
+    found.which = lambda: ["one"]
     found.put("Moana", [{"id": "bot~one~1"}], bots=True)
     assert found.asked_bots("moana")
     found = Found(tmp_path / "s.json")
-    found.which = ["one", "two"]
+    found.which = lambda: ["one", "two"]
     assert not found.asked_bots("moana")
     found.put("moana", [], bots=False)  # Only the chats were asked again.
     assert not found.asked_bots("moana") and found.get("moana")["videos"]

@@ -43,6 +43,8 @@ MIN_MINUTES = 20  # Shorter results are interviews, trailers and clips.
 PAGES = 2  # Pages of results read per search (each has about 10).
 ANSWER_SECONDS = 25  # How long to wait for a bot to answer a search.
 FILE_SECONDS = 90  # How long to wait for a bot to send the file after a button is pressed.
+SILENT_TIMES = 2  # A bot that did not answer this many times in a row is left alone for a while,
+REST_SECONDS = 30 * 60  # so that every search does not wait for it.
 SEPARATOR = "~"
 
 
@@ -117,6 +119,7 @@ class SearchBots:
         self.store = store
         self.files: dict[str, str] = read_dict(store)  # result id -> id of the video message the bot sent
         self.locks: dict[str, asyncio.Lock] = {}
+        self.silent: dict[str, tuple[int, float]] = {}  # username -> (times in a row, when last)
 
     def _lock(self, username: str) -> asyncio.Lock:
         # One conversation with each bot at a time, or answers would get mixed up.
@@ -133,11 +136,27 @@ class SearchBots:
     def is_bot_result(vid: str) -> bool:
         return vid.startswith("bot" + SEPARATOR)
 
+    def awake(self) -> list[str]:
+        """The bots worth asking now: not those that keep silent (blocked, down, never started)."""
+        return [u for u in self.usernames
+                if self.silent.get(u, (0, 0))[0] < SILENT_TIMES or time.monotonic() - self.silent[u][1] > REST_SECONDS]
+
+    def _answered(self, username: str, yes: bool):
+        if yes:
+            self.silent.pop(username, None)
+            return
+        times = self.silent.get(username, (0, 0))[0] + 1
+        self.silent[username] = (times, time.monotonic())
+        if times == SILENT_TIMES:
+            print(f"The bot @{username} does not answer; it is not asked for {REST_SECONDS // 60} minutes")
+
     async def search(self, query: str, pages: int = PAGES, minutes: int = MIN_MINUTES) -> list[dict]:
-        answers = await asyncio.gather(*(self._search(u, query, pages, minutes) for u in self.usernames), return_exceptions=True)
+        asked = self.awake() or self.usernames
+        answers = await asyncio.gather(*(self._search(u, query, pages, minutes) for u in asked), return_exceptions=True)
         found = []
-        for username, answer in zip(self.usernames, answers):
+        for username, answer in zip(asked, answers):
             if isinstance(answer, BaseException):
+                self._answered(username, False)
                 print(f"The bot @{username} did not answer the search: {answer!r}")
             else:
                 found += answer
@@ -180,9 +199,11 @@ class SearchBots:
             message = await self._wait(bot, lambda m: m.id > sent.id and not getattr(m, "out", False) and _useful(m), ANSWER_SECONDS)
             if message is None:
                 replies = [m for m in await client.get_messages(bot, limit=3) if m.id > sent.id]
+                self._answered(username, bool(replies))
                 said = (replies[0].message or "").replace("\n", " ")[:200] if replies else "nothing"
                 print(f"The bot @{username} gave no videos for \"{query}\". It answered: {said}")
                 return []
+            self._answered(username, True)
             # The bot may send a few messages: videos, or the list in more than one message.
             await asyncio.sleep(1.5)
             answers = [m for m in await client.get_messages(bot, limit=12) if m.id > sent.id and not getattr(m, "out", False)]
