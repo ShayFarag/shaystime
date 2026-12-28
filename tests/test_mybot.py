@@ -114,3 +114,13 @@ def test_nothing_about_the_token_in_errors(tmp_path, capsys):
     asyncio.run(run())
     out = capsys.readouterr()
     assert TOKEN not in out.out + out.err
+
+
+def test_tell_says_how_many_got_it(tmp_path):
+    async def run():
+        sent = []
+        bot = make(tmp_path, sent)
+        assert await bot.tell("p1", "x") == 0  # Nobody linked.
+        bot.data = {"token": TOKEN, "people": {"77": "p1", "78": "p1", "79": "p2"}}
+        assert await bot.tell("p1", "x") == 2
+    asyncio.run(run())

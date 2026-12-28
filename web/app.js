@@ -1531,6 +1531,97 @@ function keyBytes(b64) {
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
 
+const PUSH_HERE = window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const sameBytes = (a, b) => a && a.byteLength === b.byteLength && new Uint8Array(a).every((x, i) => x === b[i]);
+
+/* This phone's address for notifications: the one it has, or a new one if there is none or it was
+   made for another Mac's key. */
+async function pushAddress(key) {
+  const reg = await navigator.serviceWorker.ready, mine = keyBytes(key);
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && sub.options?.applicationServerKey && !sameBytes(sub.options.applicationServerKey, mine)) {
+    await sub.unsubscribe().catch(() => {});
+    sub = null;
+  }
+  return sub || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: mine });
+}
+
+/* Turns notifications on for this profile on this device. Returns what went wrong, or "". */
+async function turnPushOn() {
+  try {
+    if ((await Notification.requestPermission()) !== "granted") return "ההתראות חסומות. אפשר לאשר אותן בהגדרות של האייפון ← התראות ← Shay's Time.";
+    const st = await api("/api/push");
+    if (!st.available) return "צריך לעדכן את Shay's Time במק כדי להפעיל התראות.";
+    const sub = await pushAddress(st.key);
+    await api("/api/push", { method: "POST", body: JSON.stringify({ subscription: sub.toJSON(), test: true }) });
+    localStorage.setItem(pushFlag(), "1");
+    return "";
+  } catch (error) {
+    return "לא הצלחתי להפעיל התראות במכשיר הזה. נסו שוב.";
+  }
+}
+
+/* The phone changes its address now and then, and the Mac forgets one that stopped working: each time
+   the app opens they agree again. Notifications that were blocked meanwhile do not stay "on". */
+async function keepPushOn() {
+  const flag = pushFlag(), who = profileId();
+  if (!PUSH_HERE || localStorage.getItem(flag) !== "1") return;
+  if (Notification.permission !== "granted") return localStorage.removeItem(flag);
+  const st = await api("/api/push");
+  if (!st.available) return;
+  const sub = await pushAddress(st.key);
+  if (who === profileId()) await api("/api/push", { method: "POST", body: JSON.stringify({ subscription: sub.toJSON() }) });
+}
+
+/* "Shay recommends": shown once, as soon as the app is open, also without notifications. */
+let sentChecked = 0;
+async function showSent() {
+  if (offlineMode || document.hidden || Date.now() - sentChecked < 20000 || !profiles.some((p) => p.id === profileId())) return;
+  sentChecked = Date.now();
+  const who = profileId();
+  const { new: list = [] } = await api("/api/recommend").catch(() => ({}));
+  const busy = () => who !== profileId() || !$("#player").hidden || !$("#profiles").hidden || document.querySelector("body > .ask, #intro:not([hidden]), #cardMenu");
+  if (!list.length) return;
+  if (busy()) { // Asked again in a moment, once nothing else is open.
+    sentChecked = 0;
+    return void (!showSent.again && (showSent.again = setTimeout(() => ((showSent.again = 0), showSent().catch(() => {})), 4000)));
+  }
+  const pushOff = PUSH_HERE && localStorage.getItem(pushFlag()) !== "1";
+  const box = document.createElement("div");
+  box.className = "ask sent-box";
+  box.innerHTML = `<div class="ask-card" role="dialog" aria-modal="true" aria-labelledby="sentTitle">
+    <h3 id="sentTitle">💌 ${list.length === 1 ? `המלצה מ־${esc(list[0].from)}` : `${list.length} המלצות בשבילך`}</h3>
+    <div class="sent-list">${list.map((r) => `<button type="button" class="identify-one" data-sent="${esc(r.key)}">
+      ${r.poster ? `<img src="${esc(r.poster)}" alt="">` : `<span class="wo-poster blank">?</span>`}
+      <span><b dir="auto">${esc(r.name)}</b><small>${r.kind === "series" ? "סדרה" : "סרט"} · מ־${esc(r.from)}</small></span></button>`).join("")}</div>
+    <div class="ask-buttons">${pushOff ? `<button type="button" class="btn" data-sent-push>🔔 לקבל התראה בפעם הבאה</button>` : ""}
+      <button type="button" class="btn primary" data-sent-ok>סגירה</button></div><p class="small" data-sent-note hidden></p></div>`;
+  const done = () => {
+    box.classList.add("going");
+    setTimeout(() => box.remove(), 180);
+  };
+  box.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const one = e.target.closest("[data-sent]"), push = e.target.closest("[data-sent-push]");
+    if (push) {
+      push.disabled = true;
+      const problem = await turnPushOn();
+      const note = box.querySelector("[data-sent-note]");
+      note.hidden = false;
+      note.textContent = problem || "✓ התראות הופעלו. שלחנו התראת בדיקה.";
+      if (problem) push.disabled = false;
+      else push.remove();
+    } else if (one) {
+      done();
+      openTitle(one.dataset.sent);
+    } else if (e.target === box || e.target.closest("[data-sent-ok]")) done();
+  });
+  document.body.append(box);
+  api("/api/recommend/shown", { method: "POST", body: JSON.stringify({ until: Math.max(...list.map((r) => r.at)) }) }).catch(() => {});
+}
+setInterval(() => showSent().catch(() => {}), 25000);
+document.addEventListener("visibilitychange", () => !document.hidden && setTimeout(() => showSent().catch(() => {}), 800));
+
 // What this profile marked "not for me", to bring back.
 async function bindNotForMe() {
   const { hidden = [] } = await api("/api/rate");
@@ -1572,7 +1663,7 @@ async function bindPush() {
   const pushOn = localStorage.getItem(pushFlag()) === "1";
   const title = `<h3>התראות על פרקים חדשים והמלצות ${pushOn ? `<span class="ok-mark">✓ פעיל במכשיר הזה</span>` : ""}</h3>`;
   const intro = `<p class="small">כשמתווסף פרק חדש לסדרה שברשימה שלכם, או כשמישהו ממליץ לכם על משהו, תקבלו התראה למכשיר. ההתראות של כל פרופיל נפרדות.</p>`;
-  const supported = window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const supported = PUSH_HERE;
   const st = await api("/api/push").catch(() => ({ available: false }));
   if (!st.available) {
     card.innerHTML = title + intro + `<p class="small">צריך לעדכן את Shay's Time במק כדי להפעיל התראות.</p>`;
@@ -1589,30 +1680,18 @@ async function bindPush() {
   }
   card.innerHTML = title + intro + `<div class="row-buttons"><button class="btn primary" id="pushOn">${pushOn ? "שליחת התראת בדיקה" : "🔔 הפעלת התראות"}</button>${pushOn ? `<button class="btn" id="pushOff">כיבוי במכשיר הזה</button>` : ""}</div><p class="small" id="pushNote"></p>`;
   $("#pushOn").onclick = async () => {
-    try {
-      const permission = await Notification.requestPermission();
-      if (permission !== "granted") {
-        $("#pushNote").textContent = "ההתראות חסומות. אפשר לאשר אותן בהגדרות של האייפון ← התראות ← Shay's Time.";
-        return;
-      }
-      const reg = await navigator.serviceWorker.ready;
-      let sub = await reg.pushManager.getSubscription();
-      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(st.key) });
-      await api("/api/push", { method: "POST", body: JSON.stringify({ subscription: sub.toJSON(), test: true }) });
-      localStorage.setItem(pushFlag(), "1");
-      toast("התראות הופעלו. שלחנו התראת בדיקה");
-      bindPush();
-    } catch (error) {
-      $("#pushNote").textContent = "לא הצלחתי להפעיל התראות במכשיר הזה. נסו שוב.";
-    }
+    const problem = await turnPushOn();
+    if (problem) return void ($("#pushNote").textContent = problem);
+    toast("התראות הופעלו. שלחנו התראת בדיקה");
+    bindPush();
   };
   if ($("#pushOff"))
     $("#pushOff").onclick = async () => {
       const reg = await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.getSubscription();
       if (sub) {
-        await api("/api/push", { method: "DELETE", body: JSON.stringify({ endpoint: sub.endpoint }) }).catch(() => {});
-        await sub.unsubscribe().catch(() => {});
+        const left = await api("/api/push", { method: "DELETE", body: JSON.stringify({ endpoint: sub.endpoint }) }).catch(() => ({ used: true }));
+        if (!left.used) await sub.unsubscribe().catch(() => {}); // Another profile on this phone may still get them.
       }
       localStorage.removeItem(pushFlag());
       toast("ההתראות כובו במכשיר הזה");
@@ -3919,10 +3998,15 @@ function recommendPicker(key) {
     event.stopPropagation();
     const to = profiles.find((p) => p.id === person.dataset.to);
     try {
-      await api("/api/recommend", { method: "POST", body: JSON.stringify({ to: to.id, key, name: findTitle(key)?.meta?.name || findTitle(key)?.title || "" }) });
-      toast(`ההמלצה נשלחה ל${to.name} ✓`);
+      box.querySelectorAll("button").forEach((b) => (b.disabled = true));
+      const t = findTitle(key) || openedTitle;
+      const r = await api("/api/recommend", { method: "POST", body: JSON.stringify({ to: to.id, key, name: t?.meta?.name || t?.title || "" }) });
       box.remove();
+      if (r.told === "phone") toast(`נשלח ל${to.name}, עם התראה לטלפון ✓`);
+      else if (r.told === "bot") toast(`נשלח ל${to.name}, עם הודעה בטלגרם ✓`);
+      else toast(`ההמלצה מחכה ל${to.name} באפליקציה, אבל בלי התראה: ההתראות שם כבויות.`, "info", t ? { label: "לשלוח הודעה", run: () => shareTitle(t) } : null);
     } catch (_) {
+      box.querySelectorAll("button").forEach((b) => (b.disabled = false));
       toast("לא הצלחתי לשלוח. נסו שוב.");
     }
   });
@@ -5907,6 +5991,9 @@ async function start() {
     phoneUpdated();
     phoneNext();
     setTimeout(() => autoDownloadNext(), 5000);
+    keepPushOn().catch(() => {});
+    sentChecked = 0;
+    setTimeout(() => showSent().catch(() => {}), 1500);
   } catch (error) {
     // No answer from the Mac at all (not an error it sent): show what is on this phone.
     if (error instanceof TypeError) enterOffline();

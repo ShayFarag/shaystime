@@ -137,18 +137,22 @@ class Push:
         return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
     def send(self, subscription: dict, payload: dict) -> bool:
-        """False when the phone turned notifications off (the subscription is gone)."""
+        """False when the phone turned notifications off (the subscription is gone); raises when
+        the notification could not be sent."""
         from pywebpush import WebPushException, webpush
 
         try:
             webpush(subscription, json.dumps(payload, ensure_ascii=False), vapid_private_key=self.vapid(),
-                    vapid_claims={"sub": "mailto:noreply@shaystime.app"}, ttl=86400)
+                    vapid_claims={"sub": "mailto:noreply@shaystime.app"}, ttl=86400, timeout=10)
             return True
         except WebPushException as error:
             status = getattr(getattr(error, "response", None), "status_code", None)
-            return status not in (404, 410)
-        except Exception:
-            return True
+            if status in (404, 410):
+                return False
+            # Never the error itself: it may hold the phone's private address.
+            raise RuntimeError(f"the notification service answered {status}") from None
+        except Exception as error:
+            raise RuntimeError(type(error).__name__) from None
 
 
 QUALITY_RANK = {"360p": 0, "480p": 1, "576p": 2, None: 3, "720p": 4, "1080p": 6, "2160p": 7}

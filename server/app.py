@@ -1005,26 +1005,29 @@ async def announce_new_episodes():
         await push_to(pid, payload)
 
 
+background: set = set()  # Tasks that go on after the answer; kept, or Python may drop them.
 QUALITY_NAMES = {"2160p": "4K", "1080p": "Full HD (1080p)", "720p": "HD (720p)"}
 
 
-async def push_to(pid: str, payload: dict):
+async def push_to(pid: str, payload: dict) -> int:
     """A banner on every phone where this profile turned notifications on; a phone that no
-    longer takes them is forgotten."""
-    subs = (state.data.get("push") or {}).get(pid) or []
+    longer takes them is forgotten. Returns how many phones got it."""
+    subs = list((state.data.get("push") or {}).get(pid) or [])
     if not subs or not push.available:
-        return
+        print(f"[push] {pid}: " + ("notifications are not on, on any phone" if push.available else "pywebpush is not installed"))
+        return 0
     loop = asyncio.get_running_loop()
-    kept = []
-    for sub in subs:
-        try:
-            if await loop.run_in_executor(None, push.send, sub, payload):
-                kept.append(sub)
-        except Exception as error:
-            print(f"Could not send a notification: {error!r}")
-            kept.append(sub)
-    state.data.setdefault("push", {})[pid] = kept
-    state.save()
+    answers = await asyncio.gather(*(loop.run_in_executor(None, push.send, sub, payload) for sub in subs), return_exceptions=True)
+    gone = {sub["endpoint"] for sub, answer in zip(subs, answers) if answer is False}
+    for answer in answers:
+        if isinstance(answer, BaseException):
+            print(f"Could not send a notification: {answer!r}")
+    if gone:  # Only these: another phone may have been added meanwhile.
+        state.data["push"][pid] = [s for s in state.data["push"].get(pid) or [] if s.get("endpoint") not in gone]
+        state.save()
+    sent = sum(1 for a in answers if a is True)
+    print(f"[push] {pid}: {sent} of {len(subs)} phones" + (f", {len(gone)} no longer take notifications" if gone else ""))
+    return sent
 
 
 async def describe_library() -> int:
@@ -1089,7 +1092,10 @@ async def browse(request: Request):
         top = [t for pair in zip(*tops) for t in pair] + tops[0][len(tops[1]):] + tops[1][len(tops[0]):]
         if len(top) >= 3:
             rows.insert(0, {"name": "טופ 10 השבוע", "keys": [t["key"] for t in top[:10]], "top": True})
-    rows[0:0] = personal_rows(person, everything, prefs["show_foryou"])
+    sent = await recommended_to(person)
+    rows[0:0] = personal_rows(person, everything, prefs["show_foryou"], sent)
+    here = {t["key"] for t in titles}
+    titles = titles + [t for t, _ in sent if t["key"] not in here]  # Found by a search, or outside the library.
     shown = {k for row in rows for k in row["keys"]}
     on_home = [t for t in titles if t["key"] in shown]
     want_posters(on_home)
@@ -1103,21 +1109,33 @@ async def browse(request: Request):
             "shelves": library_cache.get("shelves") or [], **reading_status()}
 
 
-def personal_rows(person: dict, titles: list[dict], guesses: bool = True) -> list[dict]:
+async def recommended_to(person: dict) -> list[tuple[dict, dict]]:
+    """(title, note) for everything others recommended to this profile that it did not start yet,
+    also when only a search ever found it."""
+    started = {p.get("key") for p in (person.get("progress") or {}).values()}
+    no = foryou.not_for(person, library_cache.get("titles") or [])
+    out, keys = [], set()
+    for note in list(person.get("inbox") or []):
+        t = await any_title(note["key"], note.get("name") or "")
+        if t and t["key"] not in keys and t["key"] not in no and not {t["key"], note["key"]} & started and visible_titles(person, [t]):
+            keys.add(t["key"])
+            out.append((visible_titles(person, [t])[0], note))
+    return out
+
+
+def personal_rows(person: dict, titles: list[dict], guesses: bool = True, sent: list | None = None) -> list[dict]:
     """Rows made for the profile: what others recommended to it, what it would like, and more
     like the last thing it watched."""
     no = foryou.not_for(person, titles)
     by_key = {k: t for k, t in (library_cache.get("by_key") or {}).items() if k not in no}
     rows = []
-    started = {p.get("key") for p in (person.get("progress") or {}).values()}
     fresh = news.unseen(person, by_key)
     if fresh:
         rows.append({"name": "🔔 פרקים חדשים ברשימה שלך", "keys": [n["key"] for n in fresh], "news": True,
                      "label": {n["key"]: f"עונה {n['season']} · פרק {n['episode']}" for n in fresh}})
-    inbox = [r for r in person.get("inbox") or [] if r["key"] in by_key and r["key"] not in started]
-    if inbox:
-        rows.append({"name": "המלצות בשבילך", "keys": [r["key"] for r in inbox], "inbox": True,
-                     "from": {r["key"]: r["from"] for r in inbox}})
+    if sent:
+        rows.append({"name": "המלצות בשבילך", "keys": [t["key"] for t, _ in sent], "inbox": True,
+                     "from": {t["key"]: note["from"] for t, note in sent}})
     if not guesses:
         return rows
     try:
@@ -1873,8 +1891,10 @@ async def push_subscribe(request: Request):
     state.data["push"][pid] = (subs + [{"endpoint": endpoint, "keys": sub["keys"]}])[-10:]
     state.save()
     if body.get("test") and push.available:
-        await asyncio.get_running_loop().run_in_executor(None, push.send, sub, {
+        arrived = await asyncio.get_running_loop().run_in_executor(None, push.send, sub, {  # Fails aloud: the phone says it did not work.
             "title": "Shay's Time 🍿", "body": "מעולה! מעכשיו תקבלו כאן התראה על פרק חדש בסדרות שברשימה שלכם ועל המלצות שישלחו לכם.", "url": "/#/"})
+        if not arrived:
+            raise HTTPException(502)
     return {"ok": True}
 
 
@@ -1885,7 +1905,8 @@ async def push_unsubscribe(request: Request):
     subs = state.data.setdefault("push", {})
     subs[pid] = [s for s in subs.get(pid) or [] if s.get("endpoint") != endpoint]
     state.save()
-    return {"ok": True}
+    # Another profile on the same phone may still want them.
+    return {"ok": True, "used": any(s.get("endpoint") == endpoint for each in subs.values() for s in each)}
 
 
 @app.get("/api/suggest")
@@ -2952,14 +2973,45 @@ async def recommend(request: Request):
         raise HTTPException(400)
     sender = next(p["name"] for p in state.data["profiles"] if p["id"] == me_id)
     person = state.data["people"].setdefault(to, {"progress": {}, "mylist": [], "recent": []})
-    inbox = [r for r in person.get("inbox") or [] if r["key"] != key]
-    person["inbox"] = [{"key": key, "from": sender, "at": time.time()}] + inbox[:29]
-    state.save()
-    t = library_title(key)
+    t = await any_title(key, str(body.get("name") or "")[:120])
     name = ((t or {}).get("meta") or {}).get("name") or (t or {}).get("title") or str(body.get("name") or "")[:120]
-    asyncio.create_task(push_to(to, {
+    inbox = [r for r in person.get("inbox") or [] if r["key"] != key]
+    person["inbox"] = [{"key": key, "from": sender, "at": time.time(), "name": name}] + inbox[:29]
+    state.save()
+    # Who sent it hears whether the other phone was told, and by what.
+    job = asyncio.create_task(push_to(to, {
         "title": f"{sender} ממליץ/ה לך 🍿", "body": f"{name} · מחכה לך בדף הבית" if name else "המלצה חדשה מחכה לך בדף הבית",
         "url": "/#/t/" + quote(key, safe=""), "tag": "rec-" + key}))
+    background.add(job)
+    job.add_done_callback(background.discard)
+    try:
+        if await asyncio.wait_for(asyncio.shield(job), 12):
+            return {"ok": True, "told": "phone"}
+    except asyncio.TimeoutError:
+        return {"ok": True, "told": "phone"}  # Still on its way.
+    if await mybot.tell(to, f"💌 <b>{escape(sender)}</b> ממליץ/ה לך: <b>{escape(name)}</b>\nזה מחכה לך בדף הבית של Shay's Time."):
+        return {"ok": True, "told": "bot"}
+    return {"ok": True, "told": ""}
+
+
+@app.get("/api/recommend")
+async def new_recommendations(request: Request):
+    """What others recommended to this profile and it was not shown yet."""
+    me = state.person(request)
+    fresh = [(t, note) for t, note in await recommended_to(me) if not note.get("shown") and time.time() - note.get("at", 0) < 30 * 86400]
+    return {"new": [{"key": t["key"], "name": (t.get("meta") or {}).get("name") or t["title"], "from": note["from"], "at": note["at"],
+                     "poster": (t.get("meta") or {}).get("poster"), "kind": t["kind"]} for t, note in fresh[:5]]}
+
+
+@app.post("/api/recommend/shown")
+async def recommendations_shown(request: Request):
+    until = (await request.json()).get("until")
+    if not isinstance(until, (int, float)):
+        raise HTTPException(400)
+    for note in state.person(request).get("inbox") or []:
+        if note.get("at", 0) <= until:
+            note["shown"] = True
+    state.save()
     return {"ok": True}
 
 
@@ -2967,7 +3019,8 @@ async def recommend(request: Request):
 async def dismiss_recommendation(request: Request):
     key = str((await request.json()).get("key") or "")
     me = state.person(request)
-    me["inbox"] = [r for r in me.get("inbox") or [] if r["key"] != key]
+    same = {key} | {note["key"] for t, note in await recommended_to(me) if t["key"] == key}
+    me["inbox"] = [r for r in me.get("inbox") or [] if r["key"] not in same]
     state.save()
     return {"ok": True}
 

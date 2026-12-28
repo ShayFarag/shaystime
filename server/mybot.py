@@ -84,15 +84,18 @@ class MyBot:
         return await self._call("sendMessage", **body)
 
     async def tell(self, pid: str, text: str, buttons: list | None = None):
-        """A message to everyone linked to this profile."""
+        """A message to everyone linked to this profile. Returns how many got it."""
+        sent = 0
         for chat, p in list(self.people.items()):
             if p == pid:
                 try:
                     await self.say(int(chat), text, buttons)
+                    sent += 1
                 except BotError as error:
                     if str(error) == "blocked":  # They blocked the bot.
                         self.people.pop(chat, None)
                         self._save()
+        return sent
 
     # ---------- turning it on ----------
     async def connect(self, token: str):

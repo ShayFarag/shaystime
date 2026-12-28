@@ -1894,3 +1894,7 @@ html.shell { height: 100%; overflow: hidden; --tint-time: 0s; }
   overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch;
 }
 @media (max-width: 640px) { .shell body.home #main { margin: 0; padding-top: 0; } }
+
+/* What someone recommended, shown when the app opens. */
+.sent-list { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow-y: auto; margin: 0 0 16px; }
+.sent-box [data-sent-note] { margin: 12px 0 0; }
