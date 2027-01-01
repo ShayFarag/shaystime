@@ -1898,3 +1898,10 @@ html.shell { height: 100%; overflow: hidden; --tint-time: 0s; }
 /* What someone recommended, shown when the app opens. */
 .sent-list { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow-y: auto; margin: 0 0 16px; }
 .sent-box [data-sent-note] { margin: 12px 0 0; }
+
+/* Installing as an app (Android). */
+.install-banner { position: relative; margin: 16px 4vw; }
+.install-banner > [data-install-away] { position: absolute; top: 12px; inset-inline-end: 12px; }
+.install-banner h3 { padding-inline-end: 44px; }
+.install-banner p, #installCard p { margin: 0 0 12px; } .install-banner p:last-child, #installCard p:last-child { margin-bottom: 0; }
+[data-install-body] .row-buttons + p { margin-top: 12px; }

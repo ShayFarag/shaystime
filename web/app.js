@@ -698,8 +698,11 @@ async function showHome() {
   const hero = byKey[browse.hero];
   const heroes = (browse.heroes || []).map((k) => byKey[k]).filter(Boolean);
   html += greetingHtml(Boolean(hero || heroes.length));
+  const install = installBanner();
   if (heroes.length > 1) html += carouselHtml(heroes);
   else if (hero) html += heroHtml(hero);
+  html += install;
+  if (install) bindInstall();
   if (browse.titles.length >= 12) html += tonightCard();
   html += arrivedHtml(); // What a search was waiting for, right under the big pictures.
   if (browse.scanning && browse.titles.length < 20) {
@@ -1347,6 +1350,7 @@ async function showSettings() {
   if (mine) applyPrefs(mine);
   main.innerHTML = `<section class="section page settings-page"><h2>הגדרות</h2>
     <div id="healthNote"></div>
+    ${installCard()}
     ${personalSettings()}
     ${(window.UPDATES || []).length ? `<details class="setting-card whats-new"><summary><h3>מה חדש באפליקציה</h3></summary>
       ${window.UPDATES.slice(0, 8).map((u) => `<div class="update-entry"><div class="small">${esc(u.id.split("-").reverse().join("."))} · ${esc(u.title || "")}</div>${updateHtml(u)}</div>`).join("")}</details>` : ""}
@@ -1394,6 +1398,7 @@ async function showSettings() {
           : "לא הצלחתי לבדוק את המפתח. ודאו שהמחשב מחובר לאינטרנט ונסו שוב.";
     }
   };
+  bindInstall();
   bindPersonalSettings();
   bindTvCard();
   bindBigScreen();
@@ -1519,11 +1524,87 @@ async function loadBackups() {
   });
 }
 
+/* ---------- the app on the home screen ---------- */
+
+// On an iPhone every icon on the home screen opens as an app. Android does so only when the app
+// is installed from the secure address; anything else it puts there is a link to a web page.
+const ANDROID = /Android/.test(navigator.userAgent) && !TV_BROWSER.test(navigator.userAgent);
+const IN_OTHER_APP = ANDROID && /; wv\)|FBAN|FBAV|Instagram/.test(navigator.userAgent); // A page inside WhatsApp, Facebook…
+const STANDALONE = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+let installPrompt = null;
+let secureHost = null;
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  installPrompt = event;
+  paintInstall();
+});
+window.addEventListener("appinstalled", () => {
+  installPrompt = null;
+  paintInstall(true);
+  toast("האפליקציה הותקנה. מעכשיו פותחים אותה מהאייקון ✓");
+});
+
+function installHtml(installed) {
+  if (installed) return `<p>✓ האפליקציה מותקנת. סוגרים את הדפדפן ופותחים אותה מהאייקון במסך הבית.</p>
+    <p class="small">נשאר אייקון ישן שנפתח כאתר? אפשר למחוק אותו.</p>`;
+  if (APPLE_TOUCH) return `<p class="small">בספארי לוחצים על כפתור השיתוף ← <b>הוספה למסך הבית</b>, ופותחים מהאייקון.</p>`;
+  const link = secureHost ? `https://${secureHost}/` : "";
+  const chrome = secureHost ? `intent://${secureHost}/#Intent;scheme=https;package=com.android.chrome;end` : "";
+  if (!window.isSecureContext) return link
+    ? `<p>כדי שזה ייפתח כאפליקציה ולא כאתר, מתקינים מהכתובת המאובטחת:</p>
+      <div class="row-buttons"><a class="btn primary" href="${esc(IN_OTHER_APP ? chrome : link)}">מעבר לכתובת המאובטחת</a></div>
+      <p class="small">שם לוחצים "התקנה". לא נפתח? מוודאים ש-Tailscale מחובר בטלפון, ושבמק הריצו פעם אחת <code dir="ltr">tailscale serve --bg 8080</code>.</p>`
+    : `<p class="small">כדי שזה ייפתח כאפליקציה ולא כאתר, צריך להתקין מהכתובת המאובטחת (https://…ts.net): מחברים את Tailscale במק ובטלפון, ומריצים במק פעם אחת <code dir="ltr">tailscale serve --bg 8080</code>.</p>`;
+  if (IN_OTHER_APP) return `<p>הדף פתוח בתוך אפליקציה אחרת. כדי להתקין, פותחים אותו בכרום.</p>
+    ${chrome ? `<div class="row-buttons"><a class="btn primary" href="${esc(chrome)}">פתיחה בכרום</a></div>` : ""}`;
+  if (installPrompt) return `<p>לחיצה אחת, ומקבלים אפליקציה אמיתית במסך הבית: מסך מלא, בלי שורת כתובת.</p>
+    <div class="row-buttons"><button type="button" class="btn primary" data-install>📲 התקנה</button></div>`;
+  return `<p class="small">בכרום: לוחצים ⋮ למעלה ← <b>הוספה למסך הבית</b> ← <b>התקנה</b> (לא "יצירת קיצור דרך", שנפתח כאתר).
+    יש כבר אייקון שנפתח כאתר? מוחקים אותו קודם. כבר מותקן? פותחים מהאייקון.</p>`;
+}
+
+function paintInstall(installed = false) {
+  document.querySelectorAll("[data-install-body]").forEach((el) => (el.innerHTML = installHtml(installed)));
+}
+
+async function bindInstall() {
+  if (ANDROID && !STANDALONE && secureHost === null) {
+    secureHost = (await api("/api/address").catch(() => ({}))).host || "";
+    paintInstall();
+  }
+}
+
+function installCard() {
+  if (STANDALONE || !(ANDROID || APPLE_TOUCH)) return "";
+  return `<div class="setting-card" id="installCard"><h3>📲 התקנה כאפליקציה</h3><div data-install-body>${installHtml()}</div></div>`;
+}
+
+// On the home page, until it is installed or put away. An iPhone's Safari needs no help with it.
+function installBanner() {
+  if (STANDALONE || !ANDROID || offlineMode || localStorage.getItem("installAway")) return "";
+  return `<div class="setting-card install-banner"><button type="button" class="p-round small" data-install-away aria-label="סגירה" title="סגירה">✕</button>
+    <h3>📲 להתקין כאפליקציה</h3><div data-install-body>${installHtml()}</div></div>`;
+}
+
+document.addEventListener("click", async (event) => {
+  if (event.target.closest("[data-install-away]")) {
+    localStorage.setItem("installAway", "1");
+    document.querySelector(".install-banner")?.remove();
+  } else if (event.target.closest("[data-install]") && installPrompt) {
+    const ask = installPrompt;
+    installPrompt = null; // A phone lets each one be used once.
+    try {
+      await ask.prompt();
+      await ask.userChoice;
+    } catch (_) {}
+    paintInstall();
+  }
+});
+
 /* ---------- notifications: a new episode of a show on my list ---------- */
 
 // Each profile turns notifications on for itself, on each of its devices.
 const pushFlag = () => `pushOn:${profileId()}`;
-const STANDALONE = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
 
 function keyBytes(b64) {
   const pad = "=".repeat((4 - (b64.length % 4)) % 4);
@@ -1549,7 +1630,7 @@ async function pushAddress(key) {
 /* Turns notifications on for this profile on this device. Returns what went wrong, or "". */
 async function turnPushOn() {
   try {
-    if ((await Notification.requestPermission()) !== "granted") return "ההתראות חסומות. אפשר לאשר אותן בהגדרות של האייפון ← התראות ← Shay's Time.";
+    if ((await Notification.requestPermission()) !== "granted") return `ההתראות חסומות. אפשר לאשר אותן בהגדרות של ${APPLE_TOUCH ? "האייפון" : ANDROID ? "הטלפון" : "הדפדפן"} ← התראות ← Shay's Time.`;
     const st = await api("/api/push");
     if (!st.available) return "צריך לעדכן את Shay's Time במק כדי להפעיל התראות.";
     const sub = await pushAddress(st.key);
@@ -1674,6 +1755,8 @@ async function bindPush() {
     card.innerHTML = title + intro + `<p class="small">${
       iOS && !STANDALONE
         ? "באייפון התראות עובדות רק מהאייקון במסך הבית: פותחים את הכתובת המאובטחת (https://…ts.net) בספארי, לוחצים שיתוף ← <b>הוסף למסך הבית</b>, ונכנסים מהאייקון."
+        : ANDROID
+          ? "באנדרואיד התראות עובדות רק מהכתובת המאובטחת (https://…ts.net): מתקינים ממנה את האפליקציה (למעלה בעמוד הזה) ונכנסים מהאייקון."
         : "המכשיר או הכתובת הזאת לא תומכים בהתראות. באייפון: פותחים מהאייקון במסך הבית, בכתובת המאובטחת (https://…ts.net)."
     }</p>`;
     return;

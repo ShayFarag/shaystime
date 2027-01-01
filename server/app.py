@@ -40,6 +40,7 @@ from . import spelling
 from .bots import BUILTIN_BOTS, SearchBots
 from .found import Found
 from .transcode import SEG, Transcoder, needs_converting, playlist as hls_playlist
+from . import invites as invites_module
 from .invites import Invites, TailscaleError as InviteError
 from .catalog import Catalog
 from .downloads import Downloads
@@ -329,6 +330,14 @@ async def check_pin(request: Request):
     response = JSONResponse({"ok": True})
     response.set_cookie("tf", PIN_TOKEN, max_age=365 * 86400, httponly=True, samesite="lax")
     return response
+
+
+@app.get("/api/address")
+async def secure_address():
+    """This Mac's secure address in Tailscale: only from there can a phone install the app."""
+    if not invites.host:
+        invites.remember_host(await invites_module.local_name())
+    return {"host": invites.host}
 
 
 @app.get("/api/config")

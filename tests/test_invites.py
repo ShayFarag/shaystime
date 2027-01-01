@@ -284,3 +284,9 @@ def test_the_owner_sees_the_waiting_key_to_approve_it_in_the_app():
     assert inv.public()["key_id"] is None and inv.public(owner=True)["key_id"] == inv.items[0]["id"]
     run(inv.answer_in_app(inv.items[0]["id"], True))
     assert inv.key == KEY
+
+
+def test_the_guest_gets_both_kinds_of_phones():
+    from server.invites import guest_message
+    text = guest_message("https://login.tailscale.com/x", "mac.tail1.ts.net")
+    assert "apps.apple.com" in text and "play.google.com" in text and "https://mac.tail1.ts.net" in text and "התקנה" in text

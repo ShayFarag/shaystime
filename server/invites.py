@@ -433,8 +433,12 @@ class _Quiet:
 def guest_message(url: str, host: str) -> str:
     address = f"https://{host}" if host else "הכתובת ששי ישלח"
     return ("הוזמנת ל-Shay's Time 🍿\n"
-            "1. מתקינים את Tailscale: https://apps.apple.com/app/tailscale/id1470499037\n"
-            "2. נכנסים לאפליקציה (עם חשבון גוגל או אפל).\n"
+            "1. מתקינים את Tailscale:\n"
+            "   אייפון: https://apps.apple.com/app/tailscale/id1470499037\n"
+            "   אנדרואיד: https://play.google.com/store/apps/details?id=com.tailscale.ipn\n"
+            "2. נכנסים לאפליקציה (עם חשבון גוגל או אפל), ומשאירים אותה מחוברת.\n"
             f"3. פותחים את ההזמנה ומאשרים: {url}\n"
-            f"4. פותחים בספארי: {address}\n"
-            "5. לוחצים על כפתור השיתוף ← הוספה למסך הבית.")
+            f"4. פותחים את הכתובת (באייפון בספארי, באנדרואיד בכרום): {address}\n"
+            "5. מתקינים:\n"
+            "   אייפון: כפתור השיתוף ← הוספה למסך הבית.\n"
+            "   אנדרואיד: לוחצים \"התקנה\" בדף הבית.")
