@@ -189,13 +189,13 @@ class MyBot:
         if text.startswith("/start "):
             pid, until = self.codes.pop(text[7:].strip(), (None, 0))
             if not pid or until < time.time():
-                return await self.say(chat["id"], "הקישור כבר לא בתוקף. פתחו קישור חדש: באפליקציה, הגדרות ← הבוט שלי.")
+                return await self.say(chat["id"], "הקישור כבר לא בתוקף. פתחו קישור חדש: באפליקציה, הגדרות ← הבוט בטלגרם.")
             self.people[who] = pid
             self._save()
             return await self.say(chat["id"], f"🎩 מחוברים לפרופיל <b>{html.escape(self.library.name(pid))}</b>.\n\n{HELP}")
         pid = self.people.get(who)
         if not pid or not self.library.name(pid):
-            return await self.say(chat["id"], "כדי להתחיל, פתחו אותי מתוך האפליקציה: הגדרות ← הבוט שלי ← חיבור הטלגרם שלי.")
+            return await self.say(chat["id"], "כדי להתחיל, פתחו אותי מתוך האפליקציה: הגדרות ← הבוט בטלגרם ← חיבור הטלגרם שלי.")
         if text == "/stop":
             self.people.pop(who, None)
             self._save()

@@ -2,7 +2,7 @@
 
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
-let token = "";
+let token = "", homeAddress = null;
 let current = { query: "", titles: [] };
 let playing = null; // { id, title, subtitle, poster, query, next }
 
@@ -686,6 +686,7 @@ async function showHome() {
   applyPrefs(home.prefs);
   seen = home.seen || {};
   wantedList = home.wanted || [];
+  ownerAccess = home.owner || "";
   dl = Object.fromEntries(home.downloads.map((i) => [i.id, i]));
   let html = home.online
     ? ""
@@ -703,6 +704,7 @@ async function showHome() {
   else if (hero) html += heroHtml(hero);
   html += install;
   if (install) bindInstall();
+  else if (home.taste === false && browse.titles.length >= 12 && !localStorage.getItem(`tasteAway:${profileId()}`)) html += tasteBanner();
   if (browse.titles.length >= 12) html += tonightCard();
   html += arrivedHtml(); // What a search was waiting for, right under the big pictures.
   if (browse.scanning && browse.titles.length < 20) {
@@ -1283,6 +1285,7 @@ function personalSettings() {
       <p class="small">הצבע של האפליקציה בפרופיל שלך.</p>
       <div class="swatches">${ACCENTS.map(([id, color, name]) => `<button type="button" class="swatch${prefs.accent === id ? " on" : ""}" data-accent="${id}" style="background:${color}" aria-label="${name}" title="${name}"></button>`).join("")}</div>
     </div>
+    <div class="setting-card" id="tasteCard"><h3>🎯 התאמת פרופיל צפייה</h3><p class="small">טוען…</p></div>
     <div class="setting-card"><h3>מראה הנגן</h3>
       <div class="skins">${SKINS.map(([id, name, note]) => `<button type="button" class="skin${prefs.player_skin === id ? " on" : ""}" data-skin="${id}">
         <span class="skin-pic ${id}" aria-hidden="true"><i class="t"></i><i class="p"></i><i class="b"></i></span><b>${name}</b><small>${note}</small></button>`).join("")}</div>
@@ -1300,7 +1303,7 @@ function personalSettings() {
     <div class="setting-card"><h3>דף הבית</h3>
       ${prefSwitch("hero_trailer", "טריילר ברקע", "במחשב ובטלוויזיה: הטריילר מתנגן בשקט מאחורי התמונה הגדולה")}
       ${prefSwitch("show_top10", "טופ 10 השבוע", "מה שכולם רואים עכשיו, מתוך הספרייה")}
-      ${prefSwitch("show_foryou", "מומלץ בשבילך", "לפי מה שצפית ושמרת")}
+      ${prefSwitch("show_foryou", "מומלץ בשבילך", "לפי מה שצפית, שמרת וענית בשאלון")}
       ${prefSwitch("show_new", "חדש בערוצים שלך", "מה שעלה לאחרונה בטלגרם")}
     </div>
     <div class="setting-card"><h3>מה להציג לי</h3>
@@ -1318,6 +1321,7 @@ function personalSettings() {
 }
 
 function bindPersonalSettings() {
+  bindTasteCard().catch(() => {});
   if ($("#settingsProfiles")) $("#settingsProfiles").onclick = () => showProfiles(true);
   main.querySelectorAll("[data-accent]").forEach((b) => (b.onclick = () => {
     main.querySelectorAll("[data-accent]").forEach((x) => x.classList.toggle("on", x === b));
@@ -1342,23 +1346,35 @@ function bindPersonalSettings() {
   }));
 }
 
-async function showSettings() {
-  document.title = "הגדרות · Shay's Time";
-  const page = location.hash;
-  const [st, mine] = await Promise.all([api("/api/settings"), api("/api/prefs").catch(() => null)]);
-  if (location.hash !== page) return; // Moved to another page meanwhile.
-  if (mine) applyPrefs(mine);
-  main.innerHTML = `<section class="section page settings-page"><h2>הגדרות</h2>
-    <div id="healthNote"></div>
-    ${installCard()}
-    ${personalSettings()}
-    ${(window.UPDATES || []).length ? `<details class="setting-card whats-new"><summary><h3>מה חדש באפליקציה</h3></summary>
-      ${window.UPDATES.slice(0, 8).map((u) => `<div class="update-entry"><div class="small">${esc(u.id.split("-").reverse().join("."))} · ${esc(u.title || "")}</div>${updateHtml(u)}</div>`).join("")}</details>` : ""}
-    ${bigScreenCard(st.tv)}
+// The Mac's settings are its owner's: "open", "locked" (after his code), or "" in any other profile.
+let ownerAccess = "";
+
+function ownerLocked() {
+  return `<details class="advanced"><summary><span>🔒 הגדרות מתקדמות <small>· רק לשי</small></span></summary>
+    <div class="setting-card"><p>כדי לפתוח במכשיר הזה, מקלידים את הקוד.</p>
+    <form id="ownerForm" class="tmdb-form"><input id="ownerCode" type="password" autocomplete="off" placeholder="הקוד" aria-label="קוד ההגדרות המתקדמות"><button class="btn primary" type="submit">פתיחה</button></form>
+    <p class="small" id="ownerNote">שכחתם? פותחים את האפליקציה במק עצמו (<bdi dir="ltr">http://localhost:8080</bdi>) ומסירים שם את הקוד.</p></div></details>`;
+}
+
+async function unlockOwner(event) {
+  event.preventDefault();
+  try {
+    await api("/api/owner/unlock", { method: "POST", body: JSON.stringify({ code: $("#ownerCode").value }) });
+  } catch (error) {
+    $("#ownerNote").textContent = error.message === "HTTP 429" ? "יותר מדי ניסיונות. חכו קצת ונסו שוב." : error.message === "HTTP 400" ? "הקוד לא נכון." : "לא הצלחתי לבדוק. נסו שוב.";
+    return;
+  }
+  await showSettings();
+  const box = $("details.advanced");
+  if (box) box.open = true;
+}
+
+function ownerSettings(st) {
+  return `<details class="advanced"><summary><span>הגדרות מתקדמות <small>· רק לשי: המק, טלגרם והחיבורים</small></span></summary>
+    <div class="setting-card" id="ownerCard"></div>
     <div class="setting-card" id="completeCard"><h3>📚 השלמת סדרות</h3><p class="small">טוען…</p></div>
-    <div class="setting-card" id="botCard"><h3>🤖 הבוט שלי</h3><p class="small">טוען…</p></div>
+    <div class="setting-card" id="botSetup"><h3>🤖 הבוט המשפחתי</h3><p class="small">טוען…</p></div>
     <div class="setting-card" id="macCard"><h3>מצב המק</h3><p class="small">טוען…</p></div>
-    <details class="advanced"><summary><span>הגדרות מתקדמות <small>· המק, טלגרם והחיבורים</small></span></summary>
     <div class="setting-card">
       <h3>פוסטרים ותקצירים בעברית ${st.tmdb ? `<span class="ok-mark">✓ מחובר</span>` : ""}</h3>
       ${st.tmdb
@@ -1381,9 +1397,52 @@ async function showSettings() {
       <h3>ערוצים</h3>
       <p class="small">כמה סרטונים נקראו מכל ערוץ. לוחצים על ערוץ כדי לראות את הפוסטים האחרונים שלו, ולמה כל אחד מופיע או לא מופיע באפליקציה.</p>
       <input id="channelFilter" class="channel-filter" placeholder="חיפוש ערוץ…" aria-label="חיפוש ערוץ">
-      <ul class="channel-list" id="channelList"><li class="small">טוען…</li></ul>
-    </div></details></section>`;
-  $("#tmdbForm").onsubmit = async (event) => {
+      <ul class="channel-list" id="channelList"><li class="small">טוען…</li></ul></div></details>`;
+}
+
+async function bindOwnerCard() {
+  const card = $("#ownerCard");
+  if (!card) return;
+  const { code } = await api("/api/owner");
+  card.innerHTML = `<h3>🔒 קוד להגדרות האלה ${code ? `<span class="ok-mark">✓ נעול</span>` : ""}</h3>
+    <p class="small">${code ? "כל מכשיר חדש מתבקש להקליד את הקוד פעם אחת. קוד חדש מנתק את שאר המכשירים." : "ההגדרות האלה מופיעות רק בפרופיל שלך. אבל מי שייכנס לפרופיל שלך יראה אותן, אז כדאי לנעול אותן בקוד."}</p>
+    <form id="ownerCodeForm" class="tmdb-form"><input id="ownerNew" type="password" autocomplete="new-password" minlength="4" maxlength="64" required placeholder="${code ? "קוד חדש" : "קוד, לפחות 4 תווים"}" aria-label="קוד חדש"><button class="btn primary" type="submit">${code ? "החלפה" : "נעילה"}</button></form>
+    ${code ? `<button type="button" class="link-button" id="ownerClear">הסרת הקוד</button>` : ""}`;
+  $("#ownerCodeForm").onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      await api("/api/owner", { method: "POST", body: JSON.stringify({ code: $("#ownerNew").value }) });
+    } catch (error) {
+      return toast(error.message === "HTTP 400" ? "צריך קוד של 4 תווים לפחות." : "הקוד לא נשמר. נסו שוב.", "error");
+    }
+    toast("ההגדרות נעולות בקוד ✓");
+    bindOwnerCard().catch(() => {});
+  };
+  if ($("#ownerClear")) $("#ownerClear").onclick = async () => {
+    if (!(await askConfirm("להסיר את הקוד?", "מי שייכנס לפרופיל שלך יראה את ההגדרות המתקדמות.", "הסרה", true))) return;
+    await api("/api/owner", { method: "DELETE" }).then(() => toast("הקוד הוסר ✓"), () => toast("לא הוסר. נסו שוב.", "error"));
+    bindOwnerCard().catch(() => {});
+  };
+}
+
+async function showSettings() {
+  document.title = "הגדרות · Shay's Time";
+  const page = location.hash;
+  const [st, mine, mac] = await Promise.all([api("/api/settings"), api("/api/prefs").catch(() => null), api("/api/owner").catch(() => null)]);
+  if (location.hash !== page) return; // Moved to another page meanwhile.
+  if (mine) applyPrefs(mine);
+  ownerAccess = mac?.access || "";
+  main.innerHTML = `<section class="section page settings-page"><h2>הגדרות</h2>
+    <div id="healthNote"></div>
+    ${installCard()}
+    ${personalSettings()}
+    ${(window.UPDATES || []).length ? `<details class="setting-card whats-new"><summary><h3>מה חדש באפליקציה</h3></summary>
+      ${window.UPDATES.slice(0, 8).map((u) => `<div class="update-entry"><div class="small">${esc(u.id.split("-").reverse().join("."))} · ${esc(u.title || "")}</div>${updateHtml(u)}</div>`).join("")}</details>` : ""}
+    ${bigScreenCard(st.tv)}
+    <div class="setting-card" id="botCard" hidden></div>
+    ${ownerAccess === "open" ? ownerSettings(st) : ownerAccess === "locked" ? ownerLocked() : ""}</section>`;
+  if ($("#ownerForm")) $("#ownerForm").onsubmit = unlockOwner;
+  if ($("#tmdbForm")) $("#tmdbForm").onsubmit = async (event) => {
     event.preventDefault();
     const key = $("#tmdbKey").value.trim();
     $("#tmdbNote").textContent = "בודק את המפתח מול TMDB…";
@@ -1402,15 +1461,12 @@ async function showSettings() {
   bindPersonalSettings();
   bindTvCard();
   bindBigScreen();
-  bindChannels().catch(() => {});
   bindPush().catch(() => {});
   bindWanted().catch(() => {});
   bindNotForMe().catch(() => {});
   loadBot().catch(() => {});
-  loadCompletion().catch(() => {});
-  loadBackups().catch(() => {});
-  loadMac().catch(() => {});
-  loadHidden().catch(() => {});
+  if (ownerAccess !== "open") return;
+  for (const load of [bindOwnerCard, bindChannels, loadCompletion, loadBackups, loadMac, loadHidden]) load().catch(() => {});
 }
 
 /* ---------- the Mac: free space, what takes room, and cleaning what can be made again ---------- */
@@ -1522,6 +1578,153 @@ async function loadBackups() {
       }
     };
   });
+}
+
+/* ---------- "what do you like to watch": a short questionnaire for each profile ---------- */
+
+function tasteBanner() {
+  return `<div class="setting-card install-banner"><button type="button" class="p-round small" data-taste-away aria-label="סגירה" title="סגירה">✕</button>
+    <h3>🎯 מה אתם אוהבים לראות?</h3><p>שאלון של חצי דקה, וההמלצות מתאימות לטעם שלכם.</p>
+    <div class="row-buttons"><button type="button" class="btn primary" data-taste>מתחילים</button></div></div>`;
+}
+
+async function bindTasteCard() {
+  const card = $("#tasteCard");
+  if (!card) return;
+  const q = await api("/api/taste");
+  const names = Object.fromEntries([...q.genres, ...q.stories, ...q.origins].map((o) => [o.id, o.name]));
+  const loved = q.mine.love.map((id) => names[id]).filter(Boolean);
+  card.innerHTML = `<h3>🎯 התאמת פרופיל צפייה ${q.done ? `<span class="ok-mark">✓ מולא</span>` : ""}</h3>
+    ${q.done && loved.length ? `<p>אהוב עליכם: ${loved.map(esc).join(" · ")}</p>` : ""}
+    <p class="small">${q.done ? "הטעם השתנה? אפשר לשנות מתי שרוצים." : "שאלון קצר: אילו סוגים וסיפורים אתם אוהבים, וההמלצות מתאימות לזה."} לכל פרופיל יש תשובות משלו.</p>
+    <div class="row-buttons"><button type="button" class="btn primary" data-taste>${q.done ? "שינוי התשובות" : "מתחילים"}</button>
+    ${q.done ? `<button type="button" class="btn" data-taste-forget>איפוס</button>` : ""}</div>`;
+}
+
+document.addEventListener("click", async (event) => {
+  if (event.target.closest("[data-taste-away]")) {
+    localStorage.setItem(`tasteAway:${profileId()}`, "1");
+    event.target.closest(".install-banner")?.remove();
+  } else if (event.target.closest("[data-taste]")) openTaste();
+  else if (event.target.closest("[data-taste-forget]")) {
+    if (!(await askConfirm("לאפס את השאלון?", "ההמלצות יחזרו להתבסס רק על מה שצפיתם ושמרתם.", "איפוס"))) return;
+    try {
+      await api("/api/taste", { method: "DELETE" });
+    } catch (_) {
+      return toast("לא הצלחתי לאפס. נסו שוב.", "error");
+    }
+    bindTasteCard().catch(() => {});
+  }
+});
+
+async function openTaste() {
+  if ($(".taste-box")) return;
+  let q;
+  try {
+    q = await api("/api/taste");
+  } catch (_) {
+    return toast("השאלון לא נטען. נסו שוב.", "error");
+  }
+  if ($(".taste-box")) return; // Pressed twice.
+  const who = profileId(), back = document.activeElement;
+  const love = new Set(q.mine.love), less = new Set(q.mine.less), liked = new Set(q.mine.liked);
+  let kind = q.mine.kind || "", step = 0, titles = null, picks = null, busy = false, saved = false;
+  const answer = () => ({ love: [...love], less: [...less], kind, liked: [...liked] });
+  const chips = (list, on, group) => `<div class="taste-chips">${list.map((o) =>
+    `<button type="button" class="chip${on(o.id) ? " on" : ""}" data-pick="${group}:${esc(o.id)}" aria-pressed="${on(o.id)}">${esc(o.name)}</button>`).join("")}</div>`;
+  const posters = (list, attr) => `<div class="taste-posters">${list.map((t) => `<button type="button" class="taste-poster${attr === "liked" && liked.has(t.key) ? " on" : ""}" ${attr === "liked" ? `data-pick="liked:${esc(t.key)}" aria-pressed="${liked.has(t.key)}"` : `data-taste-open="${esc(t.key)}"`}>
+      ${t.poster ? `<img src="${esc(t.poster)}" alt="" loading="lazy">` : `<span class="taste-blank" aria-hidden="true">🎬</span>`}<b dir="auto">${esc(t.name)}</b>${t.why ? `<small>${esc(t.why)}</small>` : ""}</button>`).join("")}</div>`;
+  const steps = [
+    () => ["מה אתם הכי אוהבים לראות?", "אפשר לבחור כמה שרוצים", chips(q.genres, (id) => love.has(id), "love")],
+    () => ["אילו סיפורים תופסים אתכם?", "למשל, מבוסס על סיפור אמיתי", chips(q.stories, (id) => love.has(id), "love")],
+    () => ["ומה פחות בשבילכם?", "נציע מזה פחות. זה לא נעלם מהאפליקציה", chips(q.genres.filter((o) => !love.has(o.id)), (id) => less.has(id), "less")],
+    () => ["סרטים או סדרות?", "", chips(q.kinds, (id) => kind === id, "kind") + `<h4>ומאיפה?</h4>` + chips(q.origins, (id) => love.has(id), "love")],
+    () => ["אילו מאלה כבר אהבתם?", "ככה נדע לחפש דומים להם", titles === null ? `<div class="spinner"></div>`
+      : titles.length ? posters(titles, "liked") : `<p>אין עדיין מספיק כותרים עם תמונה. אפשר להמשיך.</p>`],
+  ];
+  const box = document.createElement("div");
+  box.className = "ask taste-box";
+  box.innerHTML = `<div class="ask-card taste-card" role="dialog" aria-modal="true" aria-labelledby="tasteTitle"></div>`;
+  const draw = (top = true) => {
+    const card = box.firstElementChild, at = card.querySelector(".taste-body")?.scrollTop || 0;
+    const end = step === steps.length;
+    const [title, note, body] = end
+      ? ["🎉 הנה מה שמתאים לכם", "ההמלצות בדף הבית כבר התעדכנו", picks?.length ? posters(picks, "open") : `<p>שמרנו את התשובות. ככל שהספרייה תתמלא, יופיעו יותר התאמות.</p>`]
+      : steps[step]();
+    card.innerHTML = `<div class="taste-head"><button type="button" class="p-round small" data-ask="0" aria-label="סגירה">✕</button>
+      <div class="taste-dots" role="img" aria-label="שלב ${Math.min(step + 1, steps.length)} מתוך ${steps.length}">${steps.map((_, i) => `<i class="${i < step ? "done" : i === step ? "now" : ""}"></i>`).join("")}</div></div>
+      <h3 id="tasteTitle">${title}</h3>${note ? `<p class="small">${note}</p>` : ""}<div class="taste-body">${body}</div>
+      <div class="taste-foot">${end ? `<button type="button" class="btn primary" data-ask="0">לדף הבית</button>`
+        : `${step ? `<button type="button" class="btn" data-taste-back>חזרה</button>` : ""}<button type="button" class="btn primary" data-taste-next>${step === steps.length - 1 ? "סיום" : "המשך"}</button>`}</div>`;
+    if (!top) card.querySelector(".taste-body").scrollTop = at;
+  };
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    box.classList.add("going");
+    setTimeout(() => box.remove(), 180);
+    if (!saved || who !== profileId()) return back?.isConnected && back.focus?.({ preventScroll: true });
+    if (location.hash === "#/settings") bindTasteCard().catch(() => {});
+    else if (!location.hash || location.hash === "#/") showHome().catch(() => {});
+  };
+  const onKey = (e) => {
+    if (e.key !== "Escape" || !$("#titleModal").hidden) return;
+    e.stopImmediatePropagation();
+    close();
+  };
+  box.addEventListener("click", async (e) => {
+    const pick = e.target.closest("[data-pick]"), open = e.target.closest("[data-taste-open]");
+    e.stopPropagation();
+    if (pick) {
+      const [group, ...rest] = pick.dataset.pick.split(":"), id = rest.join(":");
+      if (group === "kind") kind = id;
+      else {
+        const set = { love, less, liked }[group];
+        set.has(id) ? set.delete(id) : set.add(id);
+        if (group === "love") less.delete(id);
+      }
+      box.querySelectorAll(`[data-pick^="${group}:"]`).forEach((b) => {
+        const mine = b.dataset.pick.slice(group.length + 1);
+        const on = group === "kind" ? kind === mine : { love, less, liked }[group].has(mine);
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-pressed", on);
+      });
+    } else if (open) {
+      close();
+      openTitle(open.dataset.tasteOpen);
+    } else if (e.target.closest('[data-ask="0"]')) close();
+    else if (e.target.closest("[data-taste-back]")) {
+      step -= 1;
+      draw();
+    } else if (e.target.closest("[data-taste-next]") && !busy) {
+      if (step < steps.length - 1) {
+        step += 1;
+        if (step === steps.length - 1) {
+          titles = null;
+          api("/api/taste/titles", { method: "POST", body: JSON.stringify(answer()) }).then((r) => r.titles, () => []).then((list) => {
+            titles = list;
+            if (step === steps.length - 1 && box.isConnected) draw();
+          });
+        }
+        return draw();
+      }
+      busy = true;
+      e.target.closest("button").disabled = true;
+      try {
+        if (who !== profileId()) return close();
+        picks = (await api("/api/taste", { method: "POST", body: JSON.stringify(answer()) })).picks.map((t) => ({ key: t.key, name: t.meta?.name || t.title, poster: t.meta?.poster, why: t.why }));
+        saved = true;
+        prefs.show_foryou = true;
+        step += 1;
+      } catch (_) {
+        toast("לא נשמר. נסו שוב.", "error");
+      }
+      busy = false;
+      draw();
+    }
+  });
+  document.addEventListener("keydown", onKey, true);
+  draw();
+  document.body.append(box);
 }
 
 /* ---------- the app on the home screen ---------- */
@@ -1883,11 +2086,12 @@ let inviteShown = "", sharesShown = "";
 async function showInvite(quiet = false) {
   document.title = "הזמנת חבר · Shay's Time";
   clearTimeout(invitePoll);
-  const st = await api("/api/invites");
+  const [st, mac] = await Promise.all([api("/api/invites"), api("/api/owner")]);
+  ownerAccess = mac.access;
   if (location.hash !== "#/invite") return;
   // Checked again in the background: the page is drawn again only if something changed,
   // so it does not jump while it is read.
-  const shown = JSON.stringify(st);
+  const shown = JSON.stringify([st, mac]);
   if (quiet && shown === inviteShown && $(".invite-page")) return pollInvite(st);
   inviteShown = shown;
   const scroll = pager().scrollTop;
@@ -1905,7 +2109,9 @@ async function showInvite(quiet = false) {
     </form>
     <p class="small" id="tsKeyNote"></p>`;
   let keyCard = "";
-  if (!st.ready) {
+  if (ownerAccess !== "open") {
+    if (!st.ready) keyCard = `<p class="small">שי עוד לא חיבר את Tailscale. אפשר לשלוח בקשה, והיא תצא אחרי שהוא יחבר.</p>`;
+  } else if (!st.ready) {
     keyCard = st.key_pending
       ? `<div class="setting-card"><h3>חיבור Tailscale</h3><p>⏳ המפתח מחכה לאישור של שי: בטלגרם, ב"הודעות שמורות", משיבים (Reply) להודעה על המפתח במילה <b>כן</b>.</p>${st.key_id ? `<div class="invite-share"><button class="btn primary" data-invite-answer="${esc(st.key_id)}" data-yes="1">✓ אישור המפתח</button><button class="btn" data-invite-answer="${esc(st.key_id)}" data-yes="0">דחייה</button></div>` : ""}</div>`
       : `<div class="setting-card"><h3>חיבור חד־פעמי ל-Tailscale</h3><p class="small">כדי שהאפליקציה תוכל לשתף את המק בעצמה. עושים את זה פעם אחת.</p>${keyForm(false)}</div>`;
@@ -1930,7 +2136,7 @@ async function showInvite(quiet = false) {
     ${keyCard}
     ${st.items.length ? `<div class="setting-card"><div class="card-head"><h3>בקשות</h3><button class="link-button" data-invite-clear>מחיקת הכל</button></div>
       <ul class="invite-list">${st.items.map((i) => inviteItem(i, st.owner)).join("")}</ul></div>` : ""}
-    ${st.owner && st.ready ? `<div class="setting-card" id="sharesCard">${sharesShown || `<h3>מי מחובר למק</h3><p class="small">טוען…</p>`}</div>` : ""}
+    ${st.owner && st.ready && ownerAccess === "open" ? `<div class="setting-card" id="sharesCard">${sharesShown || `<h3>מי מחובר למק</h3><p class="small">טוען…</p>`}</div>` : ""}
   </section>`;
   if (quiet) pager().scrollTop = scroll;
   if ($("#sharesCard") && !quiet) loadShares().catch(() => {});
@@ -2061,7 +2267,7 @@ function bigScreenCard(tv) {
         הסרט עובר לטלוויזיה באיכות מלאה, והאייפון נהיה שלט. אפשר לנעול אותו.
         <span class="small">צריך שהאייפון והאפל TV יהיו על ה-Wi-Fi של הבית.</span></li>
       <li><b>אפליקציה על האפל TV:</b> כל הספרייה באפליקציית Swiftfin, עם השלט של האפל TV. התקנה חד-פעמית:
-        <button class="link-button" id="toTvApp">איך מתקינים ›</button></li>
+        ${ownerAccess === "open" ? `<button class="link-button" id="toTvApp">איך מתקינים ›</button>` : "שי מגדיר אותה פעם אחת מהפרופיל שלו."}</li>
       <li><b>מחוץ לבית:</b> אפל TV של מישהו אחר? שיקוף מסך מהאייפון עובד מכל מקום.
         אפל TV שלכם? מתקינים עליו <a href="https://apps.apple.com/app/tailscale/id1470499037" target="_blank" rel="noopener"><u>Tailscale</u></a>, ואז AirPlay עובד גם משם.</li>
     </ol>
@@ -2083,7 +2289,7 @@ function bindBigScreen() {
   card.querySelectorAll("[data-copy]").forEach((el) => {
     el.onclick = () => navigator.clipboard?.writeText(el.dataset.copy).then(() => toast("הועתק"), () => {});
   });
-  $("#toTvApp").onclick = () => {
+  if ($("#toTvApp")) $("#toTvApp").onclick = () => {
     const box = $("details.advanced");
     if (box) box.open = true;
     $("#tvCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -2619,7 +2825,7 @@ function renderDownloads() {
   if (ON_PHONE || offlineMode) return renderPhoneDownloads();
   const items = Object.values(dl).sort((a, b) => a.added - b.added);
   // Only the progress changed: move the bars, and leave the page (pictures, scroll) as it is.
-  const shape = JSON.stringify([items.map((i) => [i.id, i.status, i.watched_at, i.delete_at, i.available, i.error]), dlSummary?.settings]);
+  const shape = JSON.stringify([items.map((i) => [i.id, i.status, i.watched_at, i.delete_at, i.available, i.error]), dlSummary?.settings, ownerAccess]);
   if (shape === downloadsShape && main.querySelector(".downloads")) {
     items.forEach((i) => main.querySelector(`.mac-list .download[data-id="${CSS.escape(i.id)}"] .bar`)?.style.setProperty("--p", dlPercent(i)));
     return;
@@ -2694,6 +2900,7 @@ function settingsPanel() {
   const usedText = `ההורדות תופסות ${size(dlSummary.used) || "0 מגה"}${st.limit_gb ? ` מתוך ${st.limit_gb} ג׳יגה` : ""}`;
   const freeText = dlSummary.free == null ? "🔌 הדיסק שנבחר לא מחובר" : `פנוי בדיסק: ${size(dlSummary.free)}`;
   const pct = st.limit_gb ? Math.min(100, (dlSummary.used / (st.limit_gb * 1024 ** 3)) * 100) : 0;
+  if (ownerAccess !== "open") return "";
   return `<div class="settings">
     <label><span>מחיקה אוטומטית</span><select data-setting="auto_delete_hours">${autoOptions}</select>
       <small>רק פרקים וסרטים שראיתם עד הסוף</small></label>
@@ -5098,7 +5305,11 @@ function addProfile() {
 async function deleteProfile(id) {
   const p = profiles.find((x) => x.id === id);
   if (!p || !(await askConfirm(`למחוק את הפרופיל של ${p.name}?`, "ההמשך צפייה והרשימה שלו יימחקו. ההורדות נשארות.", "מחיקה", true))) return;
-  profiles = (await api(`/api/profiles/${encodeURIComponent(id)}`, { method: "DELETE" })).profiles;
+  try {
+    profiles = (await api(`/api/profiles/${encodeURIComponent(id)}`, { method: "DELETE" })).profiles;
+  } catch (error) {
+    return toast(error.reason === "owner" ? `את הפרופיל של ${p.name} אפשר למחוק רק ממנו עצמו.` : "המחיקה לא עברה. נסו שוב.", "error");
+  }
   if (profileId() === id) localStorage.removeItem("profile");
   showProfiles(true);
 }
@@ -5395,12 +5606,51 @@ if (window.WebKitPlaybackTargetAvailabilityEvent) {
   $("#video").addEventListener("webkitplaybacktargetavailabilitychanged", (e) => {
     $("#playerAirplay").hidden = e.availability !== "available";
   });
-  $("#playerAirplay").onclick = () => $("#video").webkitShowPlaybackTargetPicker();
+  $("#playerAirplay").onclick = () => {
+    if (!onTv && tvCannotReach() && !localStorage.getItem("tvTailscale")) return askAirplay();
+    $("#video").webkitShowPlaybackTargetPicker();
+  };
 }
 
 /* ---------- AirPlay: playing on the TV ----------
    The phone shows what is playing and stays a remote. If the TV gets nothing for a while (it cannot
    reach the Mac: another network, or the app opened through Tailscale), it says what to do. */
+/* The TV fetches the video from the Mac by itself, from the address this page is open on. The Tailscale
+   address works only for devices that have Tailscale, so the video moves to a small page on the
+   Mac's home address. (A secure page may not play a video from there, so it must be a page of its own.) */
+const tvCannotReach = () => !!homeAddress && !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)|\.local$/.test(location.hostname);
+function homePlayer() {
+  const list = [];
+  let id = playing.id;
+  while (id && list.length < 30 && !list.some((x) => x.id === id)) {
+    const info = id === playing.id ? playing : describe(id);
+    list.push({ id, sub: String(info.subtitle || (id === playing.next ? playing.nextSubtitle : "") || ""), next: info.next || undefined });
+    id = info.next;
+  }
+  return `${homeAddress}/air.html#${encodeURIComponent(JSON.stringify({ list, at: Math.floor($("#video").currentTime || 0), title: playing.title, poster: playing.poster, key: playing.key, query: playing.query, profile: profileId(), token: token || undefined }))}`;
+}
+function askAirplay() {
+  if (!playing) return;
+  $("#video").pause();
+  const box = document.createElement("div");
+  box.className = "ask";
+  box.innerHTML = `<div class="ask-card" role="dialog" aria-modal="true" aria-labelledby="airTitle"><h3 id="airTitle">📺 לשדר לטלוויזיה</h3>
+    <p>הטלוויזיה מושכת את הסרט ישר מהמק, דרך ה-Wi-Fi של הבית. ייפתח חלון קטן, ובו לוחצים "לבחור טלוויזיה".</p>
+    <div class="ask-buttons"><a class="btn primary" id="airHome" href="${esc(homePlayer())}" target="_blank" rel="noopener">פתיחה ושידור</a>
+    <button type="button" class="btn" id="airDirect">באפל TV יש Tailscale</button>
+    <button type="button" class="btn" id="airCancel" data-ask="0">ביטול</button></div></div>`;
+  document.body.append(box);
+  const close = () => box.remove();
+  // The place is kept there from now on, so the player here closes and does not write over it.
+  $("#airHome").onclick = () => setTimeout(() => (close(), playing && closePlayer()), 300);
+  $("#airDirect").onclick = () => {
+    localStorage.setItem("tvTailscale", "1");
+    close();
+    $("#video").webkitShowPlaybackTargetPicker?.();
+  };
+  $("#airCancel").onclick = close;
+  box.onclick = (e) => { if (e.target === box) close(); }; // (Returning false would stop the link.)
+}
 let onTv = false, tvSeen = { t: 0, at: 0 }, tvWatch = null;
 function paintTv() {
   if (!playing) return;
@@ -5410,6 +5660,8 @@ function paintTv() {
 }
 function tvProblem(show) {
   $("#ptvProblem").hidden = !show;
+  $("#ptvHome").hidden = !tvCannotReach();
+  if (show) localStorage.removeItem("tvTailscale"); // It did not reach: ask again next time.
   $("#player").classList.toggle("tv-problem", show);
 }
 function setOnTv(now) {
@@ -5435,6 +5687,7 @@ function setOnTv(now) {
 const tvNow = () => !!$("#video").webkitCurrentPlaybackTargetIsWireless;
 $("#video").addEventListener("webkitcurrentplaybacktargetiswirelesschanged", () => setOnTv(tvNow()));
 $("#video").addEventListener("error", () => onTv && tvProblem(true));
+$("#ptvHome").onclick = askAirplay;
 $("#ptvBack").onclick = () => $("#video").webkitShowPlaybackTargetPicker?.();
 // The next episode: if it went back to the phone, say how to send it to the TV again.
 let tvBeforeSwitch = false;
@@ -6000,7 +6253,7 @@ document.addEventListener("click", (e) => {
 
 /* ---------- the family's Telegram bot ---------- */
 async function loadBot() {
-  const st = await api("/api/mybot"), card = $("#botCard");
+  const st = await api("/api/mybot"), card = $("#botCard"), setup = $("#botSetup");
   if (!card) return;
   const problems = { token: "⚠ הטוקן בוטל. מדביקים טוקן חדש.", elsewhere: "⚠ הבוט מופעל גם במקום אחר.", network: "⚠ אין כרגע חיבור לטלגרם. מנסה שוב לבד." };
   const form = `<ol>
@@ -6008,20 +6261,21 @@ async function loadBot() {
       <li>בוחרים שם, ואז שם משתמש באנגלית שנגמר ב-<b dir="ltr">bot</b>.</li>
       <li>מעתיקים את הטוקן שהוא שולח, ומדביקים אותו כאן. רק כאן: הוא נשמר במק ולא מוצג שוב.</li></ol>
     <form id="botForm" class="tmdb-form"><input id="botToken" type="password" dir="ltr" autocomplete="off" spellcheck="false" placeholder="הטוקן מ-BotFather" aria-label="הטוקן של הבוט"><button class="btn primary" type="submit">חיבור</button></form><p class="small" id="botNote"></p>`;
-  card.innerHTML = `<h3>🤖 הבוט שלי ${st.linked ? `<span class="ok-mark">✓ מחובר</span>` : ""}</h3>
+  card.hidden = !st.on;
+  card.innerHTML = !st.on ? "" : `<h3>🤖 הבוט בטלגרם ${st.linked ? `<span class="ok-mark">✓ מחובר</span>` : ""}</h3>
     <p class="small">שולחים לבוט בטלגרם שם של סרט או סדרה, והוא נכנס לרשימה שלכם. אם הוא עוד לא כאן, הבוט מודיע כשהוא מגיע.</p>
+    <div class="row-buttons">${st.linked
+      ? `<a class="btn primary" href="https://t.me/${esc(st.username)}" target="_blank" rel="noopener">לפתוח את הבוט</a><button type="button" class="btn" id="botUnlink">ניתוק הפרופיל שלי</button>`
+      : `<button type="button" class="btn primary" id="botLink">חיבור הטלגרם שלי</button>`}</div><div id="botGo"></div>`;
+  if (setup) setup.innerHTML = `<h3>🤖 הבוט המשפחתי ${st.on ? `<span class="ok-mark">✓ <bdi dir="ltr">@${esc(st.username)}</bdi></span>` : ""}</h3>
     ${problems[st.problem] ? `<p class="small">${problems[st.problem]}</p>` : ""}
-    ${st.on
-      ? `<div class="row-buttons">${st.linked
-          ? `<a class="btn primary" href="https://t.me/${esc(st.username)}" target="_blank" rel="noopener">לפתוח את הבוט</a><button type="button" class="btn" id="botUnlink">ניתוק הפרופיל שלי</button>`
-          : `<button type="button" class="btn primary" id="botLink">חיבור הטלגרם שלי</button>`}
-          ${st.may_change ? `<button type="button" class="btn" id="botForget">הסרת הבוט</button>` : ""}</div><div id="botGo"></div>`
-      : st.may_change ? form : `<p class="small">שי עוד לא חיבר בוט. את זה עושים מהמק עצמו, או מהמכשיר של שי.</p>`}`;
+    ${!st.may_change ? `<p class="small">את הבוט מחברים ומסירים מהמק עצמו, מהכתובת המאובטחת, או אחרי נעילה בקוד.</p>`
+      : st.on ? `<p class="small">כל אחד מחבר אליו את הטלגרם שלו בהגדרות.</p><button type="button" class="btn" id="botForget">הסרת הבוט</button>` : form}`;
   const failed = () => toast("לא עבר. נסו שוב.");
   if ($("#botForm")) $("#botForm").onsubmit = async (e) => {
     e.preventDefault();
     $("#botNote").textContent = "בודק מול טלגרם…";
-    const r = await fetch("/api/mybot", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: $("#botToken").value }) }).catch(() => null);
+    const r = await fetch("/api/mybot", { method: "POST", headers: { "Content-Type": "application/json", "X-Profile": profileId() }, body: JSON.stringify({ token: $("#botToken").value }) }).catch(() => null);
     if (r?.ok) return toast("הבוט מחובר ✓"), loadBot();
     const why = (await r?.json().catch(() => null))?.error;
     $("#botNote").textContent = why === "format" ? "זה לא נראה כמו טוקן. מעתיקים את השורה הארוכה עם הנקודתיים." : why === "token" ? "טלגרם לא מכיר את הטוקן הזה." : "לא הצלחתי להגיע לטלגרם. נסו שוב.";
@@ -6057,7 +6311,9 @@ playIntro();
 
 async function start() {
   try {
-    token = (await api("/api/config")).token || "";
+    const config = await api("/api/config");
+    token = config.token || "";
+    homeAddress = config.home || null;
     profiles = (await api("/api/profiles")).profiles;
     if (!profiles.some((p) => p.id === profileId())) {
       renderProfileButton();
@@ -6070,6 +6326,7 @@ async function start() {
     applyPrefs(home.prefs);
     seen = home.seen || {};
     wantedList = home.wanted || [];
+    ownerAccess = home.owner || "";
     refreshDownloads().catch(() => {});
     phoneUpdated();
     phoneNext();
@@ -6129,6 +6386,8 @@ function setTvMode(on) {
 const TV_TARGETS = "a[href], button:not([disabled]), input:not([type=hidden]), select, [data-open], [data-play], [tabindex]:not([tabindex='-1'])";
 function tvLayer() {
   if (!$("#player").hidden) return $("#player");
+  const question = document.querySelector("body > .ask:not(.going)");
+  if (question) return question;
   if ($("#tonight") && $("#titleModal").hidden) return $("#tonight");
   for (const id of ["#pinModal", "#qualityModal", "#titleModal", "#profiles"]) {
     const el = $(id);

@@ -10,6 +10,7 @@ import math
 import random
 import time
 
+from . import taste as quiz
 from .parse import compact
 
 WATCHED, FINISHED, SAVED, SEARCHED, LIKED = 3.0, 4.0, 2.0, 1.5, 5.0
@@ -20,6 +21,7 @@ def features(t: dict) -> set[str]:
     m = t.get("meta") or {}
     out = {f"tag:{x}" for x in t.get("tags") or []}
     out |= {f"genre:{g}" for g in m.get("genres") or []}
+    out |= {f"theme:{x}" for x in m.get("themes") or [] if x not in ("true", "book")}  # Those two are shelves.
     if m.get("lang"):
         out.add(f"lang:{m['lang']}")
     if (m.get("collection") or {}).get("id"):
@@ -50,6 +52,9 @@ def chosen(person: dict, by_key: dict, now: float | None = None) -> dict[str, fl
             picks[m["key"]] = picks.get(m["key"], 0) + SAVED
     for key, vote in (person.get("rated") or {}).items():
         if key in by_key and vote > 0:
+            picks[key] = picks.get(key, 0) + LIKED
+    for key in (person.get("taste") or {}).get("liked") or []:  # Pointed at in the questionnaire.
+        if key in by_key:
             picks[key] = picks.get(key, 0) + LIKED
     searches = [compact(q) for q in (person.get("recent") or [])[:10]]
     searches = [q for q in searches if len(q) >= 3]
@@ -117,7 +122,8 @@ def for_you(person: dict, titles: list[dict], limit: int = 20) -> list[str]:
     """Titles the profile has not touched, best match first. Empty until there is something to go by."""
     by_key = {t["key"]: t for t in titles}
     picks = chosen(person, by_key)
-    if not picks:
+    answer = person.get("taste") or {}
+    if not picks and not answer.get("love"):
         return []
     weights = taste(picks, by_key)
     # What TMDB's viewers liked along with the titles this profile chose counts the most.
@@ -137,6 +143,13 @@ def for_you(person: dict, titles: list[dict], limit: int = 20) -> list[str]:
         s = _score(t, weights) / top + 0.6 * liked_with.get((t.get("meta") or {}).get("id"), 0)
         if against:
             s -= 0.5 * _score(t, against) / top_against
+        if answer:
+            said = quiz.score(answer, features(t))
+            if said > 0:
+                rating = (t.get("meta") or {}).get("rating")
+                s = (s + said) * (1 + 0.4 * said) * (0.85 + (rating if isinstance(rating, (int, float)) else 5) / 40)
+            elif said < 0:
+                s *= 0.25
         if s > 0.25:
             scored.append((s, t["key"]))
     scored.sort(key=lambda x: -x[0])
@@ -148,7 +161,7 @@ def for_you(person: dict, titles: list[dict], limit: int = 20) -> list[str]:
 WEIGHTS = {"collection": 6.0, "tag:marvel": 2.5, "tag:dc": 2.5, "tag:starwars": 2.5, "tag:disney": 1.2,
            "tag:anime": 2.0, "tag:animation": 1.5, "tag:kids": 1.5, "tag:reality": 2.0, "tag:cooking": 2.5,
            "tag:documentary": 1.5, "tag:shows": 1.2, "tag:korean": 1.5, "tag:turkish": 1.5, "tag:spanish": 1.2,
-           "tag:israeli": 0.6, "tag:dubbed": 0.5, "tag:drama": 0.3, "genre:drama": 0.2}
+           "tag:israeli": 0.6, "tag:book": 0.2, "tag:true": 0.8, "tag:dubbed": 0.5, "tag:drama": 0.3, "genre:drama": 0.2}
 FAMILY = {"tag:kids", "tag:animation", "tag:anime"}
 
 
@@ -157,6 +170,8 @@ def _weight(f: str) -> float:
         return WEIGHTS["collection"]
     if f in WEIGHTS:
         return WEIGHTS[f]
+    if f.startswith("theme:"):
+        return 0.5
     if f.startswith("lang:"):
         return 0.3 if f in ("lang:en", "lang:he") else 1.2
     if f.startswith("genre:"):

@@ -53,7 +53,9 @@ from .mybot import BotError, MyBot
 from .remote import Remote
 from . import describe
 from . import sagas as sagas_module
+from . import owner as owner_module
 from . import seen as seen_module
+from . import taste as quiz
 from .sagas import Hunt, Sagas, with_library
 from .wanted import Wanted
 from .warm import Warm
@@ -134,6 +136,7 @@ downloads = Downloads(DATA / "downloads", state, lambda: telegram,
                       volumes_root=Path(os.environ.get("SHAYSTIME_VOLUMES", "/Volumes")),
                       jellyfin=Jellyfin.from_env())
 invites = Invites(state, lambda: telegram)
+owner_lock = owner_module.OwnerLock(state)
 transcoder = Transcoder(DATA / "converting")
 warm = Warm(DATA / "warm", lambda vid, start, end: telegram.stream(vid, start, end))
 push = news.Push(DATA)
@@ -314,6 +317,8 @@ async def require_pin(request: Request, call_next):
         token = request.cookies.get("tf") or request.query_params.get("t")
         if path != "/api/pin" and not (token and secrets.compare_digest(token, PIN_TOKEN)):
             return JSONResponse({"error": "pin"}, status_code=401)
+    if owner_module.owners_only(request.method, path.rstrip("/")) and await owner_access(request) != "open":
+        return JSONResponse({"error": "owner"}, status_code=403)
     response = await call_next(request)
     if path.endswith((".js", ".css", ".html", ".json", ".svg")) or path == "/":
         # Browsers check for a newer copy each time, so an update shows without a forced reload.
@@ -342,7 +347,10 @@ async def secure_address():
 
 @app.get("/api/config")
 async def config():
-    return {"token": PIN_TOKEN}  # Only reachable with the PIN; used in links for outside players.
+    # The token: only reachable with the PIN; used in links for outside players.
+    # The home address: a TV fetches an AirPlay video by itself, and the Tailscale address it cannot reach.
+    lan = tvlibrary.lan_address()
+    return {"token": PIN_TOKEN, "home": f"http://{lan}:{os.environ.get('PORT', '8080')}" if lan else None}
 
 
 def said_to_be(t: dict) -> tuple[bool, dict | None]:
@@ -1148,9 +1156,11 @@ def personal_rows(person: dict, titles: list[dict], guesses: bool = True, sent: 
     if not guesses:
         return rows
     try:
-        picks = [k for k in foryou.for_you(person, titles) if k not in no]
+        best = [k for k in foryou.for_you(person, titles, limit=len(titles)) if k not in no]
+        picks = best[:20]
         if len(picks) >= 4:
             rows.append({"name": "מומלץ בשבילך", "keys": picks})
+        rows.extend(story_row(person, best, by_key))
         last = foryou.last_watched(person, by_key)
         if last:
             seen_keys = {p.get("key") for p in (person.get("progress") or {}).values()}
@@ -1161,6 +1171,17 @@ def personal_rows(person: dict, titles: list[dict], guesses: bool = True, sent: 
     except Exception as error:  # Never let a guess break the home page.
         print(f"Could not make the personal rows: {error!r}")
     return rows
+
+
+def story_row(person: dict, best: list[str], by_key: dict) -> list[dict]:
+    """A row of one kind of story the profile said it loves ("based on a true story"), another every day."""
+    loved = [i for i in (person.get("taste") or {}).get("love") or [] if i in quiz.STORY_IDS]
+    rows = []
+    for i in loved:
+        keys = [k for k in best if k in by_key and quiz.MEANS[i] & foryou.features(by_key[k])][:20]
+        if len(keys) >= 4:
+            rows.append({"name": f"{quiz.NAMES[i]}, בשבילך", "keys": keys})
+    return [rows[int(time.time() // 86400) % len(rows)]] if rows else []
 
 
 # Shelves that get a row of their own on the home page: two always, two more that change daily.
@@ -1936,14 +1957,17 @@ async def suggest(q: str):
 
 
 @app.get("/api/settings")
-async def get_settings():
+async def get_settings(request: Request):
+    address = f"http://{tvlibrary.lan_address() or 'localhost'}:{os.environ.get('PORT', '8080')}/?tv=1"
+    if await owner_access(request) != "open":
+        return {"tv": {"app_address": address}}
     jellyfin = downloads.jellyfin
     return {
         "tmdb": bool(meta.tmdb_key),
         "tv": {**tv_settings(), "files": tv_status["files"], "error": tv_status["error"],
                "folder": str(downloads.new_folder()), "jellyfin": bool(jellyfin and jellyfin.enabled),
                "jellyfin_address": f"http://{tvlibrary.lan_address() or 'localhost'}:8096",
-               "app_address": f"http://{tvlibrary.lan_address() or 'localhost'}:{os.environ.get('PORT', '8080')}/?tv=1"},
+               "app_address": address},
     }
 
 
@@ -1966,7 +1990,7 @@ async def save_tv_settings(request: Request):
         folder = downloads.new_folder()
         await asyncio.get_running_loop().run_in_executor(None, tvlibrary.write, folder, {}, DATA / "tv-library.json")
         tv_status.update(version=None, files=0)
-    return await get_settings()
+    return await get_settings(request)
 
 
 @app.post("/api/settings")
@@ -2014,12 +2038,71 @@ async def is_owner(request: Request) -> bool:
     return bool(owner_cache["login"]) and login == owner_cache["login"]
 
 
-async def may_restore(request: Request) -> bool:
-    """Shay (by his Tailscale account), or someone at the Mac itself (localhost, no proxy)."""
+def at_the_mac(request: Request) -> bool:
+    """Someone at the Mac itself: localhost, and not through tailscale serve."""
     client = request.client.host if request.client else ""
-    if client in ("127.0.0.1", "::1") and not request.headers.get("tailscale-user-login"):
-        return True
-    return await is_owner(request)
+    return client in ("127.0.0.1", "::1") and not any(h in request.headers for h in ("tailscale-user-login", "x-forwarded-for", "x-forwarded-host"))
+
+
+async def may_restore(request: Request) -> bool:
+    """Shay (by his Tailscale account, or by his code), or someone at the Mac itself."""
+    return at_the_mac(request) or owner_lock.opened(request.cookies.get(owner_module.COOKIE)) or await is_owner(request)
+
+
+def owner_profile() -> str:
+    return state.data["profiles"][0]["id"] if state.data.get("profiles") else "p1"
+
+
+async def owner_access(request: Request) -> str:
+    """"open": the owner's settings are his to use here; "locked": after the code; "": not his profile."""
+    if (request.headers.get("x-profile") or request.query_params.get("profile")) != owner_profile():
+        return ""
+    if at_the_mac(request) or owner_lock.opened(request.cookies.get(owner_module.COOKIE)):
+        return "open"
+    login = (request.headers.get("tailscale-user-login") or "").strip()
+    if login and not await is_owner(request) and owner_cache["login"]:
+        return ""  # Another person's Tailscale account.
+    return "locked" if owner_lock.locked else "open"
+
+
+def remember_owner(request: Request, token: str) -> JSONResponse:
+    response = JSONResponse({"ok": True})
+    response.set_cookie(owner_module.COOKIE, token, max_age=365 * 86400, httponly=True, samesite="lax")
+    return response
+
+
+@app.get("/api/owner")
+async def owner_status(request: Request):
+    return {"access": await owner_access(request), "code": owner_lock.locked}
+
+
+@app.post("/api/owner")
+async def set_owner_code(request: Request):
+    """The owner's own code (only someone already let in gets here)."""
+    try:
+        token = await asyncio.get_running_loop().run_in_executor(None, owner_lock.set, str((await request.json()).get("code") or ""))
+    except (ValueError, AttributeError):
+        raise HTTPException(400)
+    return remember_owner(request, token)
+
+
+@app.delete("/api/owner")
+async def clear_owner_code():
+    owner_lock.clear()
+    return {"ok": True}
+
+
+@app.post("/api/owner/unlock")
+async def unlock_owner(request: Request):
+    body = await request.json()
+    if await owner_access(request) != "locked" or not isinstance(body, dict):
+        raise HTTPException(403)
+    if owner_lock.wait():
+        return JSONResponse({"error": str(owner_lock.wait())}, status_code=429)
+    token = await asyncio.get_running_loop().run_in_executor(None, owner_lock.unlock, str(body.get("code") or ""))
+    if not token:
+        return JSONResponse({"error": "code"}, status_code=400)
+    return remember_owner(request, token)
 
 
 def mac_status() -> dict:
@@ -2471,6 +2554,8 @@ async def avatar_picture(name: str):
 async def delete_profile(request: Request, pid: str):
     state.person(request)
     profiles = state.data["profiles"]
+    if pid == owner_profile() and await owner_access(request) != "open":
+        return JSONResponse({"error": "owner"}, status_code=403)  # It opens the Mac's settings: nobody else removes it.
     if len(profiles) > 1 and any(p["id"] == pid for p in profiles):
         state.data["profiles"] = [p for p in profiles if p["id"] != pid]
         state.data["people"].pop(pid, None)
@@ -2771,6 +2856,8 @@ async def home(request: Request):
         "downloads": downloads.summary()["items"],
         "online": telegram.connected(),
         "prefs": prefs_of(me),
+        "taste": bool((me.get("taste") or {}).get("at")),
+        "owner": await owner_access(request),
     }
 
 
@@ -3127,6 +3214,62 @@ async def set_prefs(request: Request):
             raise HTTPException(400)
     state.save()
     return prefs_of(me)
+
+
+@app.get("/api/taste")
+async def my_taste(request: Request):
+    """The questionnaire, and what this profile answered."""
+    mine = state.person(request).get("taste") or {}
+    return {**quiz.questions(), "mine": {"love": [], "less": [], "kind": "", "liked": [], **{k: v for k, v in mine.items() if k != "at"}},
+            "done": bool(mine.get("at"))}
+
+
+@app.post("/api/taste/titles")
+async def taste_titles(request: Request):
+    """Titles to point at, by the answers so far."""
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400)
+    me = state.person(request)
+    titles = for_screens(me, visible_titles(me, await library_titles()))
+    chosen = quiz.to_choose(quiz.clean(body, {t["key"] for t in titles}), titles, foryou.features)
+    return {"titles": [{"key": t["key"], "name": t["meta"].get("name") or t["title"], "poster": t["meta"]["poster"], "kind": t["kind"]} for t in chosen]}
+
+
+@app.post("/api/taste")
+async def set_taste(request: Request):
+    """Keeps the answers, and shows what fits them."""
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400)
+    me = state.person(request)
+    everything = visible_titles(me, await library_titles())
+    titles = for_screens(me, everything)
+    me["taste"] = {**quiz.clean(body, {t["key"] for t in everything}), "at": time.time()}
+    me.setdefault("prefs", {})["show_foryou"] = True  # Someone who answers wants to see what it gives.
+    state.save()
+    by_key = {t["key"]: t for t in titles}
+    every = {t["key"]: t for t in everything}
+    liked = [every[k] for k in me["taste"]["liked"] if k in every]
+    picks = []
+    for key in foryou.for_you(me, titles, limit=60):  # Only those there is something to say about.
+        t = by_key[key]
+        why = next((quiz.NAMES[i] for i in quiz.hits(me["taste"], foryou.features(t))), "")
+        if not why:
+            near = max(((foryou.similarity(x, t), x["key"]) for x in liked), default=(0, ""))
+            why = f"דומה ל: {(every[near[1]].get('meta') or {}).get('name') or every[near[1]]['title']}" if near[0] >= 1 else ""
+        if why:
+            picks.append({**card(t), "why": why})
+        if len(picks) >= 12:
+            break
+    return {"picks": picks}
+
+
+@app.delete("/api/taste")
+async def forget_taste(request: Request):
+    state.person(request).pop("taste", None)
+    state.save()
+    return {"ok": True}
 
 
 @app.post("/api/news/dismiss")

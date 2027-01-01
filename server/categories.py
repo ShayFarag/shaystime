@@ -86,6 +86,8 @@ GENRES = [
     ("horror", "אימה", "#5a1414"),
     ("romance", "רומנטיקה", "#b07aa1"),
     ("drama", "דרמה", "#6a5d7b"),
+    ("true", "מבוסס על סיפור אמיתי", "#7a6a3a"),
+    ("book", "מבוסס על ספר", "#6b5a4a"),
     ("korean", "קוריאני", "#3a7ca5"),
     ("turkish", "טורקי", "#a33a3a"),
     ("spanish", "ספרדית", "#c4703a"),
@@ -101,6 +103,9 @@ CARTOONS = _words(r"מצויר|מצוירת|מצוירים|אנימציה|animat
 KIDS = _words(r"ילדים|לילדים|לפעוטות|kids")
 COOKING = _words(r"בישול|מבשלים|מטבח|שף|שפים|מאסטר ?שף|אפייה|קונדיטור|cook(?:ing)?|chef|bak(?:e|ing)|kitchen")
 REALITY = _words(r"ריאליטי|האח הגדול|הישרדות|האחת|חתונה ממבט ראשון|הכוכב הבא|reality")
+
+TRUE_STORY = re.compile(r"(?:סיפור(?:ו|ה|ם|ם של)?|מקרה|אירועים|מקרים)\s+ה?אמית(?:י|יים)(?!\w)|true (?:story|events)|based on real", re.IGNORECASE)
+FROM_BOOK = re.compile(r"(?:מבוסס(?:ת|ים|ות)?|עיבוד(?: קולנועי| טלוויזיוני)?)\s+(?:על|ל)\s*(?:פי\s+)?(?:ה?ספר|ספר[וה]|ה?רומן|רב[- ־]?ה?מכר)|based on (?:the|a) (?:\w+ )?(?:novel|book)", re.IGNORECASE)
 
 NOT_ABOUT_IT = re.compile(r"[#@]\S+|https?://\S+|t\.me/\S+")
 
@@ -184,6 +189,11 @@ def tags_for(t: dict) -> list[str]:
         tags.append("romance")
     if "drama" in genres:
         tags.append("drama")
+    themes, overview = m.get("themes") or [], m.get("overview") or ""
+    if "true" in themes or TRUE_STORY.search(overview):
+        tags.append("true")
+    if "book" in themes or FROM_BOOK.search(overview):
+        tags.append("book")
     if lang == "ko":
         tags.append("korean")
     if lang == "tr":

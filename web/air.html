@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>שידור לטלוויזיה · Shay's Time</title>
+<!-- Opened on the Mac's home address, which an Apple TV or a smart TV can reach (the secure Tailscale
+     address it cannot). Small on purpose: one video, the AirPlay button, and the place is saved. -->
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: #0a0a0c; color: #f4efe6; font: 17px/1.5 system-ui, -apple-system, sans-serif;
+    display: grid; align-content: center; gap: 18px; padding: max(20px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom)); max-width: 760px; margin-inline: auto; }
+  h1 { font-size: 1.35rem; margin: 0; } p { margin: 0; } small, .dim { color: #b3ada2; }
+  video { width: 100%; aspect-ratio: 16/9; background: #000; border-radius: 16px; }
+  button { font: inherit; font-weight: 700; min-height: 52px; border: 0; border-radius: 999px; padding: 0 24px; width: 100%; background: #26262b; color: inherit; }
+  #cast { background: #f4efe6; color: #111; } button[hidden] { display: none; }
+  .note { background: #1b1b1f; border: 1px solid #333; border-radius: 14px; padding: 12px 16px; }
+</style>
+</head>
+<body>
+  <div><h1 id="name"></h1><small id="sub"></small></div>
+  <video id="v" controls playsinline preload="metadata" x-webkit-airplay="allow"></video>
+  <button id="cast">📺 לבחור טלוויזיה</button>
+  <button id="next" hidden></button>
+  <p class="note" id="note">לוחצים למעלה, בוחרים את הטלוויזיה, ואז נגן. האייפון הוא השלט. המקום נשמר, וממשיכים ממנו באפליקציה.</p>
+  <p class="dim">סיימתם? סוגרים את החלון וחוזרים לאפליקציה.</p>
+<script>
+const $ = (id) => document.getElementById(id), v = $("v");
+let job = {};
+try { job = JSON.parse(decodeURIComponent(location.hash.slice(1))); } catch {}
+const list = Array.isArray(job.list) ? job.list : [];
+const q = job.token ? `t=${encodeURIComponent(job.token)}` : "";
+const HLS = !!v.canPlayType("application/vnd.apple.mpegurl");
+let at = 0, start = Number(job.at) || 0, forced = false, saved = 0, moved = { t: 0, at: Date.now() };
+const note = (text) => ($("note").textContent = text);
+
+function load(play) {
+  const item = list[at];
+  if (!item) return note("משהו חסר בקישור. חוזרים לאפליקציה ולוחצים שוב על AirPlay בנגן.");
+  $("name").textContent = job.title || "";
+  $("sub").textContent = item.sub || "";
+  $("next").hidden = !list[at + 1];
+  $("next").textContent = `⏭ הפרק הבא${list[at + 1]?.sub ? ` · ${list[at + 1].sub}` : ""}`;
+  v.src = `/play/${encodeURIComponent(item.id)}?${[HLS && "hls=1", forced && "force=1", q].filter(Boolean).join("&")}`;
+  if (play) v.play().catch(() => {});
+}
+function save(force) {
+  const item = list[at];
+  if (!item || !isFinite(v.duration) || !v.duration || v.currentTime < 1 || (!force && Date.now() - saved < 10000)) return;
+  saved = Date.now();
+  fetch(`/api/progress${q ? "?" + q : ""}`, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", "X-Profile": job.profile || "" },
+    body: JSON.stringify({ id: item.id, position: v.currentTime, duration: v.duration, title: job.title, subtitle: item.sub, poster: job.poster, query: job.query, key: job.key,
+      next: list[at + 1]?.id || item.next || null, next_subtitle: list[at + 1]?.sub || null }) }).catch(() => {});
+}
+function goNext() { save(true); if (!list[at + 1]) return; at++; start = 0; forced = false; load(true); }
+v.addEventListener("loadedmetadata", () => { if (start > 0 && start < v.duration - 5) v.currentTime = start; });
+v.addEventListener("timeupdate", () => save(false));
+v.addEventListener("pause", () => save(true));
+v.addEventListener("ended", goNext);
+v.addEventListener("error", () => {
+  if (!v.getAttribute("src")) return;
+  if (HLS && !forced) { start = v.currentTime || start; forced = true; return load(!v.paused); }
+  note("הסרטון לא נטען. בודקים שהאייפון מחובר ל-Wi-Fi של הבית ושהמק דולק.");
+});
+addEventListener("pagehide", () => save(true));
+$("next").onclick = goNext;
+$("cast").onclick = () => v.webkitShowPlaybackTargetPicker ? v.webkitShowPlaybackTargetPicker() : note("הכפתור עובד בספארי, באייפון, באייפד ובמק.");
+v.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", () => {
+  const on = v.webkitCurrentPlaybackTargetIsWireless;
+  $("cast").textContent = on ? "📱 להחזיר לאייפון" : "📺 לבחור טלוויזיה";
+  note(on ? "מנגן בטלוויזיה. אפשר לנעול את האייפון." : "חזר לאייפון.");
+  moved = { t: v.currentTime, at: Date.now() };
+});
+setInterval(() => {
+  if (v.paused || Math.abs(v.currentTime - moved.t) > 0.5) moved = { t: v.currentTime, at: Date.now() };
+  else if (v.webkitCurrentPlaybackTargetIsWireless && Date.now() - moved.at > 15000) note("⚠ הטלוויזיה לא מקבלת תמונה. בודקים שהיא מחוברת לאותו Wi-Fi כמו המק (לא לרשת אורחים).");
+}, 3000);
+load(false);
+</script>
+</body>
+</html>

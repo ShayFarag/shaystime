@@ -18,7 +18,7 @@ from pathlib import Path
 KEEP = 14
 NAME = re.compile(r"^state-(\d{4}-\d{2}-\d{2})(?:-(\w+))?\.json$")
 # Facts about this Mac right now, not about the people: a restore never takes them back.
-MACHINE_KEYS = ("downloads", "download_settings", "tailscale", "push", "invites")
+MACHINE_KEYS = ("downloads", "download_settings", "tailscale", "push", "invites", "owner")
 
 
 class Backups:

@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx
 
 from .kept import read_dict
+from . import taste
 from .categories import normalize_genres
 from .parse import compact
 
@@ -39,7 +40,7 @@ def needs_translation(text: str | None) -> bool:
     return bool(text) and not HEBREW.search(text) and bool(LATIN.search(text))
 
 
-DETAILS_VERSION = 5  # 2: recommendations, age rating and whether a show is still on the air. 3: trailer. 4: episodes per season. 5: logo.
+DETAILS_VERSION = 6  # 2: recommendations, age rating and whether a show is still on the air. 3: trailer. 4: episodes per season. 5: logo. 6: what the story is about.
 
 ADULT_RATINGS = {"TV-MA", "R", "NC-17", "18", "18+", "X"}
 TEEN_RATINGS = {"TV-14", "PG-13", "16", "15", "14"}
@@ -541,7 +542,7 @@ class Metadata:
         source, _, rest = str(result.get("id") or "").partition(":")
         if source == "tmdb" and self.tmdb_key:
             path, _, number = rest.partition(":")
-            extra = "recommendations,similar,videos,images," + ("content_ratings" if path == "tv" else "release_dates")
+            extra = "recommendations,similar,videos,images,keywords," + ("content_ratings" if path == "tv" else "release_dates")
             response = await self.http.get(
                 f"https://api.themoviedb.org/3/{path}/{number}",
                 params={"api_key": self.tmdb_key, "language": "he-IL", "append_to_response": extra,
@@ -577,6 +578,8 @@ class Metadata:
                 else:
                     dates = sorted(item.get("release_dates", {}).get("results") or [], key=lambda r: r.get("iso_3166_1") != "US")
                     result["age"] = age_of([d.get("certification") or "" for r in dates for d in r.get("release_dates") or []])
+                words = item.get("keywords") or {}
+                result["themes"] = taste.themes_of([k.get("name") or "" for k in words.get("keywords") or words.get("results") or []])
                 result["popularity"] = item.get("popularity")
                 result["logo"] = pick_logo((item.get("images") or {}).get("logos") or [])
                 result["trailer"] = pick_trailer((item.get("videos") or {}).get("results") or [])

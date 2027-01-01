@@ -14,6 +14,7 @@ import time
 
 import threading
 
+import ipaddress
 import json
 import os
 import socket
@@ -28,9 +29,21 @@ def lan_address() -> str | None:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("192.0.2.1", 9))  # A documentation address: only picks the way out.
             address = s.getsockname()[0]
-            return None if address.startswith("127.") else address
     except OSError:
         return None
+    if at_home(address):
+        return address
+    # The way out is a VPN (a Tailscale exit node): look for the home network's own address.
+    try:
+        return next((a for a in socket.gethostbyname_ex(socket.gethostname())[2] if at_home(a)), None)
+    except OSError:
+        return None
+
+
+def at_home(address: str) -> bool:
+    """An address of a home network: not this Mac alone, and not Tailscale's (100.64.0.0/10)."""
+    ip = ipaddress.ip_address(address)
+    return ip.is_private and not ip.is_loopback and not ip.is_link_local and ip not in ipaddress.ip_network("100.64.0.0/10")
 
 
 def plan(titles: list[dict], base_url: str, token: str = "", downloaded=lambda vid: False) -> dict[str, str]:
