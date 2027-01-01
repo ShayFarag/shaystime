@@ -55,6 +55,7 @@ from . import describe
 from . import sagas as sagas_module
 from . import owner as owner_module
 from . import seen as seen_module
+from . import updater as updater_module
 from . import taste as quiz
 from .sagas import Hunt, Sagas, with_library
 from .wanted import Wanted
@@ -137,6 +138,7 @@ downloads = Downloads(DATA / "downloads", state, lambda: telegram,
                       jellyfin=Jellyfin.from_env())
 invites = Invites(state, lambda: telegram)
 owner_lock = owner_module.OwnerLock(state)
+updater = updater_module.Updater(ROOT, DATA, state, lambda: any(i.get("status") == "downloading" for i in downloads.items.values()))
 transcoder = Transcoder(DATA / "converting")
 warm = Warm(DATA / "warm", lambda vid, start, end: telegram.stream(vid, start, end))
 push = news.Push(DATA)
@@ -227,6 +229,19 @@ async def keep_looking():
         await asyncio.sleep(15 * 60)
 
 
+async def keep_updated():
+    """A new version on GitHub is installed by itself, once nobody is watching."""
+    await asyncio.sleep(60)
+    refused = updater.refused()
+    if refused and state.data.get("update_told") != refused:
+        state.data["update_told"] = refused
+        state.save()
+        await tell_shay("⚠️ העדכון האחרון לא עלה", "המק חזר לבד לגרסה הקודמת, והכל ממשיך לעבוד. הגרסה הבאה תותקן כשתהיה מוכנה.")
+    while True:
+        await asyncio.get_running_loop().run_in_executor(None, updater.turn)
+        await asyncio.sleep(300)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global telegram
@@ -256,6 +271,7 @@ async def lifespan(app: FastAPI):
     watcher = asyncio.create_task(keep_watch())
     waiter = asyncio.create_task(keep_looking())
     completing = asyncio.create_task(keep_completing())
+    updating = asyncio.create_task(keep_updated())
     mybot.start()
     downloads.start()
     if not transcoder.available:
@@ -267,6 +283,7 @@ async def lifespan(app: FastAPI):
     watcher.cancel()
     waiter.cancel()
     completing.cancel()
+    updating.cancel()
     await mybot.stop()
     await downloads.stop()
     meta.save()
@@ -275,6 +292,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
+app.add_middleware(updater_module.Busy)
 
 
 class Compressed:
@@ -345,12 +363,18 @@ async def secure_address():
     return {"host": invites.host}
 
 
+def web_version() -> int:
+    """Changes with every update, so an app that stayed open knows to load again."""
+    return max(int((WEB / name).stat().st_mtime) for name in ("index.html", "updates.js", "app.js", "style.css"))
+
+
 @app.get("/api/config")
 async def config():
     # The token: only reachable with the PIN; used in links for outside players.
     # The home address: a TV fetches an AirPlay video by itself, and the Tailscale address it cannot reach.
     lan = tvlibrary.lan_address()
-    return {"token": PIN_TOKEN, "home": f"http://{lan}:{os.environ.get('PORT', '8080')}" if lan else None}
+    return {"token": PIN_TOKEN, "home": f"http://{lan}:{os.environ.get('PORT', '8080')}" if lan else None,
+            "version": web_version(), "update": updater.waiting[:12] if updater.on else ""}
 
 
 def said_to_be(t: dict) -> tuple[bool, dict | None]:
@@ -2145,6 +2169,25 @@ async def clean_mac_now():
     loop = asyncio.get_running_loop()
     freed = await loop.run_in_executor(None, clean_mac)
     return {"freed": freed, **(await loop.run_in_executor(None, mac_status))}
+
+
+@app.get("/api/mac/update")
+async def update_status():
+    return await asyncio.get_running_loop().run_in_executor(None, updater.status)
+
+
+@app.post("/api/mac/update")
+async def update_now(request: Request):
+    """{"on": true/false}: install new versions by itself or not. {}: look now, and install."""
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400)
+    if "on" in body:
+        state.data["auto_update"] = bool(body["on"])
+        state.save()
+        return await update_status()
+    started = await asyncio.get_running_loop().run_in_executor(None, lambda: updater.turn(now=True))
+    return {**(await update_status()), "started": started}
 
 
 @app.get("/api/backups")

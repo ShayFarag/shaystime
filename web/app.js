@@ -2,7 +2,7 @@
 
 const $ = (sel) => document.querySelector(sel);
 const main = $("#main");
-let token = "", homeAddress = null;
+let token = "", homeAddress = null, webVersion = 0;
 let current = { query: "", titles: [] };
 let playing = null; // { id, title, subtitle, poster, query, next }
 
@@ -1372,6 +1372,7 @@ async function unlockOwner(event) {
 function ownerSettings(st) {
   return `<details class="advanced"><summary><span>הגדרות מתקדמות <small>· רק לשי: המק, טלגרם והחיבורים</small></span></summary>
     <div class="setting-card" id="ownerCard"></div>
+    <div class="setting-card" id="updateCard"><h3>🔄 עדכונים</h3><p class="small">טוען…</p></div>
     <div class="setting-card" id="completeCard"><h3>📚 השלמת סדרות</h3><p class="small">טוען…</p></div>
     <div class="setting-card" id="botSetup"><h3>🤖 הבוט המשפחתי</h3><p class="small">טוען…</p></div>
     <div class="setting-card" id="macCard"><h3>מצב המק</h3><p class="small">טוען…</p></div>
@@ -1466,7 +1467,7 @@ async function showSettings() {
   bindNotForMe().catch(() => {});
   loadBot().catch(() => {});
   if (ownerAccess !== "open") return;
-  for (const load of [bindOwnerCard, bindChannels, loadCompletion, loadBackups, loadMac, loadHidden]) load().catch(() => {});
+  for (const load of [bindOwnerCard, loadUpdate, bindChannels, loadCompletion, loadBackups, loadMac, loadHidden]) load().catch(() => {});
 }
 
 /* ---------- the Mac: free space, what takes room, and cleaning what can be made again ---------- */
@@ -1498,6 +1499,24 @@ function macCard(r) {
     ${r.auto_clean ? ` ניקוי אוטומטי אחרון: לפני ${ago(Date.now() / 1000 - r.auto_clean.at)} (${size(r.auto_clean.freed) || "0 מגה"}).` : ""}</p>`;
 }
 
+async function loadUpdate() {
+  const r = await api("/api/mac/update"), card = $("#updateCard");
+  if (!card) return;
+  const when = (t) => new Date(t * 1000).toLocaleString("he-IL", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+  card.innerHTML = `<h3>🔄 עדכונים ${r.able && r.on ? `<span class="ok-mark">✓ אוטומטי</span>` : ""}</h3>
+    <p class="small">${!r.able ? "עדכון לבד עובד כש-Shay's Time רץ ברקע במק: <code dir=\"ltr\">bash background.command</code>"
+      : r.on ? "גרסה חדשה מותקנת לבד, רק כשאף אחד לא צופה. אם היא לא עולה, המק חוזר לגרסה הקודמת." : "העדכון האוטומטי כבוי."}</p>
+    <p class="small">${r.at ? `הגרסה כאן מ־${when(r.at)}.` : ""}${r.checked ? ` נבדק ב־${when(r.checked)}.` : ""}${r.waiting ? " <b>גרסה חדשה מחכה, ותותקן כשיסיימו לצפות.</b>" : ""}${r.refused ? " <b>העדכון האחרון לא עלה, אז נשארה הגרסה הקודמת.</b>" : ""}${r.error ? " <b>הבדיקה האחרונה לא עברה. המק ינסה שוב לבד.</b>" : ""}</p>
+    ${r.able ? `<div class="row-buttons"><button type="button" class="btn" id="updateNow">בדיקה עכשיו</button><button type="button" class="btn" id="updateSwitch">${r.on ? "כיבוי" : "הפעלה"}</button></div>` : ""}`;
+  if (!r.able) return;
+  $("#updateNow").onclick = async () => {
+    $("#updateNow").disabled = true;
+    const done = await api("/api/mac/update", { method: "POST", body: "{}" }).catch(() => null);
+    toast(done?.started ? "מתקין גרסה חדשה. חוזרים בעוד דקה" : done?.waiting ? "יש גרסה חדשה, אבל מישהו צופה עכשיו. היא תותקן כשיסיימו" : !done || done.error ? "הבדיקה לא עברה. נסו שוב." : "הכל מעודכן ✓");
+    if (!done?.started) loadUpdate().catch(() => {});
+  };
+  $("#updateSwitch").onclick = () => api("/api/mac/update", { method: "POST", body: JSON.stringify({ on: !r.on }) }).then(loadUpdate, () => toast("לא נשמר. נסו שוב.", "error"));
+}
 async function loadMac() {
   const card = $("#macCard");
   if (!card) return;
@@ -6384,6 +6403,53 @@ async function loadBot() {
   };
 }
 
+/* A new version: one that waits until nobody watches is told once; one that the Mac installed while
+   the app stayed open loads by itself on coming back to the app, and asks when it is in use. */
+let updateLater = 0;
+const updateBusy = () => !$("#player").hidden || together || Object.keys(phoneJobs).length > 0 || !!document.querySelector("body > .ask, #profiles:not([hidden]), #intro:not([hidden])")
+  || !!document.activeElement?.matches("input, textarea, select");
+async function checkUpdate(back = false) {
+  if (document.hidden || offlineMode || !webVersion) return;
+  const config = await api("/api/config").catch(() => null);
+  if (!config?.version || document.hidden || updateBusy()) return;
+  if (config.version !== webVersion) {
+    if (back) return location.reload(); // What is new pops up after it.
+    if (updateLater !== config.version) await offerUpdate(config.version);
+  } else if (config.update && localStorage.getItem("updateTold") !== config.update) {
+    localStorage.setItem("updateTold", config.update);
+    toast("✨ יש עדכון. הוא יותקן לבד כשיסיימו לצפות, ואפשר להמשיך כרגיל", "info", { label: "הבנתי", run() {} });
+  }
+}
+async function offerUpdate(version) {
+  await new Promise((done) => {
+    const script = document.createElement("script");
+    script.src = `/updates.js?v=${version}`;
+    script.onload = script.onerror = done;
+    document.head.append(script);
+  });
+  if (updateBusy()) return;
+  const all = window.UPDATES || [], seenId = localStorage.getItem("seenUpdate") || "";
+  const fresh = all.filter((u) => u.id > seenId).slice(0, 3);
+  const box = document.createElement("div");
+  box.className = "ask";
+  box.innerHTML = `<div class="ask-card update-card" role="dialog" aria-modal="true" aria-labelledby="newTitle">
+    <div class="update-badge">✨ יש עדכון</div><h3 id="newTitle">${esc(fresh[0]?.title || "גרסה חדשה מוכנה")}</h3>
+    ${fresh.length ? `<div class="update-body">${fresh.map(updateHtml).join("<hr>")}</div>` : ""}
+    <div class="ask-buttons"><button type="button" class="btn primary" data-reload>לעדכן עכשיו</button><button type="button" class="btn" data-ask="0">אחר כך</button></div></div>`;
+  box.addEventListener("click", (e) => {
+    if (e.target.closest("[data-reload]")) {
+      if (all[0]) localStorage.setItem("seenUpdate", all[0].id); // Read here already.
+      location.reload();
+    } else if (e.target === box || e.target.closest('[data-ask="0"]')) {
+      updateLater = version;
+      box.remove();
+    }
+  });
+  document.body.append(box);
+}
+setInterval(() => checkUpdate().catch(() => {}), 60000);
+document.addEventListener("visibilitychange", () => checkUpdate(true).catch(() => {}));
+
 /* The opening: pyjama stripes, the bow tie flies together, the name comes out of the knot,
    then everything zooms past. Once per opening of the app; a tap skips it. */
 function playIntro() {
@@ -6405,6 +6471,7 @@ async function start() {
     const config = await api("/api/config");
     token = config.token || "";
     homeAddress = config.home || null;
+    webVersion = webVersion || config.version || 0;
     profiles = (await api("/api/profiles")).profiles;
     if (!profiles.some((p) => p.id === profileId())) {
       renderProfileButton();
