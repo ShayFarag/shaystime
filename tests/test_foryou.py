@@ -110,6 +110,24 @@ def test_tonight_fits_the_time_and_the_taste():
     assert top["minutes"] == 105 and top["why"] == "seen"
 
 
+def test_tonight_follows_the_questionnaire():
+    movie = lambda key, genre, rating=6: {"key": key, "title": key, "kind": "movie", "tags": [genre], "versions": [{"id": key, "duration": 6000}],
+                                          "meta": {"id": key, "name": key, "genres": [genre], "rating": rating}}
+    titles = [movie(f"scary{n}", "horror", 9) for n in range(8)] + [movie(f"funny{n}", "comedy") for n in range(7)] + [movie(f"sad{n}", "drama", 9) for n in range(5)]
+    person = {"progress": {}, "taste": {"love": ["comedy"], "less": ["horror"], "kind": "", "liked": []}}
+    for seed in range(20):
+        picks = foryou.tonight(person, titles, 120, seed=seed)
+        assert picks and all(p["key"].startswith("funny") and p["quiz"] == "קומדיה" for p in picks)
+    few = [t for t in titles if t["key"] not in {f"funny{n}" for n in range(2, 7)}]
+    keys = [p["key"] for p in foryou.tonight(person, few, 120, seed=3)]
+    assert set(keys[:2]) == {"funny0", "funny1"} and all(k.startswith("sad") for k in keys[2:]) and len(keys) == 7
+    person["mylist"] = [{"key": "scary1"}]  # Chosen by hand: still offered.
+    assert "scary1" in [p["key"] for p in foryou.tonight(person, titles, 120, seed=1)]
+    person["rated"] = {"funny0": -1}
+    assert "funny0" not in [p["key"] for p in foryou.tonight(person, titles, 120, seed=1)]
+    assert len(foryou.tonight({"progress": {}}, titles, 120, seed=1)) == 12  # No questionnaire: as before.
+
+
 def test_not_for_me_follows_a_title_whose_key_changed():
     def movie(key, ident):
         return {"key": key, "title": key, "kind": "movie", "tags": [], "meta": {"id": ident, "name": key}}

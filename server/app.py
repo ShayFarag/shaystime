@@ -3395,7 +3395,8 @@ async def tonight(request: Request, minutes: int = 0, kind: str = "", seed: int 
     picks = foryou.tonight(me, [t for t in titles if t["key"] not in no or t["key"] in foryou.disliked(me)], max(0, min(minutes, 600)), kind if kind in ("movie", "series") else "", seed=seed)
     want_posters([by_key[p["key"]] for p in picks])
     name = lambda key: (by_key[key].get("meta") or {}).get("name") or by_key[key]["title"]
-    return {"picks": [{**p, "why": name(p["why"]) if p["why"] else None, "title": card(by_key[p["key"]])} for p in picks]}
+    return {"picks": [{**p, "why": name(p["why"]) if p["why"] else None, "title": card(by_key[p["key"]])} for p in picks],
+            "taste": bool((me.get("taste") or {}).get("at"))}
 
 
 # ---------- the phone as a remote ----------

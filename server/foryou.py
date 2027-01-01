@@ -252,7 +252,10 @@ def length(t: dict) -> float:
 
 def tonight(person: dict, titles: list[dict], minutes: int = 0, kind: str = "", limit: int = 12, seed: int = 0) -> list[dict]:
     """What to watch now, for this taste and this much free time (0: all evening), best first.
-    Each: {key, minutes, why (key of the title it resembles, or None), going (a show in the middle)}."""
+    The questionnaire leads: what fits it comes first, and what it wanted less of is not offered.
+    Each: {key, minutes, why (key of the title it resembles, or None), going (a show in the middle),
+    quiz (what the profile said it loves that this has, or "")}."""
+    answer = person.get("taste") or {}
     by_key = {t["key"]: t for t in titles}
     picks = chosen(person, by_key)
     no = disliked(person)
@@ -272,6 +275,11 @@ def tonight(person: dict, titles: list[dict], minutes: int = 0, kind: str = "", 
         takes = length(t)
         if not takes or (minutes and takes > minutes + 5):
             continue
+        said = quiz.score(answer, features(t)) if answer else 0
+        own = key in started or key in saved  # Its own choice says more than the questionnaire.
+        if said < 0 and not own:
+            continue
+        fits = not answer.get("love") or said > 0 or own
         score = 1 - rank[key] / 300 if key in rank else 0.0
         score += 0.45 * (key in saved)
         going = t["kind"] == "series" and key in started
@@ -281,12 +289,17 @@ def tonight(person: dict, titles: list[dict], minutes: int = 0, kind: str = "", 
         score += 0.15 * bool((t.get("meta") or {}).get("overview")) + 0.15 * bool((t.get("meta") or {}).get("backdrop"))
         if minutes and t["kind"] == "movie":
             score += 0.25 * min(1, takes / minutes)  # A movie that fills the time, not a short one.
-        scored.append((score + rng.random() * 0.3, t, takes, going))  # Another evening, another order.
-    scored.sort(key=lambda x: -x[0])
+        score += 0.5 * max(0.0, min(2.0, said)) - 0.2 * bool(answer.get("kind") and t["kind"] != answer["kind"])
+        scored.append((score + rng.random() * 0.3, t, takes, going, fits))  # Another evening, another order.
+    scored.sort(key=lambda x: (not x[4], -x[0]))
+    if sum(x[4] for x in scored) >= 6:  # Enough for a choice: nothing beside the answers.
+        scored = [x for x in scored if x[4]]
     reasons = sorted((k for k in picks if k in started | saved or (person.get("rated") or {}).get(k, 0) > 0), key=lambda k: -picks[k])[:25]
     out = []
-    for _, t, takes, going in scored[:limit]:
+    for _, t, takes, going, _ in scored[:limit]:
         near = max(((similarity(by_key[k], t), k) for k in reasons if k != t["key"]), default=(0, None))
+        loved = quiz.hits(answer, features(t))
         out.append({"key": t["key"], "minutes": round(takes), "going": going, "saved": t["key"] in saved,
+                    "quiz": quiz.NAMES[loved[0]] if loved else "",
                     "why": near[1] if near[0] >= 1.0 else None})
     return out

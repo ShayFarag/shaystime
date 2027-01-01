@@ -431,13 +431,119 @@ function paintLoading(html) {
   painted = "";
   main.innerHTML = html;
 }
-/* A card leaves its row: it fades, and its neighbours slide into its place. */
-async function leaveRow(box) {
+/* ---------- "not for me": it crumbles into dust ---------- */
+
+/* The picture is split, grain by grain, between layers; one after another they are carried away by
+   the wind, from one side of the picture to the other. Resolves when nearly all of it is gone, to
+   the animation that hides the element itself (cancel it to bring the element back). */
+async function crumble(el, picture = el) {
+  const r = picture?.getBoundingClientRect();
+  if (!r || !el.animate || matchMedia("(prefers-reduced-motion: reduce)").matches || document.hidden) return null;
+  const left = Math.max(0, r.left), top = Math.max(0, r.top), w = Math.min(innerWidth, r.right) - left, h = Math.min(innerHeight, r.bottom) - top;
+  if (w < 12 || h < 12) return null;
+  const look = getComputedStyle(picture);
+  let img = picture.matches("img") ? picture : picture.querySelector(":scope > img");
+  const behind = /url\("(.+?)"\)/.exec(look.backgroundImage)?.[1];
+  if (!img && behind) {
+    img = new Image();
+    img.src = behind;
+    await Promise.race([img.decode().catch(() => {}), new Promise((done) => setTimeout(done, 300))]);
+  }
+  const sheet = (width, height) => Object.assign(document.createElement("canvas"), { width, height });
+  const scale = Math.min(devicePixelRatio || 1, 2, Math.sqrt((innerWidth > 800 ? 520000 : 240000) / (w * h)));
+  const W = Math.max(1, Math.round(w * scale)), H = Math.max(1, Math.round(h * scale));
+  // The picture as it is on the screen (only the part that is in view).
+  const whole = sheet(W, H), g = whole.getContext("2d");
+  g.scale(scale, scale);
+  g.translate(r.left - left, r.top - top);
+  const round = Math.min(parseFloat(look.borderTopLeftRadius) || 0, r.width / 2);
+  if (round && g.roundRect) {
+    g.beginPath();
+    g.roundRect(0, 0, r.width, r.height, round);
+    g.clip();
+  }
+  const fill = g.createLinearGradient(0, 0, r.width, r.height);
+  fill.addColorStop(0, "#4a4350");
+  fill.addColorStop(1, "#22202a");
+  g.fillStyle = fill;
+  g.fillRect(0, 0, r.width, r.height);
+  if (img?.complete && img.naturalWidth) {
+    const fit = Math.max(r.width / img.naturalWidth, r.height / img.naturalHeight), iw = img.naturalWidth * fit, ih = img.naturalHeight * fit;
+    g.drawImage(img, (r.width - iw) / 2, (r.height - ih) / 2, iw, ih);
+  }
+  // Which layer each grain belongs to: the right side goes first, in uneven patches.
+  const LAYERS = 30, gw = Math.ceil(W / 2), gh = Math.ceil(H / 2);
+  const masks = Array.from({ length: LAYERS }, () => new ImageData(gw, gh));
+  const a = Math.random() * 9, b = Math.random() * 9;
+  for (let y = 0, at = 3; y < gh; y++) for (let x = 0; x < gw; x++, at += 4) {
+    const patch = Math.sin(x / gw * 7 + a + 2 * Math.sin(y / gh * 5 + b)) * Math.sin(y / gh * 9 + b) * 0.1;
+    const when = (1 - x / gw) * 0.62 + (1 - y / gh) * 0.12 + patch + Math.random() * 0.26;
+    masks[Math.max(0, Math.min(LAYERS - 1, Math.floor(when * LAYERS)))].data[at] = 255;
+  }
+  const grain = sheet(gw, gh), gc = grain.getContext("2d");
+  const size = Math.min(1, w / 260) * 0.5 + 0.5; // A small card throws its dust less far.
+  const layers = masks.map((mask, n) => {
+    const c = sheet(W, H), x = c.getContext("2d");
+    gc.putImageData(mask, 0, 0);
+    x.imageSmoothingEnabled = false;
+    x.drawImage(grain, 0, 0, gw * 2, gh * 2);
+    x.globalCompositeOperation = "source-in";
+    x.drawImage(whole, 0, 0);
+    return { c, start: n / LAYERS * 900, dx: (50 + Math.random() * 90) * size, dy: -(25 + Math.random() * 80) * size, turn: (Math.random() - 0.4) * 0.28, sway: Math.random() * 6 };
+  });
+  const show = sheet(Math.round(innerWidth * scale), Math.round(innerHeight * scale)), s = show.getContext("2d");
+  show.className = "dust";
+  show.setAttribute("aria-hidden", "true");
+  const draw = (t) => {
+    s.setTransform(1, 0, 0, 1, 0, 0);
+    s.clearRect(0, 0, show.width, show.height);
+    let any = false;
+    for (const l of layers) {
+      const p = Math.max(0, (t - l.start) / 950);
+      if (p >= 1) continue;
+      any = true;
+      const go = p * p * (1.6 - 0.6 * p);
+      s.globalAlpha = p < 0.25 ? 1 : 1 - (p - 0.25) / 0.75;
+      const cx = (left + w / 2 + l.dx * go + Math.sin(l.sway + p * 5) * 5 * p) * scale, cy = (top + h / 2 + l.dy * go) * scale;
+      s.setTransform(Math.cos(l.turn * go) * (1 + go * 0.08), Math.sin(l.turn * go), -Math.sin(l.turn * go), Math.cos(l.turn * go) * (1 + go * 0.08), cx, cy);
+      s.drawImage(l.c, -W / 2, -H / 2);
+    }
+    return any;
+  };
+  draw(0);
+  document.body.append(show);
+  const fade = el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, fill: "forwards" });
+  await new Promise((gone) => {
+    let begun = 0;
+    const end = () => {
+      gone();
+      show.remove();
+      for (const c of [show, whole, grain, ...layers.map((l) => l.c)]) c.width = c.height = 0; // iPhones keep them otherwise.
+    };
+    setTimeout(end, 2600); // A page that stopped drawing (another app in front).
+    setTimeout(gone, 1150);
+    const step = (now) => {
+      begun = begun || now;
+      if (!show.isConnected) return;
+      if (draw(now - begun)) requestAnimationFrame(step);
+      else end();
+    };
+    requestAnimationFrame(step);
+  });
+  return fade;
+}
+
+/* A card leaves its row: it fades, or turns to dust (`dust` says if it still should go once it did),
+   and its neighbours slide into its place. */
+async function leaveRow(box, dust = null) {
   if (!box?.isConnected) return;
   const calm = !box.animate || matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const fade = calm ? null : box.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.85)" }], { duration: 200, easing: "ease-in", fill: "forwards" });
-  await fade?.finished.catch(() => {});
-  if (!box.isConnected) return;
+  let fade = dust ? await crumble(box, box.matches(".card") ? box : box.querySelector(".card")).catch(() => null) : null;
+  if (!fade && !calm && box.isConnected) {
+    fade = box.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.85)" }], { duration: 200, easing: "ease-in", fill: "forwards" });
+    await fade.finished.catch(() => {});
+  }
+  if (!box.isConnected || (dust && !dust())) return fade?.cancel(); // Taken back meanwhile.
   const near = [];
   for (let el = box.nextElementSibling; !calm && el && near.length < 14; el = el.nextElementSibling) near.push([el, el.getBoundingClientRect()]);
   if (tvMode && box.contains(document.activeElement)) (box.nextElementSibling || box.previousElementSibling)?.focus?.({ preventScroll: true });
@@ -3475,6 +3581,7 @@ document.addEventListener("click", async (event) => {
   const list = box.querySelector("[data-mylist]");
   list.insertAdjacentHTML("afterend", rateActions(key));
   pop(box.querySelector(`[data-rate][data-vote="${b.dataset.vote}"]`));
+  if (vote < 0) return titleToDust(key);
   toast(vote > 0 ? "נשמר: אהבתי. נמליץ על עוד כאלה ✓" : vote < 0 ? "לא נציג לך את זה יותר ✓ אפשר תמיד למצוא בחיפוש, או להחזיר בהגדרות" : wasNo ? "חזר למסכים שלך ✓" : "הסימון בוטל");
 }, true);
 
@@ -3484,6 +3591,38 @@ async function saveRate(key, vote) {
   if (vote) rated[key] = vote;
   else delete rated[key];
 }
+/* "Not for me" inside the title: its picture crumbles, and the page behind it comes back without it. */
+async function titleToDust(key) {
+  const here = () => !$("#titleModal").hidden && $("#titleModal").dataset.key === key;
+  toast("לא נציג לך את זה יותר ✓", "done", undoNo(key, () => {
+    if (!here()) return route();
+    hidden?.cancel();
+    openTitle(key);
+  }));
+  let hidden = null;
+  const picture = $("#titleBody .nf-backdrop");
+  if (!picture) return;
+  $("#titleModal").classList.add("to-dust");
+  if ($("#titleModal").scrollTop > 10 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    $("#titleModal").scrollTo({ top: 0, behavior: "smooth" }); // The button may be far below the picture.
+    for (let n = 0; n < 12 && $("#titleModal").scrollTop > 10; n++) await new Promise((done) => setTimeout(done, 50));
+  }
+  hidden = await crumble(picture).catch(() => null);
+  $("#titleModal").classList.remove("to-dust");
+  if (!here() || !(rated[key] < 0) || !$("#player").hidden) return hidden?.cancel(); // Taken back, or went on meanwhile.
+  openedFrom = null; // Nothing to shrink back into.
+  closeTitle();
+}
+/* The way back, on the message itself. */
+const undoNo = (key, then) => ({ label: "ביטול", run: async () => {
+  try {
+    await saveRate(key, 0);
+  } catch {
+    return toast("הביטול לא נשמר. אפשר להחזיר בהגדרות.", "error");
+  }
+  then();
+  toast("חזר למסכים שלך ✓");
+} });
 /* "Not for me" from the card itself: it leaves every row of the page, with a way back. */
 async function notForMe(key) {
   try {
@@ -3498,17 +3637,11 @@ async function notForMe(key) {
     const box = card.closest(".news-item") || card, place = document.createComment("");
     box.before(place);
     gone.push([box, place]);
-    leaveRow(box);
+    leaveRow(box, () => rated[key] < 0);
   }
-  toast(search ? "לא נציג לך את זה במסכים שלך ✓" : "לא נציג לך את זה יותר ✓", "done", { label: "ביטול", run: async () => {
-    try {
-      await saveRate(key, 0);
-    } catch {
-      return toast("הביטול לא נשמר. אפשר להחזיר בהגדרות.", "error");
-    }
+  toast(search ? "לא נציג לך את זה במסכים שלך ✓" : "לא נציג לך את זה יותר ✓", "done", undoNo(key, () => {
     for (const [box, place] of gone) if (place.isConnected) place.replaceWith(box);
-    toast("חזר למסכים שלך ✓");
-  } });
+  }));
 }
 let cardMenuAt = 0;
 function closeCardMenu() {
@@ -5045,7 +5178,7 @@ const tonightNow = { minutes: Number(localStorage.getItem("tonight") ?? 120), ki
 function tonightCard() {
   const hour = new Date().getHours();
   const when = hour >= 5 && hour < 17 ? "היום" : hour >= 17 ? "הערב" : "עכשיו";
-  return `<section class="section tonight-section"><div class="tonight-card"><div><h2>לא יודעים מה לראות ${when}?</h2><p>בוחרים כמה זמן יש, והשאר עלינו.</p></div>
+  return `<section class="section tonight-section"><div class="tonight-card"><div><h2>לא יודעים מה לראות ${when}?</h2><p>בוחרים כמה זמן יש, ואנחנו בוחרים לפי הטעם שלכם.</p></div>
     <div class="tonight-times">${TIMES.map(([m, name]) => `<button type="button" class="pill" data-tonight="${m}">${name}</button>`).join("")}</div></div></section>`;
 }
 async function openTonight(minutes) {
@@ -5071,7 +5204,7 @@ async function openTonight(minutes) {
   const answer = await api(`/api/tonight?minutes=${tonightNow.minutes}&kind=${tonightNow.kind}&seed=${Math.floor(Math.random() * 1e6)}`).catch(() => null);
   if (tonightNow.asked !== asked || !$("#tonight")) return; // Another choice, or closed.
   if (!answer) return ($(".tonight-pick").innerHTML = emptyHtml("tv", "לא הצלחתי לבחור", "בדקו את החיבור ונסו שוב."));
-  Object.assign(tonightNow, { picks: answer.picks, at: 0 });
+  Object.assign(tonightNow, { picks: answer.picks, at: 0, taste: answer.taste });
   showPick();
 }
 function showPick() {
@@ -5082,41 +5215,77 @@ function showPick() {
   const fits = p.title.kind === "series" && tonightNow.minutes ? Math.floor((tonightNow.minutes + 5) / p.minutes) : 0;
   const reasons = [
     p.going ? "אתם כבר באמצע" : p.saved ? "ברשימה שלכם" : "",
+    p.quiz ? `🎯 לפי השאלון: ${esc(p.quiz)}` : "",
     p.why ? `כי אהבתם את ${esc(p.why)}` : "",
     t.kind === "movie" ? duration(p.minutes * 60) : fits > 1 ? `נכנסים ${fits} פרקים` : `${duration(p.minutes * 60)} לפרק`,
     t.meta?.rating ? `★ ${esc(String(t.meta.rating))}` : "",
   ].filter(Boolean);
   const picture = t.meta?.backdrop || posterOf(t);
+  $(".tonight-bg").classList.remove("going");
   $(".tonight-bg").style.backgroundImage = picture ? `url("${picture.replace(/"/g, "%22")}")` : "";
   box.innerHTML = `<div class="tonight-show"><div class="tonight-poster">${posterOf(t) ? `<img src="${esc(posterOf(t))}" alt="">` : `<span>${esc(name)}</span>`}</div>
     <div class="tonight-text"><small>${tonightNow.at ? "ואולי" : "הבחירה שלנו"}</small><h2>${esc(name)}</h2><p class="tonight-why">${reasons.map((r) => `<span>${r}</span>`).join("")}</p>
       ${t.meta?.overview ? `<p class="tonight-about">${esc(t.meta.overview)}</p>` : ""}
       <div class="row-buttons"><button type="button" class="btn primary" data-tonight-play="${esc(t.key)}">▶ נגן</button>
-      <button type="button" class="btn" data-tonight-next>🎲 משהו אחר</button><button type="button" class="btn" data-tonight-open="${esc(t.key)}">עוד פרטים</button></div></div></div>`;
+      <button type="button" class="btn" data-tonight-next>🎲 משהו אחר</button><button type="button" class="btn" data-tonight-open="${esc(t.key)}">עוד פרטים</button></div>
+      <div class="tonight-more"><button type="button" class="tonight-no" data-tonight-no>${ICONS.down}<span>לא בשבילי</span></button>${tonightNow.taste ? "" : `<button type="button" class="tonight-no" data-tonight-quiz>🎯 <span>לכוון לטעם שלי</span></button>`}</div></div></div>`;
   if (tvMode) tvFocus(box.querySelector("[data-tonight-play]"));
 }
-function closeTonight() {
+/* "Not for me" on what was drawn: it crumbles, and the next one comes. */
+async function tonightNo() {
+  const p = tonightNow.picks[tonightNow.at], key = p?.title.key, show = $(".tonight-show");
+  if (!p || show.inert) return;
+  show.inert = true; // One press, one title.
+  try {
+    await saveRate(key, -1);
+  } catch {
+    show.inert = false;
+    return toast("לא נשמר. נסו שוב.");
+  }
+  pageStale = true;
+  const picks = tonightNow.picks;
+  toast("לא נציג לך את זה יותר ✓", "done", undoNo(key, () => {
+    if (!$("#tonight")) return route();
+    if (!tonightNow.picks.includes(p)) tonightNow.picks.splice(tonightNow.at, 0, p);
+    showPick();
+  }));
+  const text = show.querySelector(".tonight-text"), calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!calm) text.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 700, fill: "forwards" });
+  $(".tonight-bg").classList.add("going");
+  await crumble(show.querySelector(".tonight-poster")).catch(() => null);
+  if (!show.isConnected || tonightNow.picks !== picks) return; // Closed, taken back, or another choice.
+  picks.splice(picks.indexOf(p), 1);
+  if (tonightNow.at >= picks.length) openTonight();
+  else showPick();
+}
+function closeTonight(event) {
   if (!$("#tonight")) return;
   $("#tonight").remove();
   if ($("#titleModal").hidden && $("#player").hidden) document.body.style.overflow = "";
+  if (event !== "on" && event?.type !== "hashchange" && pageStale && $("#titleModal").hidden) {
+    pageStale = false;
+    route(); // Without what was "not for me".
+  }
 }
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest?.("[data-tonight], [data-tonight-kind], [data-tonight-close], [data-tonight-next], [data-tonight-play], [data-tonight-open]");
+  const b = e.target.closest?.("[data-tonight-no], [data-tonight-quiz], [data-tonight], [data-tonight-kind], [data-tonight-close], [data-tonight-next], [data-tonight-play], [data-tonight-open]");
   if (!b) return;
   const d = b.dataset;
   if ("tonight" in d) openTonight(Number(d.tonight));
   else if ("tonightKind" in d) { tonightNow.kind = d.tonightKind; openTonight(); }
   else if ("tonightClose" in d) closeTonight();
+  else if ("tonightNo" in d) tonightNo();
+  else if ("tonightQuiz" in d) { closeTonight(); openTaste(); }
   else if ("tonightNext" in d) {
     if (++tonightNow.at >= tonightNow.picks.length) return openTonight(); // All were shown: others.
     showPick();
   } else if (d.tonightPlay) {
     const t = findTitle(d.tonightPlay) || tonightNow.picks[tonightNow.at].title;
     const full = await fullTitle(t.key).catch(() => null);
-    closeTonight();
+    closeTonight("on");
     if (full) playVideo(resumePoint(full).id);
     else toast("לא הצלחתי לפתוח. נסו שוב.");
-  } else if (d.tonightOpen) { closeTonight(); openTitle(d.tonightOpen); }
+  } else if (d.tonightOpen) { closeTonight("on"); openTitle(d.tonightOpen); }
 });
 document.addEventListener("keydown", (e) => e.key === "Escape" && closeTonight());
 window.addEventListener("hashchange", closeTonight);
