@@ -1934,3 +1934,6 @@ html.shell { height: 100%; overflow: hidden; --tint-time: 0s; }
 #ptvHome { margin-top: 10px; width: 100%; }
 /* A question covers the whole screen, also over the player while a video loads. */
 body > .ask { z-index: 210; max-width: none; border: 0; }
+.together-share .recommend-people { justify-content: center; margin: 4px 0 14px; max-height: 34vh; overflow-y: auto; }
+.together-share .recommend-person small { min-height: 1.3em; color: var(--gold, #c69b47); }
+.together-poster.small { width: 92px; margin: 0 auto 12px; display: block; }

@@ -5788,12 +5788,86 @@ async function startTogether() {
 
 function shareTogether() {
   if (!together) return;
-  const url = `${location.origin}${location.pathname}#/together/${together.code}`;
+  document.querySelector(".together-share")?.remove();
+  const code = together.code, url = `${location.origin}${location.pathname}#/together/${code}`;
   const text = `בואו לצפות איתי ביחד ב-Shay's Time 🍿${playing?.title ? ` ${playing.title}` : ""}\n${url}`;
-  if (navigator.share) navigator.share({ text }).catch(() => {});
-  else if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast("הקישור הועתק. שלחו אותו למי שצופה איתכם ✓"), () => prompt("העתיקו את הקישור:", url));
-  else prompt("העתיקו את הקישור:", url);
+  const others = profiles.filter((p) => p.id !== profileId());
+  const box = document.createElement("div");
+  box.className = "ask together-share";
+  box.innerHTML = `<div class="ask-card" role="dialog" aria-modal="true" aria-labelledby="shareTitle"><h3 id="shareTitle">👥 את מי להזמין?</h3>
+    ${others.length ? `<p>לוחצים על פרופיל, וההזמנה קופצת אצלו באפליקציה.</p><div class="recommend-people">${others
+      .map((p) => `<button type="button" class="recommend-person" data-invite-to="${esc(p.id)}">${avatar(p, "small")}<span>${esc(p.name)}</span><small></small></button>`).join("")}</div>` : ""}
+    <p class="small" data-share-note aria-live="polite"></p>
+    <div class="ask-buttons"><a class="btn" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">💬 שליחה בוואטסאפ</a>
+      <button type="button" class="btn" data-share-more>קישור בדרך אחרת</button>
+      <button type="button" class="btn primary" data-ask="0">סגירה</button></div></div>`;
+  box.addEventListener("click", async (e) => {
+    const person = e.target.closest("[data-invite-to]");
+    if (person) {
+      const to = profiles.find((p) => p.id === person.dataset.inviteTo), mark = person.querySelector("small"), note = box.querySelector("[data-share-note]");
+      person.disabled = true;
+      mark.textContent = "שולח…";
+      try {
+        const { told } = await api(`/api/together/${code}/invite`, { method: "POST", body: JSON.stringify({ to: to.id }) });
+        mark.textContent = "נשלח ✓";
+        note.textContent = told === "phone" ? `${to.name}: נשלחה התראה לטלפון.` : told === "bot" ? `${to.name}: נשלחה הודעה בטלגרם.`
+          : `ההזמנה מחכה ל${to.name} באפליקציה, אבל ההתראות שם כבויות. כדאי לשלוח גם בוואטסאפ.`;
+      } catch {
+        mark.textContent = "";
+        note.textContent = "ההזמנה לא נשלחה. נסו שוב.";
+      }
+      person.disabled = false;
+    } else if (e.target.closest("[data-share-more]")) {
+      if (navigator.share) navigator.share({ text }).catch(() => {});
+      else if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast("הקישור הועתק ✓"), () => prompt("העתיקו את הקישור:", url));
+      else prompt("העתיקו את הקישור:", url);
+    } else if (e.target === box || e.target.closest('[data-ask="0"]')) box.remove();
+  });
+  document.body.append(box);
 }
+
+function joinTogether(room) {
+  if (together) leaveRoom(false);
+  resumeIndex[room.id] = { ...room.info, id: room.id };
+  joinRoom(room);
+  applyingRemote = Date.now() + 8000;
+  resync = true;
+  playVideo(room.id, room.position, room.playing);
+}
+
+/* Another profile asked to watch along: a question over whatever is open, also when the link itself
+   opened in the browser (an iPhone never opens a link in an app that was added to the home screen). */
+async function checkTogetherInvite() {
+  if (offlineMode || document.hidden || !profiles.some((p) => p.id === profileId()) || location.hash.startsWith("#/together/")) return;
+  const who = profileId();
+  const { invite } = await api("/api/together-invites");
+  const shown = document.querySelector(".together-ask");
+  if (shown && shown.dataset.code !== invite?.room.code) shown.remove(); // It ended, or a newer one came.
+  if (!invite || together?.code === invite.room.code || who !== profileId() || location.hash.startsWith("#/together/")) return;
+  if ((tvMode && !$("#player").hidden) || document.querySelector("body > .ask, #intro:not([hidden]), #profiles:not([hidden])")) return; // Asked again soon.
+  const { room } = invite;
+  const box = document.createElement("div");
+  box.className = "ask together-ask";
+  box.dataset.code = room.code;
+  box.innerHTML = `<div class="ask-card" role="alertdialog" aria-modal="true" aria-labelledby="inviteTitle">
+    ${room.info.poster ? `<img src="${esc(room.info.poster)}" alt="" class="together-poster small">` : ""}
+    <h3 id="inviteTitle">🍿 ${esc(invite.from)} מזמין/ה אותך לצפות ביחד</h3>
+    <p><b>${esc(room.info.title || "")}</b>${room.info.subtitle ? `<br>${esc(String(room.info.subtitle))}` : ""}</p>
+    <div class="ask-buttons"><button type="button" class="btn primary" data-join>▶ הצטרפות</button><button type="button" class="btn" data-ask="0">לא עכשיו</button></div></div>`;
+  box.addEventListener("click", (e) => {
+    if (e.target.closest("[data-join]")) {
+      box.remove();
+      joinTogether(room);
+    } else if (e.target.closest('[data-ask="0"]')) {
+      box.remove();
+      api(`/api/together-invites/${room.code}`, { method: "DELETE" }).catch(() => {});
+    }
+  });
+  document.body.append(box);
+  box.querySelector("[data-join]").focus();
+}
+setInterval(() => checkTogetherInvite().catch(() => {}), 10000);
+document.addEventListener("visibilitychange", () => !document.hidden && setTimeout(() => checkTogetherInvite().catch(() => {}), 500));
 
 function showPill(room) {
   const pill = $("#togetherPill");
@@ -5881,6 +5955,7 @@ $("#togetherPill").onclick = async (event) => {
 };
 
 // Someone opened a link to watch together: a tap to join (a phone starts a video only from a tap).
+const ON_PHONE_BROWSER = APPLE_TOUCH || /Android/.test(navigator.userAgent);
 async function showTogetherJoin(code) {
   let room;
   try {
@@ -5889,18 +5964,34 @@ async function showTogetherJoin(code) {
     main.innerHTML = emptyHtml("tv", "הצפייה המשותפת כבר הסתיימה", "אפשר לבקש קישור חדש.", goTo("#/", "לדף הבית"));
     return;
   }
+  const inBrowser = ON_PHONE_BROWSER && !STANDALONE, me = profiles.find((p) => p.id === profileId());
   main.innerHTML = `<div class="empty together-join">
     ${room.info.poster ? `<img src="${esc(room.info.poster)}" alt="" class="together-poster">` : ""}
     <h2>${esc(room.host || "")} מזמין/ה לצפות ביחד</h2>
     <p><b>${esc(room.info.title || "")}</b>${room.info.subtitle ? ` · ${esc(room.info.subtitle)}` : ""}</p>
-    <button class="btn primary" id="joinTogether">▶ הצטרפות</button></div>`;
+    ${inBrowser ? `<button class="btn primary" id="togetherInApp">📲 להמשיך באפליקציה</button>
+      <p class="small" id="togetherHow" aria-live="polite">${APPLE_TOUCH ? "קישור מוואטסאפ תמיד נפתח באייפון בדפדפן. " : ""}ההזמנה כבר מחכה באפליקציה, בפרופיל של <b>${esc(me?.name || "")}</b>.</p>` : ""}
+    <button class="btn${inBrowser ? "" : " primary"}" id="joinTogether">▶ ${inBrowser ? "לצפות כאן, בדפדפן" : "הצטרפות"}</button>
+    ${inBrowser && profiles.length > 1 ? `<button type="button" class="link-button" data-manage-profiles-open>זה לא ${esc(me?.name || "")}? החלפת פרופיל</button>` : ""}</div>`;
+  if (inBrowser) {
+    const invite = (quiet) => api(`/api/together/${code}/invite`, { method: "POST", body: JSON.stringify({ quiet }) });
+    invite(true).catch(() => {});
+    $("#togetherInApp").onclick = async () => {
+      const button = $("#togetherInApp"), how = $("#togetherHow");
+      button.disabled = true;
+      const r = await invite(false).catch(() => null);
+      button.disabled = false;
+      how.innerHTML = !r ? "לא הצלחתי להעביר. נסו שוב." : `✓ עכשיו פותחים את <b>Shay's Time</b> מהאייקון במסך הבית${r.told === "phone" ? ", או לוחצים על ההתראה שהגיעה" : ""}. ההזמנה תקפוץ שם, ולוחצים "הצטרפות".`;
+    };
+    const change = document.querySelector("[data-manage-profiles-open]");
+    if (change) change.onclick = () => {
+      api(`/api/together-invites/${code}`, { method: "DELETE" }).catch(() => {});
+      showProfiles();
+    };
+  }
   $("#joinTogether").onclick = () => {
     history.replaceState(null, "", "#/");
-    resumeIndex[room.id] = { ...room.info, id: room.id };
-    joinRoom(room);
-    applyingRemote = Date.now() + 8000;
-    resync = true;
-    playVideo(room.id, room.position, room.playing);
+    joinTogether(room);
   };
 }
 
@@ -6333,7 +6424,7 @@ async function start() {
     setTimeout(() => autoDownloadNext(), 5000);
     keepPushOn().catch(() => {});
     sentChecked = 0;
-    setTimeout(() => showSent().catch(() => {}), 1500);
+    setTimeout(() => checkTogetherInvite().catch(() => {}).then(() => showSent()).catch(() => {}), 1000);
   } catch (error) {
     // No answer from the Mac at all (not an error it sent): show what is on this phone.
     if (error instanceof TypeError) enterOffline();

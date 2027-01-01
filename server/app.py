@@ -3427,6 +3427,7 @@ def _member(room: dict, request: Request, client: str):
     name = next((p["name"] for p in state.data.get("profiles") or [] if p["id"] == pid), "")
     fresh = client[:40] not in room["members"] or time.time() - room["members"][client[:40]]["seen"] > 45
     room["members"][client[:40]] = {"name": name, "seen": time.time()}
+    room.get("invited", {}).pop(pid, None)  # Came: no need to ask again.
     return fresh
 
 
@@ -3490,6 +3491,58 @@ async def together_tell(request: Request, code: str):
     room["version"] += 1
     _room_changed()
     return _room_view(room)
+
+
+@app.post("/api/together/{code}/invite")
+async def together_invite(request: Request, code: str):
+    """Ask another profile to watch along: a notification, and a question in its app. To one's own
+    profile: a link that opened in the browser goes on in the installed app."""
+    room = rooms.get(code)
+    if not room:
+        raise HTTPException(404)
+    body = await request.json()
+    me_id = state.profile_id(request)
+    to = str(body.get("to") or me_id)
+    names = {p["id"]: p["name"] for p in state.data["profiles"]}
+    if to not in names:
+        raise HTTPException(400)
+    sender = room["host"] if to == me_id else names[me_id]
+    room.setdefault("invited", {})[to] = {"from": sender, "at": time.time()}
+    if body.get("quiet"):
+        return {"ok": True, "told": ""}
+    title = str(room["info"].get("title") or "")
+    what = " · ".join(str(x) for x in (title, room["info"].get("subtitle")) if x)
+    job = asyncio.create_task(push_to(to, {"title": f"{sender} מזמין/ה אותך לצפות ביחד 🍿", "body": what or "לחיצה מצטרפת",
+                                           "url": f"/#/together/{code}", "tag": "together-" + code}))
+    background.add(job)
+    job.add_done_callback(background.discard)
+    try:
+        if await asyncio.wait_for(asyncio.shield(job), 12):
+            return {"ok": True, "told": "phone"}
+    except asyncio.TimeoutError:
+        return {"ok": True, "told": "phone"}  # Still on its way.
+    if to != me_id and await mybot.tell(to, f"🍿 <b>{escape(sender)}</b> מזמין/ה אותך לצפות ביחד: <b>{escape(what)}</b>\nפותחים את Shay's Time, וההזמנה מחכה שם."):
+        return {"ok": True, "told": "bot"}
+    return {"ok": True, "told": ""}
+
+
+@app.get("/api/together-invites")
+async def together_invites(request: Request):
+    """The newest shared viewing this profile was asked to, while someone is still in it."""
+    pid = state.profile_id(request)
+    asked = [(r["invited"][pid], r) for r in rooms.values()
+             if pid in r.get("invited", {}) and r["members"] and time.time() - r["invited"][pid]["at"] < 3 * 3600]
+    if not asked:
+        return {"invite": None}
+    note, room = max(asked, key=lambda x: x[0]["at"])
+    return {"invite": {"from": note["from"], "at": note["at"], "room": _room_view(room)}}
+
+
+@app.delete("/api/together-invites/{code}")
+async def decline_together(request: Request, code: str):
+    if code in rooms:
+        rooms[code].get("invited", {}).pop(state.profile_id(request), None)
+    return {"ok": True}
 
 
 @app.delete("/api/together/{code}")
