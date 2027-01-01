@@ -351,6 +351,104 @@ function emptyHtml(art, heading, text = "", extra = "", attrs = "") {
 const goTo = (hash, words) => `<a class="btn primary" href="${hash}">${words}</a>`;
 
 /* While a page loads: its shape in soft grey, instead of a spinner. */
+/* ---------- drawing a page again without a flash ---------- */
+
+/* A page that is already on the screen is never wiped to be drawn again: what did not change stays
+   the very same element (its picture, its place in the row), and only the rest is replaced. */
+let painted = "";
+const thisPage = () => `${profileId()}${location.hash || "#/"}`;
+const repainting = () => painted === thisPage();
+const drawn = new WeakMap(); // Element -> how it was drawn, before anything was changed on it.
+const PAINT_LISTS = "section, .row, .grid, .watch-order, .channel-grid, .top-item";
+function paintInfo(el) {
+  let info = drawn.get(el);
+  if (!info) {
+    const id = el.dataset.open || el.dataset.resume || el.dataset.search || (el.matches("section") ? el.querySelector("h2")?.textContent.replace(/\d+/g, "") : el.matches(PAINT_LISTS) && !el.matches(".top-item") ? "" : el.querySelector("[data-open]")?.dataset.open);
+    drawn.set(el, (info = { html: el.outerHTML, like: `${el.tagName}.${el.className}|${id || ""}`, list: el.matches(PAINT_LISTS) }));
+  }
+  return info;
+}
+function notePaint(el) {
+  if (paintInfo(el).list) for (const child of el.children) notePaint(child);
+}
+function syncPaint(box, fresh, news, olds) {
+  const wanted = [...fresh.children];
+  const left = new Set([...box.children].filter((el) => !el.matches("main > .soon"))); // That row comes by itself, after the page.
+  const take = (fits) => {
+    for (const el of left) if (fits(paintInfo(el))) return left.delete(el), el;
+  };
+  const places = wanted.map((el) => take((i) => i.html === paintInfo(el).html));
+  wanted.forEach((el, n) => {
+    if (places[n]) return;
+    const info = paintInfo(el), old = info.list && take((i) => i.list && i.like === info.like);
+    if (old) {
+      syncPaint(old, el, news, olds);
+      drawn.set(old, info);
+    } else news.push(el);
+    places[n] = old || el;
+  });
+  olds.push(...left);
+  left.forEach((el) => el.remove());
+  let at = box.firstElementChild;
+  for (const el of places) {
+    while (at?.matches("main > .soon")) at = at.nextElementSibling;
+    if (el === at) at = at.nextElementSibling;
+    else box.insertBefore(el, at);
+  }
+}
+function paint(html) {
+  const again = repainting();
+  painted = html.includes("page-failed") ? "" : thisPage();
+  if (!again) {
+    main.innerHTML = html;
+    for (const el of main.children) notePaint(el);
+    return;
+  }
+  const fresh = document.createElement("template");
+  fresh.innerHTML = html;
+  for (const el of fresh.content.children) notePaint(el);
+  main.classList.remove("page-in"); // The entrance is for a page that opens.
+  const had = new Set([...main.querySelectorAll("img")].filter((i) => i.complete && i.naturalWidth).map((i) => i.getAttribute("src")));
+  const news = [], olds = [];
+  syncPaint(main, fresh.content, news, olds);
+  // A card that changed keeps the picture that was already on it.
+  const pictures = new Map();
+  for (const el of olds) for (const img of el.querySelectorAll("img")) if (img.complete && img.naturalWidth) pictures.set(img.getAttribute("src"), img);
+  for (const el of news) for (const img of el.querySelectorAll("img")) {
+    const src = img.getAttribute("src"), old = pictures.get(src);
+    if (old && old.className === img.className) {
+      pictures.delete(src);
+      img.replaceWith(old);
+    } else if (had.has(src)) {
+      img.decoding = "sync";
+      img.loading = "eager";
+    }
+  }
+}
+/* The sign that a page loads: only where the page itself is not there yet. */
+function paintLoading(html) {
+  if (repainting()) return;
+  painted = "";
+  main.innerHTML = html;
+}
+/* A card leaves its row: it fades, and its neighbours slide into its place. */
+async function leaveRow(box) {
+  if (!box?.isConnected) return;
+  const calm = !box.animate || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const fade = calm ? null : box.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.85)" }], { duration: 200, easing: "ease-in", fill: "forwards" });
+  await fade?.finished.catch(() => {});
+  if (!box.isConnected) return;
+  const near = [];
+  for (let el = box.nextElementSibling; !calm && el && near.length < 14; el = el.nextElementSibling) near.push([el, el.getBoundingClientRect()]);
+  if (tvMode && box.contains(document.activeElement)) (box.nextElementSibling || box.previousElementSibling)?.focus?.({ preventScroll: true });
+  box.remove();
+  fade?.cancel();
+  for (const [el, was] of near) {
+    const now = el.getBoundingClientRect(), x = was.left - now.left, y = was.top - now.top;
+    if (x || y) el.animate([{ transform: `translate(${x}px, ${y}px)` }, { transform: "none" }], { duration: 280, easing: "cubic-bezier(.25, .1, .25, 1)" });
+  }
+}
+
 function skeleton(shape = "rows") {
   const cards = (n) => `<i></i>`.repeat(n);
   const row = (wide) => `<div class="sk-section"><b></b><div class="sk-row${wide ? " wide" : ""}">${cards(wide ? 6 : 9)}</div></div>`;
@@ -464,6 +562,7 @@ function soonLabel(next) {
 }
 let upcomingCache = null; // { at, titles }: the dates change slowly, so ask the server at most every 10 minutes.
 let homeRender = 0;
+let soonDrawn = ""; // The row as it was drawn.
 async function addUpcoming() {
   const render = homeRender;
   const list = myListItems.map((m) => m.key).join("|"); // A show just added to the list counts at once.
@@ -473,13 +572,20 @@ async function addUpcoming() {
   }
   const r = upcomingCache;
   // Only on the same home page that asked: a newer render adds its own row.
-  if (render !== homeRender || (location.hash && location.hash !== "#/") || !r.titles.length || main.querySelector(".soon")) return;
+  if (render !== homeRender || (location.hash && location.hash !== "#/") || !r.titles.length) return;
   const known = new Set((current.titles || []).map((t) => t.key));
   current.titles = (current.titles || []).concat(r.titles.filter((t) => !known.has(t.key)));
   const cards = r.titles.map((t) => titleCard(t, { badge: ["בקרוב", "soon-badge"], sub: soonLabel(t.next) }));
   const section = `<section class="section soon"><h2>בקרוב בסדרות שלך</h2><div class="row">${cards.join("")}</div></section>`;
+  const before = main.querySelector(".soon");
   const after = [...main.querySelectorAll(".section")].find((s) => s.querySelector('a[href="#/mylist"]')) ||
-    main.querySelector(".section.inbox") || main.querySelector(".section");
+    main.querySelector(".section.inbox") || main.querySelector(".section:not(.soon)");
+  if (before && soonDrawn === section) {
+    if (after && after.nextElementSibling !== before) after.after(before);
+    return;
+  }
+  before?.remove();
+  soonDrawn = section;
   if (after) after.insertAdjacentHTML("afterend", section);
   else main.insertAdjacentHTML("beforeend", section);
 }
@@ -619,7 +725,14 @@ function tintPage(url) {
 
 let carouselTimer = null;
 let carouselAt = 0; // Kept when the home page is drawn again while the library is read.
+const heroesStarted = new WeakSet();
 function startCarousel() {
+  const same = main.querySelector(".hero-carousel, .tv-hero");
+  if (same && heroesStarted.has(same)) { // The page was drawn again around it: it goes on as it was.
+    if (!rolling) rollTrailer(same.matches(".tv-hero") ? same : same.querySelector(".hero.active"));
+    return;
+  }
+  if (same) heroesStarted.add(same);
   clearInterval(carouselTimer);
   stopTrailer();
   const box = main.querySelector(".hero-carousel");
@@ -764,7 +877,7 @@ async function showHome() {
       <div class="tagline" dir="ltr">BLACK TIE · PYJAMAS WELCOME</div>
       <p>מה בא לכם לראות? כל הספרייה של שי מחכה כאן.</p></div>`;
   }
-  main.innerHTML = html;
+  paint(html);
   homeRender++;
   setTimeout(() => showUpdates(), 800);
   startCarousel();
@@ -807,9 +920,9 @@ async function showMyList() {
   const titles = shelf ? shelf.titles : [];
   current = { query: "", titles };
   const byKey = Object.fromEntries(titles.map((t) => [t.key, t]));
-  main.innerHTML = home.mylist.length
+  paint(home.mylist.length
     ? `<section class="section page"><h2>הרשימה שלי</h2><div class="grid">${home.mylist.map((m) => listCard(m, byKey)).join("")}</div></section>`
-    : emptyHtml("list", "הרשימה שלך ריקה", "לחצו על <b>＋</b> בפינת כל סרט או סדרה, והם יחכו לכם כאן.", goTo("#/movies", "לבחור סרט") + `<a class="btn" href="#/series">לבחור סדרה</a>`);
+    : emptyHtml("list", "הרשימה שלך ריקה", "לחצו על <b>＋</b> בפינת כל סרט או סדרה, והם יחכו לכם כאן.", goTo("#/movies", "לבחור סרט") + `<a class="btn" href="#/series">לבחור סדרה</a>`));
 }
 
 /* The way to the Marvel watching order: from the movies and series pages, the Marvel shelf and
@@ -826,14 +939,14 @@ async function showKind(kind) {
   const name = kind === "series" ? "סדרות" : "סרטים";
   const hash = location.hash;
   document.title = `${name} · Shay's Time`;
-  if (!main.querySelector(".section")) main.innerHTML = skeleton();
+  paintLoading(skeleton());
   const page = await api(`/api/kind?kind=${kind}`);
   if (location.hash !== hash) return;
   const byKey = Object.fromEntries(page.titles.map((t) => [t.key, t]));
   current = { query: "", titles: page.titles };
   const all = `#/${kind === "series" ? "series" : "movies"}/all`;
   if (!page.total) {
-    main.innerHTML = emptyHtml("tv", `אין עדיין ${name}`, "הספרייה עוד נקראת מהערוצים שלך. עוד כמה דקות יהיה כאן מה לראות.", goTo("#/channels", "לערוצים"));
+    paint(emptyHtml("tv", `אין עדיין ${name}`, "הספרייה עוד נקראת מהערוצים שלך. עוד כמה דקות יהיה כאן מה לראות.", goTo("#/channels", "לערוצים")));
     return;
   }
   const heroes = page.heroes.map((k) => byKey[k]).filter(Boolean);
@@ -851,7 +964,7 @@ async function showKind(kind) {
     html += `<section class="section${row.top ? " top10" : ""}"><h2>${heading}</h2><div class="row">${cards.join("")}</div></section>`;
   }
   html += `<section class="section"><a class="btn kind-all" href="${all}">לכל ה${name} (${page.total}) ›</a></section>`;
-  main.innerHTML = html;
+  paint(html);
   startCarousel();
 }
 
@@ -864,12 +977,12 @@ async function showAllOfKind(kind) {
 async function showChannels() {
   document.title = "ערוצים · Shay's Time";
   $("#searchInput").value = "";
-  if (!main.querySelector(".channels-page")) main.innerHTML = skeleton("grid");
+  paintLoading(skeleton("grid"));
   const { chats } = await api("/api/channels");
   if (location.hash !== "#/channels") return;
   const withTitles = chats.filter((c) => c.titles > 0 || c.fav).sort((a, b) => b.fav - a.fav || (b.latest || "").localeCompare(a.latest || "") || b.titles - a.titles);
   if (!withTitles.length) {
-    main.innerHTML = emptyHtml("plane", "עוד אין ערוצים", "הספרייה עדיין קוראת את הערוצים שלך בטלגרם.");
+    paint(emptyHtml("plane", "עוד אין ערוצים", "הספרייה עדיין קוראת את הערוצים שלך בטלגרם."));
     return;
   }
   const tile = (c) => {
@@ -882,10 +995,10 @@ async function showChannels() {
       <span class="channel-star${c.fav ? " on" : ""}" role="button" tabindex="0" data-fav-chat="${esc(c.peer)}" aria-label="${c.fav ? "הסר ממועדפים" : "ערוץ מועדף: לקרוא אותו קודם"}" title="${c.fav ? "מועדף" : "ערוץ מועדף: נקרא ראשון ומהר"}">${c.fav ? "★" : "☆"}</span></a>`;
   };
   const reading = chats.filter((c) => c.read < 100).length;
-  main.innerHTML = `<section class="section page channels-page"><h2>הערוצים שלי</h2>
+  paint(`<section class="section page channels-page"><h2>הערוצים שלי</h2>
     <p class="small channels-note">⭐ ערוץ מועדף נקרא ראשון וכולו, מהר יותר, כך שכל מה שיש בו מופיע בחיפוש.${reading ? ` עדיין קוראים ${reading} ערוצים עד הסוף.` : " כל הערוצים נקראו עד הסוף ✓"}</p>
     <input class="channel-filter" id="channelsFilter" placeholder="חיפוש ערוץ…" aria-label="חיפוש ערוץ">
-    <div class="channel-grid">${withTitles.map(tile).join("")}</div></section>`;
+    <div class="channel-grid">${withTitles.map(tile).join("")}</div></section>`);
   main.querySelectorAll("[data-fav-chat]").forEach((star) => {
     const toggle = async (event) => {
       event.preventDefault();
@@ -927,15 +1040,18 @@ async function showShelf(id) {
 async function showList({ name, hash, params, empty, filters = false }) {
   document.title = `${name} · Shay's Time`;
   $("#searchInput").value = "";
-  main.innerHTML = skeleton("grid");
+  paintLoading(skeleton("grid"));
   kindObserver?.disconnect();
-  let kind = "";
+  const again = repainting(); // The same filter and as many cards as there were.
+  let kind = (again && main.querySelector("[data-list-kind].on")?.dataset.listKind) || "";
+  const many = Math.max(60, again ? main.querySelectorAll("#kindGrid > *").length : 0);
   const query = () => `${params}${kind ? `&kind=${kind}` : ""}`;
-  const first = await api(`/api/library?${query()}&limit=60`);
+  const parts = await Promise.all(Array.from({ length: Math.ceil(many / 200) }, (_, n) => api(`/api/library?${query()}&offset=${n * 200}&limit=${Math.min(200, many - n * 200)}`)));
+  const first = { ...parts[0], titles: parts.flatMap((p) => p.titles) };
   if (location.hash !== hash) return;
   current = { query: "", titles: first.titles };
-  if (!first.titles.length) {
-    main.innerHTML = emptyHtml("search", esc(empty), first.busy ? "הספרייה עוד נקראת מהערוצים שלך, נסו שוב בעוד כמה דקות." : "חפשו למעלה כדי למצוא עוד.", goTo("#/", "לדף הבית"));
+  if (!first.titles.length && !kind) {
+    paint(emptyHtml("search", esc(empty), first.busy ? "הספרייה עוד נקראת מהערוצים שלך, נסו שוב בעוד כמה דקות." : "חפשו למעלה כדי למצוא עוד.", goTo("#/", "לדף הבית")));
     return;
   }
   const reading = first.reading_back
@@ -946,8 +1062,8 @@ async function showList({ name, hash, params, empty, filters = false }) {
         .map(([k, label]) => `<button class="chip${k === kind ? " on" : ""}" data-list-kind="${k}">${label}</button>`)
         .join("")}</div>`
     : "";
-  main.innerHTML = `${reading}<section class="section page"><h2>${esc(name)} (<span id="listTotal">${first.total}</span>)</h2>${hash === "#/c/marvel" ? `<p>${marvelLink()}</p>` : ""}${filterButtons}
-    <div class="grid" id="kindGrid">${first.titles.map(titleCard).join("")}</div><div id="kindMore" class="more-marker"></div></section>`;
+  paint(`${reading}<section class="section page"><h2>${esc(name)} (<span id="listTotal">${first.total}</span>)</h2>${hash === "#/c/marvel" ? `<p>${marvelLink()}</p>` : ""}${filterButtons}
+    <div class="grid" id="kindGrid">${first.titles.map(titleCard).join("")}</div><div id="kindMore" class="more-marker"></div></section>`);
   let offset = first.titles.length;
   let total = first.total;
   let loading = false;
@@ -1010,13 +1126,13 @@ function shelvesHtml(shelves, more = true) {
 async function showShelves() {
   document.title = "קטגוריות · Shay's Time";
   $("#searchInput").value = "";
-  main.innerHTML = `<div class="spinner"></div>`;
+  paintLoading(`<div class="spinner"></div>`);
   const { shelves } = await api("/api/shelves");
   shelfCache = shelves;
   if (location.hash !== "#/shelves") return;
-  main.innerHTML = shelves.length
+  paint(shelves.length
     ? `<div class="page shelves-page">${shelvesHtml(shelves, false).replaceAll('class="row shelves"', 'class="grid shelves"')}</div>`
-    : emptyHtml("tv", "אין עדיין קטגוריות", "הקטגוריות נבנות מהפוסטרים והמידע של TMDB. זה לוקח כמה דקות אחרי שהספרייה נקראת.", goTo("#/", "לדף הבית"));
+    : emptyHtml("tv", "אין עדיין קטגוריות", "הקטגוריות נבנות מהפוסטרים והמידע של TMDB. זה לוקח כמה דקות אחרי שהספרייה נקראת.", goTo("#/", "לדף הבית")));
 }
 
 /* A list to watch in order: how much of it was seen, a ✓ on each line, and what comes next. */
@@ -1052,7 +1168,7 @@ async function showMarvel() {
   const hash = "#/c/marvel-order";
   document.title = "מארוול: סדר הצפייה · Shay's Time";
   $("#searchInput").value = "";
-  main.innerHTML = `<div class="spinner"></div>`;
+  paintLoading(`<div class="spinner"></div>`);
   let order = localStorage.getItem("marvelOrder") || "story";
   const render = async () => {
     const data = await api(`/api/marvel?order=${order}`);
@@ -1068,7 +1184,7 @@ async function showMarvel() {
       e.kind === "short" ? "סרטון קצר" : e.kind === "movie" ? "סרט" : seasonsOf[e.name] > 1 ? `סדרה · עונה ${e.season}` : "סדרה";
     const since = data.entries.findIndex((e) => e.since);
     const sinceNote = `<li class="wo-note">יצאו אחרי העדכון האחרון של הרשימה הרשמית, לפי תאריך היציאה</li>`;
-    main.innerHTML = `<section class="section page marvel-page">
+    paint(`<section class="section page marvel-page">
       <h2>מארוול: סדר הצפייה</h2>
       <p class="small">הרשימה הרשמית של מארוול ו-Disney+, עם כל עונה במקום שלה.<br>${have} מתוך ${data.entries.length} נמצאים בספרייה שלך. מה שחסר אפשר לחפש בלחיצה.</p>
       ${seenHead(data.entries.map((e) => ({ ...e, out: true, open: e.here ? e.key : null })))}
@@ -1092,7 +1208,7 @@ async function showMarvel() {
             <span class="wo-text"><b dir="ltr">${esc(e.name)}</b><span class="small">${kind} · ${e.year} · לא בספרייה</span></span>
             <span class="wo-state">חיפוש ›</span></li>`;
         })
-        .join("")}</ol></section>`;
+        .join("")}</ol></section>`);
     bindSeen(data.entries, () => draw(data));
     main.querySelectorAll("[data-marvel-order]").forEach((b) => {
       b.onclick = () => {
@@ -1134,14 +1250,14 @@ async function showSaga(id) {
   const hash = location.hash;
   $("#searchInput").value = "";
   document.title = "סדרת סרטים · Shay's Time";
-  main.innerHTML = `<div class="spinner"></div>`;
+  paintLoading(`<div class="spinner"></div>`);
   let saga;
   try {
     saga = await api(`/api/saga/${encodeURIComponent(id)}`);
   } catch (error) {
     if (location.hash !== hash || error.message === "pin") return;
     if (error.message !== "HTTP 404") throw error;
-    main.innerHTML = `<div class="empty"><h2>הרשימה לא נמצאה</h2><p><a href="#/movies"><u>לדף הסרטים</u></a></p></div>`;
+    paint(`<div class="empty"><h2>הרשימה לא נמצאה</h2><p><a href="#/movies"><u>לדף הסרטים</u></a></p></div>`);
     return;
   }
   if (location.hash === hash) renderSaga(saga, hash);
@@ -1191,7 +1307,7 @@ function renderSaga(saga, hash, asked = null) {
     </section>`;
     if (html === shown) return;
     shown = html;
-    main.innerHTML = html;
+    paint(html);
     bindSeen(saga.parts, draw);
     main.querySelectorAll("[data-saga-order]").forEach((b) => (b.onclick = () => {
       order = b.dataset.sagaOrder;
@@ -3086,7 +3202,7 @@ async function showSearch(query, openKey) {
   if (document.activeElement !== $("#searchInput")) $("#searchInput").value = ""; // The page says what was searched.
   if (current.query !== query) {
     const page = location.hash;
-    main.innerHTML = `<p class="searching"><span class="dot"></span>מחפש בספרייה של שי…</p>${skeleton("grid")}`;
+    paintLoading(`<p class="searching"><span class="dot"></span>מחפש בספרייה של שי…</p>${skeleton("grid")}`);
     const described = await askDescribe(query);
     if (location.hash !== page) return;
     if (described?.asked?.sure) return showDescribed(query, described);
@@ -3115,9 +3231,9 @@ async function showSearch(query, openKey) {
     } catch (error) {
       if (location.hash !== page) return;
       if (error.message === "HTTP 503") {
-        main.innerHTML = `<div class="empty"><h2>אין חיבור לספרייה</h2><p>החיפוש יחזור כשהאינטרנט יחזור. בינתיים אפשר לצפות ב<a href="#/downloads"><u>הורדות</u></a>.</p></div>`;
+        paint(`<div class="empty"><h2>אין חיבור לספרייה</h2><p>החיפוש יחזור כשהאינטרנט יחזור. בינתיים אפשר לצפות ב<a href="#/downloads"><u>הורדות</u></a>.</p></div>`);
       } else if (error.message !== "pin") {
-        main.innerHTML = `<div class="empty page-failed"><h2>החיפוש נכשל</h2><p>בדקו שהמחשב מחובר ונסו שוב.</p><button type="button" class="btn primary" data-retry-page>לנסות שוב</button></div>`;
+        paint(`<div class="empty page-failed"><h2>החיפוש נכשל</h2><p>בדקו שהמחשב מחובר ונסו שוב.</p><button type="button" class="btn primary" data-retry-page>לנסות שוב</button></div>`);
       }
       return;
     }
@@ -3126,25 +3242,25 @@ async function showSearch(query, openKey) {
   const person = current.person;
   if (person) for (const t of person.have) if (!current.titles.some((x) => x.key === t.key)) current.titles.push(t);
   if (!titles.length && person) {
-    main.innerHTML = personHtml(person, query);
+    paint(personHtml(person, query));
     if (current.more) addBotResults(query);
     return;
   }
   if (!titles.length) {
-    main.innerHTML = current.more
+    paint(current.more
       ? `<div class="spinner"></div><p class="empty" style="padding-top:0">עוד מחפש בספרייה של שי…</p>`
       : `<div class="empty"><svg class="empty-art" viewBox="0 0 160 110" aria-hidden="true">${ARTS.search}</svg><h2>לא נמצאו סרטונים</h2>${maybeHtml(current.maybe)}${marvelSearch(query)}<div id="sagaSlot">${sagaBanner(current.saga)}</div>${describeBanner(current.described)}<p>נסו שם אחר, באנגלית או בעברית.</p>
-        <p class="small">אם זה חדש ועוד לא עלה לטלגרם, נחפש בשבילך שוב כל שעתיים ונודיע כשזה יגיע.</p>${wantButton(query)}${whyHtml()}</div>`;
+        <p class="small">אם זה חדש ועוד לא עלה לטלגרם, נחפש בשבילך שוב כל שעתיים ונודיע כשזה יגיע.</p>${wantButton(query)}${whyHtml()}</div>`);
     if (current.more) addBotResults(query);
     return;
   }
   const shown = person ? titles.filter((t) => !person.have.some((h) => h.key === t.key)) : titles;
-  main.innerHTML = `${person ? personHtml(person, query) : heroHtml(titles[0])}
+  paint(`${person ? personHtml(person, query) : heroHtml(titles[0])}
     ${shown.length ? `<section class="section search-results"><h2>תוצאות עבור: <bdi>${esc(query)}</bdi> (<span id="resultCount">${shown.length}</span>)</h2>
       ${marvelSearch(query)}<div id="sagaSlot">${sagaBanner(current.saga)}</div>${describeBanner(current.described)}${filtersHtml(shown, current.tag_names || {})}
       <div class="grid" id="resultGrid">${shown.map(titleCard).join("")}</div>
       <p class="want-line small">לא מה שחיפשת? ${wantButton(query, true)}</p>${current.more ? "" : whyHtml()}
-    </section>` : ""}`;
+    </section>` : ""}`);
   bindFilters(shown);
   if (openKey) openTitle(openKey);
   if (current.more) addBotResults(query);
@@ -3382,7 +3498,7 @@ async function notForMe(key) {
     const box = card.closest(".news-item") || card, place = document.createComment("");
     box.before(place);
     gone.push([box, place]);
-    slide(box, [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.8)" }], 220, "ease-in").then(() => place.isConnected && box.remove());
+    leaveRow(box);
   }
   toast(search ? "לא נציג לך את זה במסכים שלך ✓" : "לא נציג לך את זה יותר ✓", "done", { label: "ביטול", run: async () => {
     try {
@@ -5094,7 +5210,13 @@ async function forgetProgress(id, watched) {
     });
   } else {
     const key = resumeIndex[id]?.key || "";
-    await api(`/api/progress/${encodeURIComponent(id)}?key=${encodeURIComponent(key)}`, { method: "DELETE" });
+    const card = main.querySelector(`[data-forget="${CSS.escape(id)}"]`)?.closest(".card");
+    try {
+      await Promise.all([leaveRow(card), api(`/api/progress/${encodeURIComponent(id)}?key=${encodeURIComponent(key)}`, { method: "DELETE" })]);
+    } catch {
+      toast("לא נשמר. נסו שוב.", "error");
+      return showHome().catch(() => {}); // It comes back.
+    }
   }
   toast(watched ? "סומן כנצפה" : "הוסר מהמשך צפייה");
   showHome().catch(() => {});
@@ -5476,7 +5598,10 @@ async function toggleMyList(key) {
           : "נוסף לרשימה שלי"
       : "הוסר מהרשימה שלי"
   );
-  if (location.hash === "#/mylist" && !result.added) showMyList();
+  if (location.hash === "#/mylist" && !result.added) {
+    const card = [...main.querySelectorAll(".grid > *")].find((el) => el.dataset.open === key || el.querySelector(`[data-mylist="${CSS.escape(key)}"]`));
+    leaveRow(card).then(showMyList).catch(() => {});
+  }
 }
 
 /* Suggestions while typing: titles already in the library, instantly. Enter searches Telegram. */
@@ -6023,6 +6148,7 @@ let routeSeq = 0, routeHash = "";
 function pageFailed(seq, error) {
   if (seq !== routeSeq || error?.message === "pin") return; // Moved on meanwhile, or the PIN screen is up.
   console.warn("page failed", error);
+  painted = "";
   main.innerHTML = `<div class="empty page-failed"><h2>הדף לא נטען</h2>
     <p>${error instanceof TypeError || error?.name === "AbortError" ? "המק לא ענה בזמן. בדקו שהוא דלוק ומחובר." : "משהו השתבש בדרך."}</p>
     <button type="button" class="btn primary" data-retry-page>לנסות שוב</button></div>`;
@@ -6063,6 +6189,7 @@ function route(event) {
   if ((hash || "#/") !== routeHash) {
     stopTrailer();
     tintPage(null);
+    painted = "";
     main.innerHTML = `<div class="spinner"></div>`;
     pager().scrollTop = 0;
   }
@@ -6073,8 +6200,10 @@ function route(event) {
   if (event) pagesVisited = Math.max(0, pagesVisited + 1);
   $("#backButton").hidden = !hash || hash === "#/";
   main.classList.remove("page-in");
-  void main.offsetWidth; // Restarts the page's entrance.
-  main.classList.add("page-in");
+  if (!repainting()) {
+    void main.offsetWidth; // Restarts the page's entrance.
+    main.classList.add("page-in");
+  }
   moveTabMarker();
   markHome();
   document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === (hash || "#/") || (a.getAttribute("href") === "#/" && hash === "")));
