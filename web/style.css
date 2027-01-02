@@ -860,7 +860,6 @@ select {
 .nf-actions::-webkit-scrollbar { display: none; }
 .nf-actions .icon-action { flex: 0 0 76px; }
 @media (max-width: 640px) { .cast-row, .nf .nf-actions { margin-inline: -16px; padding-inline: 16px; scroll-padding-inline: 16px; } }
-body:not(.picking):has(#titleModal:not([hidden])) .pick-tab { display: none; }
 
 /* The menu's icons: one thin line for all; the open one fills softly and moves a little. */
 .tabs svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
@@ -1295,13 +1294,12 @@ main.page-in > * { animation: page-in .6s cubic-bezier(.25, .1, .25, 1) both; }
 .report-in { display: block; margin-top: 4px; padding: 4px 10px; border-radius: 10px; border: 0; background: rgba(255,255,255,.08); color: var(--text); font: inherit; font-size: 0.8125rem; cursor: pointer; }
 
 /* Choosing titles in a gallery */
-.pick-toggle { padding: 8px 16px; border-radius: 999px; border: 1px solid var(--glass-edge); background: rgba(255,255,255,.08); color: var(--text); font: inherit; font-size: 0.875rem; font-weight: 600; vertical-align: middle; cursor: pointer; }
-.picking .grid .card { transition: transform .15s, opacity .15s; }
-.picking .grid .card:not(.picked) { opacity: .72; }
-.picking .grid .card .card-actions { display: none; }
-.picking .grid .card::after { content: ""; position: absolute; top: 8px; inset-inline-end: 8px; width: 30px; height: 30px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.35); box-shadow: 0 1px 4px rgba(0,0,0,.5); z-index: 3; }
-.picking .grid .card.picked { opacity: 1; transform: scale(.95); outline: 3px solid var(--accent); outline-offset: 2px; }
-.picking .grid .card.picked::after { content: "✓"; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); border-color: #fff; font-weight: 900; font-size: 1.0625rem; }
+.picking :is(.grid, .row) .card { transition: transform .15s, opacity .15s; }
+.picking :is(.grid, .row) .card:not(.picked) { opacity: .72; }
+.picking :is(.grid, .row) .card .card-actions { display: none; }
+.picking :is(.grid, .row) .card::after { content: ""; position: absolute; top: 8px; inset-inline-end: 8px; width: 30px; height: 30px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.35); box-shadow: 0 1px 4px rgba(0,0,0,.5); z-index: 3; }
+.picking :is(.grid, .row) .card.picked { opacity: 1; transform: scale(.95); outline: 3px solid var(--accent); outline-offset: 2px; }
+.picking :is(.grid, .row) .card.picked::after { content: "✓"; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); border-color: #fff; font-weight: 900; font-size: 1.0625rem; }
 .pick-bar { position: fixed; z-index: 60; left: 50%; transform: translateX(-50%); bottom: calc(96px + env(safe-area-inset-bottom));
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center; padding: 10px 12px; border-radius: 22px; width: max-content; max-width: calc(100vw - 24px);
   background: var(--glass-strong); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine), 0 10px 30px rgba(0,0,0,.5);
@@ -1316,17 +1314,6 @@ main.page-in > * { animation: page-in .6s cubic-bezier(.25, .1, .25, 1) both; }
 .kind-head h1 { margin: 0; margin-inline-end: auto; font-size: 1.7rem; }
 .kind-all { display: block; text-align: center; margin: 8px auto 20px; max-width: 360px; }
 
-/* The side tab for picking titles: a small arrow on the screen's left edge, opening into the button. */
-.pick-tab { position: fixed; z-index: 55; left: 0; top: 50%; transform: translateX(calc(-100% + 30px)) translateY(-50%);
-  display: flex; flex-direction: row-reverse; align-items: center; gap: 6px; padding: 6px 6px 6px 10px; direction: ltr;
-  border-radius: 0 16px 16px 0; background: var(--glass-strong); border: 1px solid var(--glass-edge); border-left: 0;
-  box-shadow: var(--glass-shine), 0 6px 20px rgba(0,0,0,.45); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
-  transition: transform .25s ease; }
-.pick-tab[hidden] { display: none; }
-.pick-tab.open, .picking .pick-tab { transform: translateX(0) translateY(-50%); }
-.pick-tab-arrow { width: 22px; height: 40px; padding: 0; border: 0; background: none; color: var(--text); font-size: 1.5rem; line-height: 1; cursor: pointer; }
-.picking .pick-tab-arrow { display: none; }
-.picking .pick-toggle { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 
 /* The channels tab */
 .channels-page .channel-filter { max-width: 420px; margin-bottom: 16px; }
@@ -1750,6 +1737,17 @@ body.search-compact:not(.search-open) .search-mic { display: none; }
 .channel-star { position: absolute; top: 6px; inset-inline-end: 6px; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
   font-size: 1.15rem; background: rgba(0,0,0,.45); color: #ddd; cursor: pointer; }
 .channel-star.on { color: #f5c542; }
+/* Taking channels out of the app (the owner). */
+.channels-tools { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 16px; }
+.channels-tools .channel-filter { flex: 1; margin: 0; min-width: 0; min-height: 44px; } .channels-tools .btn { min-height: 44px; white-space: nowrap; }
+.channel-remove, .channels-remove-note { display: none; }
+.removing .channels-remove-note { display: block; margin: 0 0 14px; }
+.removing .channel-star { display: none; }
+.removing .channel-remove { position: absolute; top: -4px; inset-inline-end: 2px; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+  color: #fff; font-weight: 800; background: radial-gradient(circle, #c0392b 0 15px, transparent 16px); }
+.channel-tile.going { opacity: .5; pointer-events: none; }
+.channels-removed { margin-top: 28px; } .channels-removed summary { cursor: pointer; font-weight: 700; padding: 12px 0; }
+.channels-removed .channel-list { max-height: none; }
 .channels-note { margin: -4px 0 12px; opacity: .8; }
 
 /* With a very large text size the menu's names stay on one line. */
@@ -1782,7 +1780,10 @@ body.search-compact:not(.search-open) .search-mic { display: none; }
 .tonight-about { margin: 0 0 18px; line-height: 1.55; color: rgba(255, 255, 255, .8); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 @media (max-width: 640px) {
   .tonight-card { padding: 16px 18px; } .tonight-card .pill { flex: 1 1 auto; padding-inline: 10px; }
-  .tonight-top { padding-top: calc(70px + env(safe-area-inset-top)); padding-inline: 14px; } .tonight .pill { padding: 8px 14px; min-height: 40px; }
+  .tonight-top { padding-top: calc(18px + env(safe-area-inset-top)); padding-inline: 14px; }
+  .tonight-times:has([data-tonight-kind]) { order: -1; flex: 1 0 100%; min-height: 44px; align-items: center; padding-inline-end: 60px; } /* On the line of the ✕. */
+  .tonight-times { max-width: 100%; } .tonight-times:has([data-tonight]) { flex-wrap: nowrap; gap: 6px; } .tonight .pill { white-space: nowrap; padding-inline: clamp(8px, 3.4vw, 14px); }
+  .tonight-moods { flex-wrap: nowrap; gap: 6px; max-width: 100%; } .tonight .tonight-moods .pill { padding-inline: clamp(6px, 2.4vw, 12px); white-space: nowrap; font-size: min(.9375rem, 3.7vw); } .tonight .pill { padding: 8px 14px; min-height: 40px; }
   .tonight-show { flex-direction: column; gap: 16px; text-align: center; } .tonight-poster { width: min(40vw, 20vh); }
   .tonight-why, .tonight .row-buttons { justify-content: center; } .tonight-about { -webkit-line-clamp: 3; margin-bottom: 14px; }
 }
@@ -1819,7 +1820,6 @@ body.search-compact:not(.search-open) .search-mic { display: none; }
 /* Dust over everything, for a moment ("not for me"). */
 .dust { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 89; pointer-events: none; }
 #titleModal.to-dust #titleBody > :not(:has(.nf-backdrop)):not(.nf-backdrop) { opacity: .25; transition: opacity 1s; }
-body:has(.tonight) .pick-tab { display: none; }
 @media (max-width: 640px) { .tonight .row-buttons { flex-wrap: nowrap; gap: 8px; } .tonight .row-buttons .btn { padding-inline: 13px; white-space: nowrap; flex: 0 1 auto; font-size: min(1rem, 4.1vw); } }
 
 /* What a show lacks, and looking for it. */

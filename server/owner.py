@@ -15,7 +15,7 @@ COOKIE = "owner"
 ONLY = [(methods, re.compile(path)) for methods, path in (
     ("*", r"/api/mac(?:/.*)?"), ("*", r"/api/backups(?:/.*)?"), ("*", r"/api/hidden"), ("*", r"/api/complete"),
     ("POST", r"/api/settings(?:/.*)?"), ("POST DELETE", r"/api/mybot"), ("POST", r"/api/download-settings"),
-    ("*", r"/api/invites/(?:key|shares(?:/.*)?)"), ("GET", r"/api/channels/[^/]+/check"), ("POST DELETE", r"/api/owner"),
+    ("*", r"/api/invites/(?:key|shares(?:/.*)?)"), ("GET", r"/api/channels/[^/]+/check"), ("POST", r"/api/channels/remove"), ("POST DELETE", r"/api/owner"),
 )]
 
 

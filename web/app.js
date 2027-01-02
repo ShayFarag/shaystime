@@ -1088,13 +1088,15 @@ async function showAllOfKind(kind) {
 
 /* The channels tab: every channel and group the library reads, with its picture. */
 async function showChannels() {
+  const removing = repainting() && !!main.querySelector(".channels-page.removing"); // Drawn again: still choosing what to remove.
   document.title = "ערוצים · Shay's Time";
   $("#searchInput").value = "";
   paintLoading(skeleton("grid"));
-  const { chats } = await api("/api/channels");
+  const [{ chats, removed = [] }, mac] = await Promise.all([api("/api/channels"), api("/api/owner").catch(() => null)]);
   if (location.hash !== "#/channels") return;
+  const mine = mac?.access === "open"; // Removing a channel is for the owner: it goes from every profile.
   const withTitles = chats.filter((c) => c.titles > 0 || c.fav).sort((a, b) => b.fav - a.fav || (b.latest || "").localeCompare(a.latest || "") || b.titles - a.titles);
-  if (!withTitles.length) {
+  if (!withTitles.length && !removed.length) {
     paint(emptyHtml("plane", "עוד אין ערוצים", "הספרייה עדיין קוראת את הערוצים שלך בטלגרם."));
     return;
   }
@@ -1105,13 +1107,57 @@ async function showChannels() {
         <img src="/chatpic/${encodeURIComponent(c.peer)}" alt="" loading="lazy" onerror="this.remove()"></span>
       <span class="channel-name">${esc(c.name || c.peer)}</span>
       <span class="small">${c.titles} כותרים${c.read < 100 ? ` · נקרא ${c.read}%` : ""}</span>
-      <span class="channel-star${c.fav ? " on" : ""}" role="button" tabindex="0" data-fav-chat="${esc(c.peer)}" aria-label="${c.fav ? "הסר ממועדפים" : "ערוץ מועדף: לקרוא אותו קודם"}" title="${c.fav ? "מועדף" : "ערוץ מועדף: נקרא ראשון ומהר"}">${c.fav ? "★" : "☆"}</span></a>`;
+      <span class="channel-star${c.fav ? " on" : ""}" role="button" tabindex="0" data-fav-chat="${esc(c.peer)}" aria-label="${c.fav ? "הסר ממועדפים" : "ערוץ מועדף: לקרוא אותו קודם"}" title="${c.fav ? "מועדף" : "ערוץ מועדף: נקרא ראשון ומהר"}">${c.fav ? "★" : "☆"}</span>
+      ${mine ? `<span class="channel-remove" role="button" tabindex="0" data-remove-chat="${esc(c.peer)}" aria-label="להסיר את ${esc(c.name || c.peer)} מהאפליקציה">✕</span>` : ""}</a>`;
   };
   const reading = chats.filter((c) => c.read < 100).length;
-  paint(`<section class="section page channels-page"><h2>הערוצים שלי</h2>
+  paint(`<section class="section page channels-page${removing ? " removing" : ""}"><h2>הערוצים שלי</h2>
     <p class="small channels-note">⭐ ערוץ מועדף נקרא ראשון וכולו, מהר יותר, כך שכל מה שיש בו מופיע בחיפוש.${reading ? ` עדיין קוראים ${reading} ערוצים עד הסוף.` : " כל הערוצים נקראו עד הסוף ✓"}</p>
-    <input class="channel-filter" id="channelsFilter" placeholder="חיפוש ערוץ…" aria-label="חיפוש ערוץ">
-    <div class="channel-grid">${withTitles.map(tile).join("")}</div></section>`);
+    <div class="channels-tools"><input class="channel-filter" id="channelsFilter" placeholder="חיפוש ערוץ…" aria-label="חיפוש ערוץ">
+      ${mine && withTitles.length ? `<button type="button" class="btn" id="channelsRemove" aria-pressed="${removing}">${removing ? "סיום" : "הסרת ערוצים"}</button>` : ""}</div>
+    <p class="small channels-remove-note">לחצו ✕ על ערוץ שלא קשור לכאן. הוא והתוכן שנמצא רק בו ייעלמו מהאפליקציה, לכל הפרופילים. בטלגרם לא משתנה כלום.</p>
+    <div class="channel-grid">${withTitles.map(tile).join("")}</div>
+    ${mine && removed.length ? `<details class="channels-removed"><summary>ערוצים שהוסרו (${removed.length})</summary><ul class="channel-list">${removed
+      .map((c) => `<li class="channel-row"><b>${esc(c.name)}</b><button type="button" class="btn" data-return-chat="${esc(c.peer)}">להחזיר</button></li>`).join("")}</ul></details>` : ""}</section>`);
+  const setRemoved = async (peer, on) => {
+    try {
+      await api("/api/channels/remove", { method: "POST", body: JSON.stringify({ peer, on }) });
+      return true;
+    } catch {
+      toast("לא נשמר. נסו שוב.");
+      return false;
+    }
+  };
+  const bringBack = async (peer) => {
+    if (!(await setRemoved(peer, false))) return;
+    toast("הערוץ חזר ✓");
+    if (location.hash === "#/channels") showChannels().catch(() => {});
+  };
+  if ($("#channelsRemove")) $("#channelsRemove").onclick = (event) => {
+    const on = main.querySelector(".channels-page").classList.toggle("removing");
+    event.currentTarget.textContent = on ? "סיום" : "הסרת ערוצים";
+    event.currentTarget.setAttribute("aria-pressed", on);
+  };
+  main.querySelectorAll(".channel-tile").forEach((a) => (a.onclick = (event) => {
+    // While removing, a tap anywhere on a channel does not open it; only its ✕ removes.
+    if (a.closest(".removing")) event.preventDefault();
+  }));
+  main.querySelectorAll("[data-remove-chat]").forEach((x) => {
+    const remove = async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const a = x.closest(".channel-tile"), peer = x.dataset.removeChat;
+      if (a.classList.contains("going")) return;
+      a.classList.add("going");
+      if (!(await setRemoved(peer, true))) return a.classList.remove("going");
+      toast(`${a.querySelector(".channel-name").textContent} הוסר ✓`, null, { label: "ביטול", run: () => bringBack(peer) });
+      await leaveRow(a);
+      if (location.hash === "#/channels" && !main.querySelector(".channel-tile.going")) showChannels().catch(() => {});
+    };
+    x.onclick = remove;
+    x.onkeydown = (e) => (e.key === "Enter" || e.key === " ") && remove(e);
+  });
+  main.querySelectorAll("[data-return-chat]").forEach((b) => (b.onclick = () => { b.disabled = true; bringBack(b.dataset.returnChat).finally(() => (b.disabled = false)); }));
   main.querySelectorAll("[data-fav-chat]").forEach((star) => {
     const toggle = async (event) => {
       event.preventDefault();
@@ -3670,7 +3716,8 @@ async function openCardMenu(card, x, y) {
     <button type="button" role="menuitem" data-do="open">${ICONS.play}<span>פתיחה</span></button>
     <button type="button" role="menuitem" data-do="list">${myList.has(key) ? ICONS.check : ICONS.plus}<span>${myList.has(key) ? "להסיר מהרשימה שלי" : "לרשימה שלי"}</span></button>
     <button type="button" role="menuitem" data-do="up">${vote > 0 ? ICONS.upOn : ICONS.up}<span>${vote > 0 ? "ביטול אהבתי" : "אהבתי"}</span></button>
-    <button type="button" role="menuitem" data-do="down">${vote < 0 ? ICONS.downOn : ICONS.down}<span>${vote < 0 ? "להחזיר למסכים שלי" : "לא בשבילי"}</span></button></div>`;
+    <button type="button" role="menuitem" data-do="down">${vote < 0 ? ICONS.downOn : ICONS.down}<span>${vote < 0 ? "להחזיר למסכים שלי" : "לא בשבילי"}</span></button>
+    ${main.contains(card) ? `<button type="button" role="menuitem" data-do="pick">${ICONS.check}<span>בחירת כמה כותרים</span></button>` : ""}</div>`;
   document.body.append(menu);
   const box = menu.firstElementChild, w = box.offsetWidth, h = box.offsetHeight;
   box.style.left = `${Math.max(10, Math.min(innerWidth - w - 10, x - w / 2))}px`;
@@ -3684,6 +3731,7 @@ async function openCardMenu(card, x, y) {
     if (what === "open") openTitle(key);
     else if (what === "list") toggleMyList(key).catch(() => toast("לא נשמר. נסו שוב."));
     else if (what === "down" && vote >= 0) notForMe(key);
+    else if (what === "pick") startPicking(key);
     else if (what) {
       try {
         await saveRate(key, what === "up" && vote <= 0 ? 1 : 0);
@@ -4345,7 +4393,7 @@ async function fixPicker(key) {
   box.className = "recommend-picker fix-picker";
   const videos = titleVideos(t);
   box.innerHTML = `
-    <p class="small">כפילויות מאחדים מהגלריה: לוחצים על החץ בצד המסך ← "בחירה", ובוחרים כמה כותרים.</p>
+    <p class="small">כפילויות מאחדים מהגלריה: לחיצה ארוכה על פוסטר ← "בחירת כמה כותרים".</p>
     ${videos.length > 1 ? `<h3>לא שייך לכאן</h3>
     <p class="small">סמנו פרקים או קבצים שהגיעו לכאן בטעות. הם יעברו לכותר משלהם.</p>
     <ul class="fix-videos">${videos
@@ -4413,14 +4461,8 @@ function setPicking(on) {
   document.body.classList.toggle("picking", on);
   picked.clear();
   document.querySelectorAll(".card.picked").forEach((c) => c.classList.remove("picked"));
-  document.querySelectorAll(".pick-toggle").forEach((b) => (b.textContent = on ? "סיום" : "בחירה"));
   if (on) pickBar().hidden = false;
   else if ($("#pickBar")) $("#pickBar").hidden = true;
-  const tab = $("#pickTab");
-  if (tab && !on) {
-    tab.classList.remove("open");
-    tab.querySelector(".pick-tab-arrow").textContent = "‹";
-  }
 }
 
 async function pickAction(what) {
@@ -4485,48 +4527,17 @@ function commonStart(names) {
   return shared.length >= 2 ? shared : names[0];
 }
 
-// A tab on the side of the screen, there whenever the page has titles to pick (no scrolling back
-// up for it): folded it is a small arrow; open, it holds the "בחירה" button.
-function pickTab() {
-  let tab = $("#pickTab");
-  if (!tab) {
-    tab = document.createElement("div");
-    tab.id = "pickTab";
-    tab.className = "pick-tab";
-    tab.innerHTML = `<button type="button" class="pick-tab-arrow" aria-label="פתיחת כפתור הבחירה" aria-expanded="false">‹</button>
-      <button type="button" class="pick-toggle">בחירה</button>`;
-    tab.querySelector(".pick-tab-arrow").onclick = (event) => {
-      event.stopPropagation();
-      const open = !tab.classList.contains("open");
-      tab.classList.toggle("open", open);
-      event.currentTarget.setAttribute("aria-expanded", open);
-      event.currentTarget.textContent = open ? "›" : "‹";
-    };
-    tab.querySelector(".pick-toggle").onclick = (event) => {
-      event.stopPropagation();
-      setPicking(!document.body.classList.contains("picking"));
-    };
-    document.body.append(tab);
-  }
-  return tab;
-}
-
-window.addEventListener("hashchange", () => {
-  const tab = $("#pickTab");
-  if (tab && !document.body.classList.contains("picking")) {
-    tab.classList.remove("open");
-    tab.querySelector(".pick-tab-arrow").textContent = "‹";
-  }
-});
-
 new MutationObserver(() => {
-  const has = !!main.querySelector(".grid .card[data-open], .row .card[data-open]");
-  const tab = pickTab();
-  if (tab.hidden === !has) return;
-  tab.hidden = !has;
-  if (!has && document.body.classList.contains("picking")) setPicking(false);
+  if (document.body.classList.contains("picking") && !main.querySelector(".grid .card[data-open], .row .card[data-open]")) setPicking(false);
 }).observe(main, { childList: true, subtree: true });
 
+/* From the menu of a card (a long press): that card is the first one picked. */
+function startPicking(key) {
+  setPicking(true);
+  picked.add(key);
+  main.querySelectorAll(".card[data-open]").forEach((c) => c.classList.toggle("picked", c.dataset.open === key));
+  pickBar();
+}
 document.addEventListener(
   "click",
   (event) => {
@@ -5181,7 +5192,8 @@ function showSkip(by) {
 
 /* ---------- "what shall we watch tonight?" ---------- */
 const TIMES = [[30, "חצי שעה"], [60, "שעה"], [120, "שעתיים"], [0, "כל הערב"]];
-const tonightNow = { minutes: Number(localStorage.getItem("tonight") ?? 120), kind: "", picks: [], at: 0 };
+const MOODS = [["funny", "😂 מצחיק"], ["tense", "😱 מותח"], ["light", "🌿 קליל"], ["moving", "🥹 מרגש"]];
+const tonightNow = { mood: "", minutes: Number(localStorage.getItem("tonight") ?? 120), kind: "", picks: [], at: 0 };
 function tonightCard() {
   const hour = new Date().getHours();
   const when = hour >= 5 && hour < 17 ? "היום" : hour >= 17 ? "הערב" : "עכשיו";
@@ -5197,6 +5209,7 @@ async function openTonight(minutes) {
     box.setAttribute("role", "dialog");
     box.setAttribute("aria-modal", "true");
     tonightNow.more = false;
+    tonightNow.mood = "";
     box.setAttribute("aria-label", "מה לראות");
     document.body.append(box);
     document.body.style.overflow = "hidden";
@@ -5207,9 +5220,10 @@ async function openTonight(minutes) {
     <div class="tonight-top">
       <div class="tonight-times">${TIMES.map(([m, name]) => `<button type="button" class="pill${m === tonightNow.minutes ? " on" : ""}" data-tonight="${m}">${name}</button>`).join("")}</div>
       <div class="tonight-times">${[["", "הכול"], ["movie", "סרט"], ["series", "סדרה"]].map(([k, name]) => `<button type="button" class="pill${k === tonightNow.kind ? " on" : ""}" data-tonight-kind="${k}">${name}</button>`).join("")}</div>
+      <div class="tonight-times tonight-moods" role="group" aria-label="מצב רוח">${MOODS.map(([k, name]) => `<button type="button" class="pill${k === tonightNow.mood ? " on" : ""}" aria-pressed="${k === tonightNow.mood}" data-tonight-mood="${k}">${name}</button>`).join("")}</div>
     </div><div class="tonight-pick"><div class="spinner"></div></div>`;
   const asked = (tonightNow.asked = {});
-  const answer = await api(`/api/tonight?minutes=${tonightNow.minutes}&kind=${tonightNow.kind}&seed=${Math.floor(Math.random() * 1e6)}`).catch(() => null);
+  const answer = await api(`/api/tonight?minutes=${tonightNow.minutes}&kind=${tonightNow.kind}&mood=${tonightNow.mood}&seed=${Math.floor(Math.random() * 1e6)}`).catch(() => null);
   if (tonightNow.asked !== asked || !$("#tonight")) return; // Another choice, or closed.
   if (!answer) return ($(".tonight-pick").innerHTML = emptyHtml("tv", "לא הצלחתי לבחור", "בדקו את החיבור ונסו שוב."));
   Object.assign(tonightNow, { picks: answer.picks.filter((p) => !tonightPassed.has(p.title.key)), at: 0, taste: answer.taste, passed: answer.passed });
@@ -5219,7 +5233,7 @@ function showPick() {
   const p = tonightNow.picks[tonightNow.at], box = $(".tonight-pick");
   if (!p) return (box.innerHTML = tonightNow.passed
     ? emptyHtml("search", "עברתם על כל מה שמתאים", "אפשר לבחור זמן אחר, או להגריל שוב גם את מה שדילגתם עליו.", `<button type="button" class="btn primary" data-tonight-again>🎲 להתחיל מחדש</button>`)
-    : emptyHtml("search", "אין משהו שמתאים לזמן הזה", "נסו זמן ארוך יותר."));
+    : emptyHtml("search", tonightNow.mood ? "אין משהו שמתאים למצב הרוח הזה" : "אין משהו שמתאים לזמן הזה", tonightNow.mood ? "נסו זמן ארוך יותר, או לחצו שוב על מצב הרוח כדי לבטל אותו." : "נסו זמן ארוך יותר."));
   const t = p.title, name = t.meta?.name || t.title;
   if (!current.titles.some((x) => x.key === t.key)) current.titles.push(t);
   const fits = p.title.kind === "series" && tonightNow.minutes ? Math.floor((tonightNow.minutes + 5) / p.minutes) : 0;
@@ -5296,11 +5310,12 @@ function closeTonight(event) {
   }
 }
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest?.("[data-tonight-no], [data-tonight-again], [data-tonight-quiz], [data-tonight], [data-tonight-kind], [data-tonight-close], [data-tonight-next], [data-tonight-play], [data-tonight-open]");
+  const b = e.target.closest?.("[data-tonight-no], [data-tonight-mood], [data-tonight-again], [data-tonight-quiz], [data-tonight], [data-tonight-kind], [data-tonight-close], [data-tonight-next], [data-tonight-play], [data-tonight-open]");
   if (!b) return;
   const d = b.dataset;
   if ("tonight" in d) openTonight(Number(d.tonight));
   else if ("tonightKind" in d) { tonightNow.kind = d.tonightKind; openTonight(); }
+  else if ("tonightMood" in d) { tonightNow.mood = tonightNow.mood === d.tonightMood ? "" : d.tonightMood; openTonight(); } // Again: any mood.
   else if ("tonightClose" in d) closeTonight();
   else if ("tonightNo" in d) tonightNo();
   else if ("tonightQuiz" in d) { closeTonight(); openTaste(); }

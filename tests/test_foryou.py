@@ -128,6 +128,15 @@ def test_tonight_follows_the_questionnaire():
     assert len(foryou.tonight({"progress": {}}, titles, 120, seed=1)) == 12  # No questionnaire: as before.
 
 
+def test_tonight_by_mood():
+    movie = lambda key, *genres: {"key": key, "title": key, "kind": "movie", "tags": [], "versions": [{"id": key, "duration": 6000}], "meta": {"id": key, "genres": list(genres)}}
+    titles = [movie("laugh", "comedy"), movie("spoof", "comedy", "horror"), movie("scare", "horror"), movie("noir", "crime", "drama"), movie("tears", "drama", "romance"), movie("plain", "drama"), movie("unknown")]
+    drawn = lambda mood: [p["key"] for p in foryou.tonight({"progress": {}}, titles, 120, mood=mood)]
+    assert set(drawn("funny")) == {"laugh"} and set(drawn("tense")) == {"scare", "noir"}
+    assert set(drawn("light")) == {"laugh", "tears"} and set(drawn("moving")) == {"tears", "plain"}
+    assert len(drawn("")) == 7
+
+
 def test_tonight_leaves_out_what_was_passed_over():
     titles = [{"key": f"m{n}", "title": f"m{n}", "kind": "movie", "tags": [], "versions": [{"id": str(n), "duration": 6000}], "meta": {"id": str(n)}} for n in range(5)]
     keys = {p["key"] for p in foryou.tonight({"progress": {}}, titles, 120, skip={"m1", "m3"})}

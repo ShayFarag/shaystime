@@ -250,11 +250,34 @@ def length(t: dict) -> float:
     return lengths[len(lengths) // 2] / 60 if lengths else 0
 
 
-def tonight(person: dict, titles: list[dict], minutes: int = 0, kind: str = "", limit: int = 12, seed: int = 0, skip: set | frozenset = frozenset()) -> list[dict]:
+# What a mood asks for: (any of these, none of these).
+MOODS = {
+    "funny": ({"tag:comedy", "genre:comedy"}, {"tag:horror", "genre:horror", "genre:war"}),
+    "tense": ({"tag:crime", "tag:horror", "genre:crime", "genre:thriller", "genre:horror", "theme:killer", "theme:spy", "theme:heist", "theme:survival"},
+              {"tag:comedy", "genre:comedy", "tag:kids", "genre:kids", "genre:family"}),
+    "light": ({"tag:comedy", "genre:comedy", "tag:animation", "genre:animation", "tag:romance", "genre:romance", "tag:kids", "genre:family",
+               "tag:reality", "genre:reality", "tag:cooking", "genre:food", "tag:shows", "genre:talk", "genre:music"},
+              {"tag:crime", "genre:crime", "tag:horror", "genre:horror", "genre:thriller", "genre:war", "theme:killer", "theme:end"}),
+    "moving": ({"tag:drama", "genre:drama", "tag:romance", "genre:romance", "tag:true"},
+               {"tag:horror", "genre:horror", "tag:action", "genre:action", "tag:crime", "genre:crime", "genre:thriller", "tag:scifi", "genre:scifi",
+                "tag:reality", "genre:reality", "tag:anime"}),
+}
+# What makes a story a tearjerker, and not just "a drama".
+MOVING = {"tag:romance", "genre:romance", "tag:true", "theme:growing", "theme:doctors", "genre:family"}
+
+
+def suits(t: dict, mood: str) -> bool:
+    yes, no = MOODS[mood]
+    has = features(t)
+    return bool(has & yes) and not has & no
+
+
+def tonight(person: dict, titles: list[dict], minutes: int = 0, kind: str = "", limit: int = 12, seed: int = 0, skip: set | frozenset = frozenset(), mood: str = "") -> list[dict]:
     """What to watch now, for this taste and this much free time (0: all evening), best first.
     The questionnaire leads: what fits it comes first, and what it wanted less of is not offered.
     Each: {key, minutes, why (key of the title it resembles, or None), going (a show in the middle),
-    quiz (what the profile said it loves that this has, or "")}. `skip`: passed over in earlier draws."""
+    quiz (what the profile said it loves that this has, or "")}. `skip`: passed over in earlier draws.
+    `mood`: one of MOODS, or any."""
     answer = person.get("taste") or {}
     by_key = {t["key"]: t for t in titles}
     picks = chosen(person, by_key)
@@ -269,6 +292,8 @@ def tonight(person: dict, titles: list[dict], minutes: int = 0, kind: str = "", 
     for t in titles:
         key = t["key"]
         if key in no or key in skip or (kind and t.get("kind") != kind):
+            continue
+        if mood and not suits(t, mood):
             continue
         if t["kind"] == "movie" and key in started:
             continue  # Seen, or waiting in "continue watching".
@@ -289,6 +314,7 @@ def tonight(person: dict, titles: list[dict], minutes: int = 0, kind: str = "", 
         score += 0.15 * bool((t.get("meta") or {}).get("overview")) + 0.15 * bool((t.get("meta") or {}).get("backdrop"))
         if minutes and t["kind"] == "movie":
             score += 0.25 * min(1, takes / minutes)  # A movie that fills the time, not a short one.
+        score += 0.3 * (mood == "moving" and bool(features(t) & MOVING))
         score += 0.5 * max(0.0, min(2.0, said)) - 0.2 * bool(answer.get("kind") and t["kind"] != answer["kind"])
         scored.append((score + rng.random() * 0.3, t, takes, going, fits))  # Another evening, another order.
     scored.sort(key=lambda x: (not x[4], -x[0]))

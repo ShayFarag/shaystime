@@ -71,6 +71,8 @@ def _file_info(message: Message) -> dict | None:
 
 
 class Telegram:
+    skip: dict = {}  # Chats whose results are left out of every search (the app sets it).
+
     def __init__(self, session_path: str, api_id: int, api_hash: str):
         self.client = TelegramClient(session_path, api_id, api_hash, connection_retries=2, retry_delay=2)
         self.messages: dict[str, Message] = {}
@@ -230,6 +232,8 @@ class Telegram:
 
         async def run_global(query, filter_type):
             async for message in self.client.iter_messages(None, search=query, filter=filter_type, limit=limit):
+                if str(message.chat_id) in self.skip:
+                    continue
                 video = self.video(message)
                 if not video:
                     continue

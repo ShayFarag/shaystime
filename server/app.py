@@ -131,6 +131,7 @@ catalog.episodes = state.data["fixes"].setdefault("episodes", {})
 catalog.together = state.data["fixes"].setdefault("together", {})
 catalog.collections = state.data["fixes"].setdefault("collections", {})
 catalog.hidden = state.data["fixes"].setdefault("hidden", {})
+catalog.dropped = state.data["fixes"].setdefault("chats", {})
 found = Found(DATA / "searches.json")
 telegram: Telegram | None = None
 downloads = Downloads(DATA / "downloads", state, lambda: telegram,
@@ -250,6 +251,7 @@ async def lifespan(app: FastAPI):
     if not api_id.isdigit() or not api_hash:
         raise SystemExit("Fill TELEGRAM_API_ID and TELEGRAM_API_HASH in the .env file (see README).")
     telegram = Telegram(str(DATA / "shaystime"), int(api_id), api_hash)
+    telegram.skip = catalog.dropped
     # The search bots, plus any added in .env. SEARCH_BOTS=off searches only the account's chats.
     extra = os.environ.get("SEARCH_BOTS", "").replace(",", " ").replace("@", "").split()
     bots = [] if extra == ["off"] else list(dict.fromkeys(BUILTIN_BOTS + extra))
@@ -504,13 +506,13 @@ async def titles_for(query: str, videos: list[dict], names: list[str] | None = N
         videos = unique(videos + await loop.run_in_executor(None, catalog.matching, q))
     # Telegram also finds a word anywhere in a long post ("from the makers of Spider-Man").
     gone = set(state.data.get("gone_videos") or [])
-    videos = [catalog.corrected(dict(v)) for v in videos if v["id"] not in catalog.hidden and v["id"] not in gone and any(relevant(q, v) for q in asked)]
+    videos = [catalog.corrected(dict(v)) for v in videos if not catalog.away(v["id"]) and v["id"] not in gone and any(relevant(q, v) for q in asked)]
     # Titles whose Hebrew or original name matches, though their files are named otherwise:
     # "ספיידרמן" finds Spider-Man.1994.S01E01.avi, "פרוזן" finds Frozen.2013.mkv.
     have = {v["id"] for v in videos}
     for q in asked:
         for vid in await ids_by_name(q):
-            if vid not in have and vid in catalog.videos:
+            if vid not in have and vid in catalog.videos and not catalog.away(vid):
                 videos.append(catalog.corrected(dict(catalog.videos[vid])))
                 have.add(vid)
     groups = group_results(videos)
@@ -781,13 +783,13 @@ async def search_why(request: Request, q: str):
     for t in await titles_for(query, videos, names):
         video_ids(t, shown)
     hidden = {h.get("name") or "" for v in videos + catalog.matching_hidden([query, *names]) if (h := catalog.hidden.get(v["id"]))}
-    left = [catalog.corrected(dict(v)) for v in videos if v["id"] not in shown and v["id"] not in gone and v["id"] not in catalog.hidden]
+    left = [catalog.corrected(dict(v)) for v in videos if v["id"] not in shown and v["id"] not in gone and not catalog.away(v["id"])]
     groups = group_results(left)
     for g in groups:
         g["meta"] = meta.cached(g["title"], g["kind"], g.get("year"))[1]
         g["tags"] = []
     kids = prefs_of(me)["kids_only"]
-    return {"asked": search_words(query, names)[0], "chats": len(catalog.chats), "bots": bool(known["bots"]), "when": known["when"],
+    return {"asked": search_words(query, names)[0], "chats": len(catalog.chats.keys() - catalog.dropped.keys()), "bots": bool(known["bots"]), "when": known["when"],
             "hidden": sorted(n for n in hidden if n) if not kids else [],
             "gone": sum(1 for v in videos if v["id"] in gone), "titles": [] if kids else rightly_named(groups)[:60]}
 
@@ -803,7 +805,7 @@ async def did_you_mean(query: str) -> str | None:
 async def found_titles():
     """Every title found by earlier searches, for the suggestions while typing."""
     if found_cache["version"] != found.version:
-        videos = [{**v, "key": title_key(v["title"])} for v in found.videos() if v["id"] not in catalog.hidden]
+        videos = [{**v, "key": title_key(v["title"])} for v in found.videos() if not catalog.away(v["id"])]
         groups = group_results(videos)
         for group in groups:
             group["meta"] = meta.cached(group["title"], group["kind"], group.get("year"))[1]
@@ -2339,9 +2341,34 @@ async def list_channels():
     chats = [{"peer": peer, "name": c["name"], "videos": counts.get(peer, 0), "complete": c["complete"],
               "titles": titles_of.get(c["name"], 0), "latest": latest.get(c["name"], ""),
               "read": catalog.read_share(peer), "fav": peer in favorites}
-             for peer, c in catalog.chats.items()]
+             for peer, c in catalog.chats.items() if peer not in catalog.dropped]
     chats.sort(key=lambda c: -c["videos"])
-    return {"chats": chats}
+    removed = [{"peer": peer, "name": (catalog.chats.get(peer) or d).get("name") or peer, "videos": counts.get(peer, 0)}
+               for peer, d in sorted(catalog.dropped.items(), key=lambda item: -item[1].get("at", 0))]
+    return {"chats": chats, "removed": removed}
+
+
+@app.post("/api/channels/remove")
+async def remove_channel(request: Request):
+    """A channel that has nothing to do with the app is taken out of it, for everyone: it is not
+    read or searched any more, and what only it has is not shown. Nothing changes in Telegram, and
+    on=false brings it back with all that was read from it."""
+    body = await request.json()
+    peer, on = str(body.get("peer") or ""), body.get("on", True)
+    if peer not in (catalog.chats if on else catalog.dropped):
+        raise HTTPException(404)
+    if on:
+        catalog.dropped[peer] = {"name": catalog.chats[peer]["name"], "at": time.time()}
+        state.data["fav_chats"] = [p for p in state.data.get("fav_chats") or [] if p != peer]
+    else:
+        del catalog.dropped[peer]
+    state.save()
+    catalog.version += 1
+    found_cache["version"] = None
+    if not on:
+        library_wake().set()  # What was posted there meanwhile.
+    await _rebuild_titles()
+    return {"removed": on}
 
 
 @app.post("/api/channels/fav")
@@ -2349,7 +2376,7 @@ async def favorite_channel(request: Request):
     """A channel marked as a favorite: read first, and its whole history quickly."""
     body = await request.json()
     peer = str(body.get("peer") or "")
-    if peer not in catalog.chats:
+    if peer not in catalog.chats or peer in catalog.dropped:
         raise HTTPException(404)
     favorites = [p for p in state.data.get("fav_chats") or [] if p != peer]
     if body.get("on", True):
@@ -3392,17 +3419,18 @@ async def upcoming(request: Request):
 
 # ---------- what to watch tonight ----------
 @app.get("/api/tonight")
-async def tonight(request: Request, minutes: int = 0, kind: str = "", seed: int = 0):
-    """One suggestion after another, by the profile's taste and the time it has."""
+async def tonight(request: Request, minutes: int = 0, kind: str = "", seed: int = 0, mood: str = ""):
+    """One suggestion after another, by the profile's taste, its mood and the time it has."""
     me = state.person(request)
     titles = visible_titles(me, await library_titles())
     by_key = {t["key"]: t for t in titles}
     no = foryou.not_for(me, titles)
     offered = [t for t in titles if t["key"] not in no or t["key"] in foryou.disliked(me)]
     minutes, kind, passed = max(0, min(minutes, 600)), kind if kind in ("movie", "series") else "", passed_over(me)
-    picks = foryou.tonight(me, offered, minutes, kind, seed=seed, skip=passed)
+    mood = mood if mood in foryou.MOODS else ""
+    picks = foryou.tonight(me, offered, minutes, kind, seed=seed, skip=passed, mood=mood)
     # Nothing left: because all that fits was passed over, or because nothing fits at all.
-    all_passed = not picks and bool(passed and foryou.tonight(me, offered, minutes, kind, limit=1))
+    all_passed = not picks and bool(passed and foryou.tonight(me, offered, minutes, kind, limit=1, mood=mood))
     want_posters([by_key[p["key"]] for p in picks])
     name = lambda key: (by_key[key].get("meta") or {}).get("name") or by_key[key]["title"]
     return {"picks": [{**p, "why": name(p["why"]) if p["why"] else None, "title": card(by_key[p["key"]])} for p in picks],

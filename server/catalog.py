@@ -50,6 +50,7 @@ class Catalog:
         # and titles that are one though nothing in their names or metadata says so.
         self.apart: dict[str, str] = {}
         self.hidden: dict[str, dict] = {}  # Videos people marked "not a movie or a show".
+        self.dropped: dict[str, dict] = {}  # Chats taken out of the app: neither read nor shown.
         self.joined: dict[str, str] = {}
         self.episodes: dict[str, dict] = {}  # Videos people said are episodes of a show.
         self.together: dict[str, str] = {}
@@ -93,6 +94,10 @@ class Catalog:
             self.db.commit()
             self.version += 1
 
+    def away(self, vid: str) -> bool:
+        """Is this video kept off every screen: hidden by hand, or from a chat that was taken out?"""
+        return vid in self.hidden or str(vid).split(":")[0] in self.dropped
+
     def read_share(self, peer: str) -> int:
         """How much of a chat's history is in, 0 to 100 (by message numbers)."""
         chat = self.chats.get(peer) or {}
@@ -111,7 +116,7 @@ class Catalog:
             names = self.names.get(id)
             if names is None:
                 names = self.names[id] = compact(" ".join([video.get("title") or "", video.get("file_name") or "", video.get("caption") or ""]))
-            if words and id not in self.hidden and all(w in names for w in words) and relevant(query, video):
+            if words and not self.away(id) and all(w in names for w in words) and relevant(query, video):
                 found.append(video)
         return found
 
@@ -130,7 +135,7 @@ class Catalog:
     @property
     def reading_back(self) -> int:
         """How many chats still have older history to read."""
-        return sum(1 for c in self.chats.values() if not c["complete"])
+        return sum(1 for peer, c in self.chats.items() if not c["complete"] and peer not in self.dropped)
 
     async def scan(self, telegram, favorites=()):
         """Read what is new in every channel and group, then more of what is older. The chats
@@ -144,6 +149,8 @@ class Catalog:
             for done, dialog in enumerate(dialogs, 1):
                 self.progress = (done - 1, len(dialogs))
                 peer = str(dialog.id)
+                if peer in self.dropped:
+                    continue
                 chat = self.chats.setdefault(peer, {"name": "", "newest": 0, "oldest": 0, "complete": False})
                 chat["name"] = dialog.name or chat["name"]
                 try:
@@ -207,7 +214,7 @@ class Catalog:
         videos read by an earlier version too."""
         out = []
         for id, video in list(self.videos.items()):  # A copy: the library may grow meanwhile.
-            if id in self.hidden:
+            if self.away(id):
                 continue
             parsed = self.parsed.get(id)
             if parsed is None:
