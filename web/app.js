@@ -597,12 +597,12 @@ function heroHtml(top) {
   const names = Object.fromEntries(shelfCache.map((x) => [x.id, x.name]));
   const kinds = [top.kind === "series" ? (kindName(top) === "תוכנית" ? "תוכנית טלוויזיה" : "סדרה") : "סרט"]
     .concat((top.tags || []).map((id) => names[id]).filter(Boolean).slice(0, 2));
-  const fresh = isNew(top);
+  const fresh = freshness(top);
   const inList = myList.has(top.key);
   return `
     <section class="hero tv-hero" data-tint="${esc(top.meta?.poster || backdrop || "")}" data-roll="${esc(top.meta?.trailer || "")}" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}">
       <div class="tv-hero-text">
-        <span class="tv-pill">${fresh ? "חדש" : esc(kindName(top))}</span>
+        <span class="tv-pill">${esc(fresh ? fresh[0] : kindName(top))}</span>
         <h1><button type="button" class="tv-title" data-open="${esc(top.key)}">${logoHtml(top)}</button></h1>
         <div class="tv-kinds">${esc(kinds.join(" · "))}</div>
         <div class="meta-line">${esc(factsText(top))}</div>
@@ -625,13 +625,20 @@ function kindName(t) {
 }
 
 /* Small marks on a card: new this week, 4K, dubbed. */
-function isNew(t) {
-  const days = (Date.now() - new Date(t.latest || 0)) / 86400000;
-  return days >= -1 && days < 7;
+/* "New" is by the day it came out, never by the day it reached Telegram: an old movie that was
+   posted today only "came up lately". */
+function freshness(t) {
+  const m = t.meta || {}, ago = (day) => (day ? (Date.now() - new Date(day)) / 86400000 : Infinity);
+  const out = ago(m.released), posted = ago(t.latest);
+  if (m.released ? out > -60 && out < 120 : (m.year || t.year) >= new Date().getFullYear()) return ["חדש", "fresh"];
+  if (!(posted >= -1 && posted < 7)) return null;
+  const aired = t.kind === "series" ? ago(m.last_aired) : Infinity;
+  return aired > -2 && aired < 21 ? ["פרק חדש", "fresh"] : ["עלה לאחרונה", "added"];
 }
 function cardBadges(t) {
   const out = [];
-  if (isNew(t)) out.push(["חדש", "fresh"]);
+  const fresh = freshness(t);
+  if (fresh) out.push(fresh);
   if (t.uhd) out.push(["4K", "uhd"]);
   if ((t.tags || []).includes("dubbed")) out.push(["מדובב", "dub"]);
   return out;
@@ -653,7 +660,7 @@ function titleCard(t, special) {
 }
 
 /* A show on the list with a new episode. */
-function newsCard(t, label, badge = ["🔔 חדש", "news"]) {
+function newsCard(t, label, badge = ["🔔 פרק חדש", "news"]) {
   return titleCard(t, { badge, sub: label });
 }
 
@@ -1526,7 +1533,7 @@ function personalSettings() {
       ${prefSwitch("hero_trailer", "טריילר ברקע", "במחשב ובטלוויזיה: הטריילר מתנגן בשקט מאחורי התמונה הגדולה")}
       ${prefSwitch("show_top10", "טופ 10 השבוע", "מה שכולם רואים עכשיו, מתוך הספרייה")}
       ${prefSwitch("show_foryou", "מומלץ בשבילך", "לפי מה שצפית, שמרת וענית בשאלון")}
-      ${prefSwitch("show_new", "חדש בערוצים שלך", "מה שעלה לאחרונה בטלגרם")}
+      ${prefSwitch("show_new", "עלה לאחרונה בערוצים שלך", "מה שעלה לאחרונה בטלגרם")}
     </div>
     <div class="setting-card"><h3>מה להציג לי</h3>
       ${prefSwitch("kids_only", "פרופיל ילדים", "רק סרטים וסדרות לילדים ולכל המשפחה")}
@@ -5189,6 +5196,7 @@ async function openTonight(minutes) {
     box.className = "tonight";
     box.setAttribute("role", "dialog");
     box.setAttribute("aria-modal", "true");
+    tonightNow.more = false;
     box.setAttribute("aria-label", "מה לראות");
     document.body.append(box);
     document.body.style.overflow = "hidden";
@@ -5204,12 +5212,14 @@ async function openTonight(minutes) {
   const answer = await api(`/api/tonight?minutes=${tonightNow.minutes}&kind=${tonightNow.kind}&seed=${Math.floor(Math.random() * 1e6)}`).catch(() => null);
   if (tonightNow.asked !== asked || !$("#tonight")) return; // Another choice, or closed.
   if (!answer) return ($(".tonight-pick").innerHTML = emptyHtml("tv", "לא הצלחתי לבחור", "בדקו את החיבור ונסו שוב."));
-  Object.assign(tonightNow, { picks: answer.picks, at: 0, taste: answer.taste });
+  Object.assign(tonightNow, { picks: answer.picks.filter((p) => !tonightPassed.has(p.title.key)), at: 0, taste: answer.taste, passed: answer.passed });
   showPick();
 }
 function showPick() {
   const p = tonightNow.picks[tonightNow.at], box = $(".tonight-pick");
-  if (!p) return (box.innerHTML = emptyHtml("search", "אין משהו שמתאים לזמן הזה", "נסו זמן ארוך יותר."));
+  if (!p) return (box.innerHTML = tonightNow.passed
+    ? emptyHtml("search", "עברתם על כל מה שמתאים", "אפשר לבחור זמן אחר, או להגריל שוב גם את מה שדילגתם עליו.", `<button type="button" class="btn primary" data-tonight-again>🎲 להתחיל מחדש</button>`)
+    : emptyHtml("search", "אין משהו שמתאים לזמן הזה", "נסו זמן ארוך יותר."));
   const t = p.title, name = t.meta?.name || t.title;
   if (!current.titles.some((x) => x.key === t.key)) current.titles.push(t);
   const fits = p.title.kind === "series" && tonightNow.minutes ? Math.floor((tonightNow.minutes + 5) / p.minutes) : 0;
@@ -5224,7 +5234,7 @@ function showPick() {
   $(".tonight-bg").classList.remove("going");
   $(".tonight-bg").style.backgroundImage = picture ? `url("${picture.replace(/"/g, "%22")}")` : "";
   box.innerHTML = `<div class="tonight-show"><div class="tonight-poster">${posterOf(t) ? `<img src="${esc(posterOf(t))}" alt="">` : `<span>${esc(name)}</span>`}</div>
-    <div class="tonight-text"><small>${tonightNow.at ? "ואולי" : "הבחירה שלנו"}</small><h2>${esc(name)}</h2><p class="tonight-why">${reasons.map((r) => `<span>${r}</span>`).join("")}</p>
+    <div class="tonight-text"><small>${tonightNow.more ? "ואולי" : "הבחירה שלנו"}</small><h2>${esc(name)}</h2><p class="tonight-why">${reasons.map((r) => `<span>${r}</span>`).join("")}</p>
       ${t.meta?.overview ? `<p class="tonight-about">${esc(t.meta.overview)}</p>` : ""}
       <div class="row-buttons"><button type="button" class="btn primary" data-tonight-play="${esc(t.key)}">▶ נגן</button>
       <button type="button" class="btn" data-tonight-next>🎲 משהו אחר</button><button type="button" class="btn" data-tonight-open="${esc(t.key)}">עוד פרטים</button></div>
@@ -5258,6 +5268,24 @@ async function tonightNo() {
   if (tonightNow.at >= picks.length) openTonight();
   else showPick();
 }
+/* "Something else" is an answer too: what was passed over is not drawn again for a month. */
+const tonightPassed = new Set(); // Also when the Mac did not hear of it.
+async function tonightPass() {
+  const p = tonightNow.picks[tonightNow.at];
+  if (!p || $(".tonight-show")?.inert) return;
+  tonightPassed.add(p.title.key);
+  const told = api("/api/tonight/pass", { method: "POST", body: JSON.stringify({ key: p.title.key }) }).catch(() => {});
+  tonightNow.picks.splice(tonightNow.at, 1);
+  tonightNow.more = true;
+  if (tonightNow.picks.length > tonightNow.at) return showPick();
+  await told;
+  if ($("#tonight")) openTonight(); // All were shown: others.
+}
+async function tonightAgain() {
+  tonightPassed.clear();
+  await api("/api/tonight/pass", { method: "DELETE" }).catch(() => {});
+  if ($("#tonight")) openTonight();
+}
 function closeTonight(event) {
   if (!$("#tonight")) return;
   $("#tonight").remove();
@@ -5268,7 +5296,7 @@ function closeTonight(event) {
   }
 }
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest?.("[data-tonight-no], [data-tonight-quiz], [data-tonight], [data-tonight-kind], [data-tonight-close], [data-tonight-next], [data-tonight-play], [data-tonight-open]");
+  const b = e.target.closest?.("[data-tonight-no], [data-tonight-again], [data-tonight-quiz], [data-tonight], [data-tonight-kind], [data-tonight-close], [data-tonight-next], [data-tonight-play], [data-tonight-open]");
   if (!b) return;
   const d = b.dataset;
   if ("tonight" in d) openTonight(Number(d.tonight));
@@ -5276,10 +5304,9 @@ document.addEventListener("click", async (e) => {
   else if ("tonightClose" in d) closeTonight();
   else if ("tonightNo" in d) tonightNo();
   else if ("tonightQuiz" in d) { closeTonight(); openTaste(); }
-  else if ("tonightNext" in d) {
-    if (++tonightNow.at >= tonightNow.picks.length) return openTonight(); // All were shown: others.
-    showPick();
-  } else if (d.tonightPlay) {
+  else if ("tonightNext" in d) tonightPass();
+  else if ("tonightAgain" in d) tonightAgain();
+  else if (d.tonightPlay) {
     const t = findTitle(d.tonightPlay) || tonightNow.picks[tonightNow.at].title;
     const full = await fullTitle(t.key).catch(() => null);
     closeTonight("on");
@@ -5590,6 +5617,7 @@ async function chooseProfile(id, button) {
     button.style.setProperty("--dy", `${innerHeight / 2 - face.top - face.height / 2}px`);
     box.classList.add("choosing");
   }
+  tonightPassed.clear(); // Another person, another draw.
   localStorage.setItem("profile", id);
   current = { query: "", titles: [] };
   myList.clear();

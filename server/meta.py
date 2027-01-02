@@ -40,7 +40,7 @@ def needs_translation(text: str | None) -> bool:
     return bool(text) and not HEBREW.search(text) and bool(LATIN.search(text))
 
 
-DETAILS_VERSION = 6  # 2: recommendations, age rating and whether a show is still on the air. 3: trailer. 4: episodes per season. 5: logo. 6: what the story is about.
+DETAILS_VERSION = 7  # 2: recommendations, age rating and whether a show is still on the air. 3: trailer. 4: episodes per season. 5: logo. 6: what the story is about. 7: the day it came out.
 
 ADULT_RATINGS = {"TV-MA", "R", "NC-17", "18", "18+", "X"}
 TEEN_RATINGS = {"TV-14", "PG-13", "16", "15", "14"}
@@ -551,6 +551,7 @@ class Metadata:
             if response.status_code != 404:
                 response.raise_for_status()
                 item = response.json()
+                result["released"] = item.get("release_date") or item.get("first_air_date") or ""
                 result["genres"] = normalize_genres([g.get("id") for g in item.get("genres") or []])
                 result["studios"] = [c["name"] for c in (item.get("networks") or []) + (item.get("production_companies") or []) if c.get("name")]
                 result["lang"] = item.get("original_language") or ""
@@ -590,6 +591,7 @@ class Metadata:
                 show = response.json()
                 network = show.get("network") or {}
                 channel = show.get("webChannel") or {}
+                result["released"] = show.get("premiered") or ""
                 result["genres"] = normalize_genres(list(show.get("genres") or []) + [show.get("type") or ""])
                 result["studios"] = [x["name"] for x in (network, channel) if x.get("name")]
                 result["lang"] = LANGUAGES.get(show.get("language") or "", "")
@@ -605,6 +607,7 @@ class Metadata:
             response.raise_for_status()
             items = response.json().get("results") or []
             if items:
+                result["released"] = str(items[0].get("releaseDate") or "")[:10]
                 result["genres"] = normalize_genres([items[0].get("primaryGenreName") or ""])
                 result["original"] = items[0].get("trackName") or ""
         result["detailed"] = DETAILS_VERSION

@@ -822,6 +822,8 @@ select {
 .card .badges { position: absolute; top: 8px; inset-inline-start: 8px; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; max-width: calc(100% - 54px); z-index: 1; }
 .card .badges .badge { position: static; font-size: 0.7188rem; font-weight: 700; line-height: 1; padding: 5px 8px; border-radius: 7px; box-shadow: 0 2px 8px rgba(0, 0, 0, .35); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .card .badges .badge.uhd { background: linear-gradient(135deg, #f8f4ec, #cfc9bd); color: #141414; letter-spacing: .04em; font-weight: 800; }
+.card .badges .badge.added { background: rgba(28, 28, 36, .88); color: #f4efe6; }
+@media (max-width: 640px) { .card .badges .badge.added { font-size: .625rem; padding: 5px 6px; } }
 .card .badges .badge.dub { background: rgba(16, 60, 110, .88); color: #dcebff; }
 
 /* The title's own lettering. */

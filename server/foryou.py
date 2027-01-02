@@ -250,11 +250,11 @@ def length(t: dict) -> float:
     return lengths[len(lengths) // 2] / 60 if lengths else 0
 
 
-def tonight(person: dict, titles: list[dict], minutes: int = 0, kind: str = "", limit: int = 12, seed: int = 0) -> list[dict]:
+def tonight(person: dict, titles: list[dict], minutes: int = 0, kind: str = "", limit: int = 12, seed: int = 0, skip: set | frozenset = frozenset()) -> list[dict]:
     """What to watch now, for this taste and this much free time (0: all evening), best first.
     The questionnaire leads: what fits it comes first, and what it wanted less of is not offered.
     Each: {key, minutes, why (key of the title it resembles, or None), going (a show in the middle),
-    quiz (what the profile said it loves that this has, or "")}."""
+    quiz (what the profile said it loves that this has, or "")}. `skip`: passed over in earlier draws."""
     answer = person.get("taste") or {}
     by_key = {t["key"]: t for t in titles}
     picks = chosen(person, by_key)
@@ -268,7 +268,7 @@ def tonight(person: dict, titles: list[dict], minutes: int = 0, kind: str = "", 
     scored = []
     for t in titles:
         key = t["key"]
-        if key in no or (kind and t.get("kind") != kind):
+        if key in no or key in skip or (kind and t.get("kind") != kind):
             continue
         if t["kind"] == "movie" and key in started:
             continue  # Seen, or waiting in "continue watching".

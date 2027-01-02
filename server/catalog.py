@@ -240,7 +240,7 @@ def _message_id(video: dict) -> int:
 def rows(titles: list[dict], max_chats: int = 0) -> list[dict]:
     """The rows of the home page, as lists of title keys."""
     result = [
-        {"name": "חדש בערוצים שלך", "keys": [t["key"] for t in titles[:ROW_SIZE]]},
+        {"name": "עלה לאחרונה בערוצים שלך", "keys": [t["key"] for t in titles[:ROW_SIZE]]},
     ]
     by_chat: dict[str, list[str]] = {}
     for t in titles:

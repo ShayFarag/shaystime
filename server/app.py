@@ -1273,6 +1273,11 @@ def year_of(t: dict) -> int:
     return (t.get("meta") or {}).get("year") or t.get("year") or 0
 
 
+def came_out(t: dict) -> str:
+    """The day a title came out; when only its year is known, the middle of that year."""
+    return (t.get("meta") or {}).get("released") or (f"{year_of(t)}-07-01" if year_of(t) else "")
+
+
 def length_of(t: dict) -> float:
     return ((t.get("versions") or [{}])[0] or {}).get("duration") or 0
 
@@ -1332,10 +1337,11 @@ async def kind_page(request: Request, kind: str):
             add(f"כי צפית ב{name}", similar, keep_order=True)
     except Exception as error:  # Never let a guess break the page.
         print(f"Could not make the personal rows: {error!r}")
-    fresh = sorted([t for t in titles if year_of(t) >= this_year - 1], key=lambda t: (year_of(t), t["latest"]), reverse=True)
+    a_year_ago = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 365 * 86400))
+    fresh = sorted([t for t in titles if came_out(t) >= a_year_ago], key=lambda t: (came_out(t), t["latest"]), reverse=True)
     add("סדרות חדשות" if series else "סרטים חדשים", fresh, least=3, keep_order=True)
     newest = sorted(titles, key=lambda t: str(t.get("latest") or ""), reverse=True)
-    add("נוספו לאחרונה", newest, keep_order=True)
+    add("עלו לאחרונה לטלגרם", newest, keep_order=True)
     if series:
         on_air = sorted([t for t in titles if (t.get("meta") or {}).get("on_air")], key=lambda t: str(t.get("latest") or ""), reverse=True)
         add("ממשיכות לשדר: פרקים חדשים בדרך", on_air, keep_order=True)
@@ -3392,11 +3398,42 @@ async def tonight(request: Request, minutes: int = 0, kind: str = "", seed: int 
     titles = visible_titles(me, await library_titles())
     by_key = {t["key"]: t for t in titles}
     no = foryou.not_for(me, titles)
-    picks = foryou.tonight(me, [t for t in titles if t["key"] not in no or t["key"] in foryou.disliked(me)], max(0, min(minutes, 600)), kind if kind in ("movie", "series") else "", seed=seed)
+    offered = [t for t in titles if t["key"] not in no or t["key"] in foryou.disliked(me)]
+    minutes, kind, passed = max(0, min(minutes, 600)), kind if kind in ("movie", "series") else "", passed_over(me)
+    picks = foryou.tonight(me, offered, minutes, kind, seed=seed, skip=passed)
+    # Nothing left: because all that fits was passed over, or because nothing fits at all.
+    all_passed = not picks and bool(passed and foryou.tonight(me, offered, minutes, kind, limit=1))
     want_posters([by_key[p["key"]] for p in picks])
     name = lambda key: (by_key[key].get("meta") or {}).get("name") or by_key[key]["title"]
     return {"picks": [{**p, "why": name(p["why"]) if p["why"] else None, "title": card(by_key[p["key"]])} for p in picks],
-            "taste": bool((me.get("taste") or {}).get("at"))}
+            "taste": bool((me.get("taste") or {}).get("at")), "passed": all_passed}
+
+
+PASSED_FOR = 30 * 86400  # How long "something else" keeps a title out of the draw.
+
+
+def passed_over(me: dict) -> set[str]:
+    return {k for k, at in (me.get("passed") or {}).items() if time.time() - at < PASSED_FOR}
+
+
+@app.post("/api/tonight/pass")
+async def pass_over(request: Request):
+    """"Something else": the title drawn is not drawn again for this profile for a month."""
+    key = str((await request.json()).get("key") or "")[:300]
+    if not library_title(key):
+        raise HTTPException(404)
+    me = state.person(request)
+    keep = passed_over(me) - {key}
+    me["passed"] = {**{k: at for k, at in (me.get("passed") or {}).items() if k in keep}, key: time.time()}
+    state.save()
+    return {"ok": True}
+
+
+@app.delete("/api/tonight/pass")
+async def draw_all_again(request: Request):
+    state.person(request).pop("passed", None)
+    state.save()
+    return {"ok": True}
 
 
 # ---------- the phone as a remote ----------

@@ -128,6 +128,12 @@ def test_tonight_follows_the_questionnaire():
     assert len(foryou.tonight({"progress": {}}, titles, 120, seed=1)) == 12  # No questionnaire: as before.
 
 
+def test_tonight_leaves_out_what_was_passed_over():
+    titles = [{"key": f"m{n}", "title": f"m{n}", "kind": "movie", "tags": [], "versions": [{"id": str(n), "duration": 6000}], "meta": {"id": str(n)}} for n in range(5)]
+    keys = {p["key"] for p in foryou.tonight({"progress": {}}, titles, 120, skip={"m1", "m3"})}
+    assert keys == {"m0", "m2", "m4"}
+
+
 def test_not_for_me_follows_a_title_whose_key_changed():
     def movie(key, ident):
         return {"key": key, "title": key, "kind": "movie", "tags": [], "meta": {"id": ident, "name": key}}
