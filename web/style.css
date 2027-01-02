@@ -1433,6 +1433,32 @@ body.accent-pink { --accent: #e5487f; --accent-2: #f07aa3; --on-accent: #fff; }
 .note-editor { display: grid; gap: 10px; } .note-editor .row-buttons { margin: 0; }
 .note-editor textarea { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 12px; border: 1px solid var(--glass-edge); background: rgba(0,0,0,.3); color: var(--text); font: inherit; font-size: 1rem; resize: vertical; }
 @media (max-width: 640px) { .nf .nf-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px 4px; overflow: visible; margin-inline: 0; padding: 0; justify-items: center; } }
+/* Small moments: the shelf, the thumb that fills with red, the paper plane. */
+.shelf-show, .plane-show { position: fixed; inset: 0; z-index: 88; pointer-events: none; overflow: hidden; }
+.shelf-show::before { content: ""; position: absolute; inset: 45% 0 0; background: linear-gradient(transparent, rgba(0, 0, 0, .82) 60%); animation: shade-in .4s both; }
+@keyframes shade-in { from { opacity: 0; } }
+.shelf { position: absolute; bottom: calc(env(safe-area-inset-bottom) + 84px); left: 50%; width: min(88vw, 360px); margin-inline-start: 0; translate: -50% 0; filter: drop-shadow(0 18px 30px rgba(0, 0, 0, .7)); }
+.shelf-books { display: flex; align-items: flex-end; justify-content: center; gap: 3px; height: 104px; padding: 0 14px; }
+.spine { display: block; flex: 0 0 25px; border-radius: 3px 3px 1px 1px; overflow: hidden; position: relative; transform-origin: 50% 100%; background: hsl(calc(var(--n) * 47 + 10), 32%, 30%); box-shadow: inset 2px 0 3px rgba(255, 255, 255, .22), inset -3px 0 5px rgba(0, 0, 0, .5); }
+.spine b { position: absolute; inset: 0; background: center / cover no-repeat; }
+.spine::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(0, 0, 0, .45), rgba(255, 255, 255, .22) 28%, transparent 55%, rgba(0, 0, 0, .5)); }
+.shelf-gap { flex: 0 0 70px; height: 100%; }
+.shelf-board { position: relative; overflow: hidden; height: 15px; border-radius: 4px; background: linear-gradient(#8a6234, #5c3d1d 60%, #3f2912); box-shadow: inset 0 1px 0 rgba(255, 220, 160, .55); }
+.shelf-board::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 35%, rgba(255, 232, 180, .85) 50%, transparent 65%); transform: translateX(-100%); }
+.shelf-board.lit::after { transform: translateX(100%); transition: transform .8s ease-out; }
+.shelf-book { position: absolute; border-radius: 4px; overflow: hidden; display: grid; place-items: center; padding: 4px; background: linear-gradient(140deg, #4a4350, #22202a) center / cover no-repeat; box-shadow: 0 0 0 1px rgba(255, 255, 255, .16), 0 12px 26px rgba(0, 0, 0, .6); font-size: .6875rem; text-align: center; }
+.icon-action[data-vote="1"][aria-pressed="true"] svg, .like-over > svg { color: #ff4257; }
+.icon-action[data-vote="1"] { position: relative; }
+.like-empty { position: absolute; display: block; opacity: .55; }
+.icon-action .like-empty svg { color: var(--text) !important; }
+.like-over { position: fixed; z-index: 88; pointer-events: none; filter: drop-shadow(0 6px 18px rgba(0, 0, 0, .8)); }
+.like-over svg { position: absolute; inset: 0; width: 100%; height: 100%; } .like-over .like-empty { inset: 0; opacity: .9; }
+.sparks { position: fixed; z-index: 91; width: 0; height: 0; pointer-events: none; }
+.sparks i { position: absolute; left: -3px; top: -3px; width: 6px; height: 6px; border-radius: 50%; background: #ff4257; } .sparks i:nth-child(3n) { background: var(--accent-2); } .sparks i:nth-child(3n + 1) { background: #ff8a5c; }
+.plane { position: absolute; left: -17px; top: -17px; width: 34px; height: 34px; color: #fff; filter: drop-shadow(0 6px 10px rgba(0, 0, 0, .7)); } .plane svg { width: 100%; height: 100%; display: block; } .plane path { fill: var(--accent); }
+.plane-show i { position: absolute; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: var(--accent-2); }
+.recommend-person { position: relative; }
+.landed { position: absolute; top: 33px; inset-inline-end: calc(50% - 31px); display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: #35b06a; color: #fff; font-size: .8125rem; font-weight: 900; }
 /* The trailer at the top of a title. */
 .nf-backdrop { overflow: hidden; }
 .nf-backdrop > .hero-video { position: absolute; inset: 0; z-index: 0; opacity: 0; transition: opacity .7s; background: #000; }

@@ -3738,7 +3738,7 @@ async function loadRated() {
 }
 function rateActions(key) {
   const vote = rated?.[key] || 0;
-  return iconAction(`data-rate="${esc(key)}" data-vote="1"${vote > 0 ? '' : ""}`, vote > 0 ? ICONS.upOn : ICONS.up, "אהבתי") +
+  return iconAction(`data-rate="${esc(key)}" data-vote="1" aria-pressed="${vote > 0}"`, vote > 0 ? ICONS.upOn : ICONS.up, "אהבתי") +
     iconAction(`data-rate="${esc(key)}" data-vote="-1"`, vote < 0 ? ICONS.downOn : ICONS.down, "לא בשבילי");
 }
 document.addEventListener("click", async (event) => {
@@ -3767,7 +3767,9 @@ document.addEventListener("click", async (event) => {
   box.querySelectorAll(`[data-rate]`).forEach((x) => x.remove());
   const list = box.querySelector("[data-mylist]");
   list.insertAdjacentHTML("afterend", rateActions(key));
-  pop(box.querySelector(`[data-rate][data-vote="${b.dataset.vote}"]`));
+  const pressed = box.querySelector(`[data-rate][data-vote="${b.dataset.vote}"]`);
+  if (vote > 0) likeFill(pressed);
+  else pop(pressed);
   if (vote < 0) return titleToDust(key);
   toast(vote > 0 ? "נשמר: אהבתי. נמליץ על עוד כאלה ✓" : vote < 0 ? "לא נציג לך את זה יותר ✓ אפשר תמיד למצוא בחיפוש, או להחזיר בהגדרות" : wasNo ? "חזר למסכים שלך ✓" : "הסימון בוטל");
 }, true);
@@ -3869,12 +3871,13 @@ async function openCardMenu(card, x, y) {
     if (!what && event.target.closest(".card-menu-box")) return;
     closeCardMenu();
     if (what === "open") openTitle(key);
-    else if (what === "list") toggleMyList(key).catch(() => toast("לא נשמר. נסו שוב."));
+    else if (what === "list") toggleMyList(key, card).catch(() => toast("לא נשמר. נסו שוב."));
     else if (what === "down" && vote >= 0) notForMe(key);
     else if (what === "pick") startPicking(key);
     else if (what) {
       try {
         await saveRate(key, what === "up" && vote <= 0 ? 1 : 0);
+        if (what === "up" && vote <= 0) likeOver(card);
         toast(what === "up" ? (vote > 0 ? "הסימון בוטל" : "נשמר: אהבתי. נמליץ על עוד כאלה ✓") : "חזר למסכים שלך ✓");
       } catch {
         toast("לא נשמר. נסו שוב.");
@@ -4814,6 +4817,7 @@ function recommendPicker(key) {
       box.querySelectorAll("button").forEach((b) => (b.disabled = true));
       const t = findTitle(key) || openedTitle;
       const r = await api("/api/recommend", { method: "POST", body: JSON.stringify({ to: to.id, key, name: t?.meta?.name || t?.title || "" }) });
+      await flyTo(person);
       box.remove();
       if (r.told === "phone") toast(`נשלח ל${to.name}, עם התראה לטלפון ✓`);
       else if (r.told === "bot") toast(`נשלח ל${to.name}, עם הודעה בטלגרם ✓`);
@@ -5992,7 +5996,7 @@ document.addEventListener("click", (event) => {
   else if (d.play) playVideo(d.play);
   else if (d.playTitle) playTitle(d.playTitle);
   else if (d.resume) playVideo(d.resume);
-  else if (d.mylist) toggleMyList(d.mylist);
+  else if (d.mylist) toggleMyList(d.mylist, el);
   else if (d.recommend) recommendPicker(d.recommend);
   else if (d.identify) identifyPicker(d.identify);
   else if (d.fix) fixPicker(d.fix);
@@ -6031,7 +6035,159 @@ document.addEventListener("keydown", (event) => {
 });
 
 let myListItems = [];
-async function toggleMyList(key) {
+
+/* ---------- small moments: saving, liking, recommending ---------- */
+const still = () => document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches;
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+/* Points along a bow from one place to another, for an animation. */
+function bow(from, to, lift, steps = 16) {
+  const mid = { x: (from.x + to.x) / 2, y: Math.min(from.y, to.y) - lift };
+  return Array.from({ length: steps + 1 }, (_, n) => {
+    const t = n / steps, u = 1 - t;
+    const at = (a) => u * u * from[a] + 2 * u * t * mid[a] + t * t * to[a];
+    const way = (a) => 2 * u * (mid[a] - from[a]) + 2 * t * (to[a] - mid[a]);
+    return { x: at("x"), y: at("y"), turn: (Math.atan2(way("y"), way("x")) * 180) / Math.PI, t };
+  });
+}
+
+/* Saved: a shelf comes up with what is already on the list, and the title flies to its place on it. */
+async function ontoShelf(t, from) {
+  if (still() || !document.body.animate) return;
+  document.querySelector(".shelf-show")?.remove();
+  const source = from?.closest?.(".card") || from?.closest?.(".hero, .tonight-show") || from?.closest?.("#titleBody")?.querySelector(".nf-backdrop") || from;
+  const s = source?.getBoundingClientRect?.();
+  const picture = (url) => (url ? ` style="background-image:url('${esc(url)}')"` : "");
+  const others = myListItems.filter((m) => m.key !== t.key).slice(0, 8);
+  while (others.length < 8) others.push(null);
+  const spine = (m, n) => `<i class="spine" style="--n:${n};height:${[92, 84, 96, 88, 94, 82, 90, 86][n]}%"><b${picture(m && (m.poster || (m.thumb_id ? `/thumb/${encodeURIComponent(m.thumb_id)}` : "")))}></b></i>`;
+  const box = document.createElement("div");
+  box.className = "shelf-show";
+  box.setAttribute("aria-hidden", "true");
+  box.innerHTML = `<div class="shelf"><div class="shelf-books">${others.slice(0, 4).map(spine).join("")}<span class="shelf-gap"></span>${others.slice(4).map((m, n) => spine(m, n + 4)).join("")}</div><div class="shelf-board"></div></div>
+    <div class="shelf-book"${picture(posterOf(t))}>${posterOf(t) ? "" : `<b dir="auto">${esc(t.meta?.name || t.title)}</b>`}</div>`;
+  document.body.append(box);
+  const shelf = box.querySelector(".shelf"), book = box.querySelector(".shelf-book"), gap = box.querySelector(".shelf-gap");
+  const g = gap.getBoundingClientRect(); // Where the shelf will stand.
+  shelf.animate([{ transform: "translateY(130%)" }, { transform: "translateY(0)" }], { duration: 420, easing: "cubic-bezier(.2, .9, .3, 1.1)" });
+  const size = g.height / 1.5; // The book is drawn as it stands on the shelf; on its way it is larger.
+  Object.assign(book.style, { left: `${g.left + g.width / 2 - size / 2}px`, top: `${g.top}px`, width: `${size}px`, height: `${g.height}px` });
+  const center = { x: g.left + g.width / 2, y: g.top + g.height / 2 };
+  const begin = s && s.width ? { x: Math.max(40, Math.min(innerWidth - 40, s.left + s.width / 2)), y: Math.max(60, Math.min(innerHeight - 60, s.top + s.height / 2)) } : { x: innerWidth / 2, y: innerHeight / 3 };
+  const big = Math.max(1, Math.min(1.9, (s?.height || 0) / g.height));
+  const path = bow(begin, { x: center.x, y: center.y - 26 }, 70).map((p) => ({
+    transform: `translate(${p.x - center.x}px, ${p.y - center.y}px) scale(${big + (1 - big) * p.t}) rotate(${Math.sin(p.t * Math.PI) * -9}deg)`, opacity: Math.min(1, 0.2 + p.t * 5) }));
+  const fly = book.animate(path, { duration: 720, delay: 160, easing: "cubic-bezier(.45, .05, .4, 1)", fill: "both" });
+  await fly.finished.catch(() => {});
+  if (!box.isConnected) return;
+  // Into its place, with a small thump: its neighbours lean away and come back.
+  book.animate([{ transform: "translateY(-26px)" }, { transform: "translateY(0)", offset: 0.5, easing: "ease-out" }, { transform: "translateY(-5px)", offset: 0.72 }, { transform: "none" }], { duration: 380, easing: "ease-in", fill: "both" });
+  await wait(190);
+  box.querySelectorAll(".spine").forEach((el, n) => {
+    const away = n < 4 ? 1 : -1, near = n < 4 ? n + 1 : 8 - n; // The right side comes first: the app reads from there.
+    el.animate([{ transform: "none" }, { transform: `rotate(${away * near * 1.5}deg) translateY(-${near * 0.6}px)` }, { transform: "none" }], { duration: 360, easing: "ease-out" });
+  });
+  shelf.querySelector(".shelf-board").classList.add("lit");
+  navigator.vibrate?.(8);
+  await wait(900);
+  await box.animate([{ transform: "none", opacity: 1 }, { transform: "translateY(190px)", opacity: 0 }], { duration: 340, easing: "ease-in", fill: "forwards" }).finished.catch(() => {});
+  box.remove();
+}
+
+/* Liked: the thumb fills with red from below, and sparks fly off it. */
+function sparks(at, size = 1) {
+  const box = document.createElement("div");
+  box.className = "sparks";
+  box.setAttribute("aria-hidden", "true");
+  Object.assign(box.style, { left: `${at.x}px`, top: `${at.y}px` });
+  box.innerHTML = "<i></i>".repeat(12);
+  document.body.append(box);
+  [...box.children].forEach((el, n) => {
+    const way = (n / 12) * Math.PI * 2, far = (n % 2 ? 26 : 38) * size;
+    const to = `translate(${Math.cos(way) * far}px, ${Math.sin(way) * far}px)`;
+    el.animate([{ transform: "scale(0)", opacity: 1 }, { transform: `${to} scale(${n % 2 ? 0.8 : 1.2})`, opacity: 1, offset: 0.55 }, { transform: `${to} scale(0)`, opacity: 0 }], { duration: 620, easing: "cubic-bezier(.1, .8, .3, 1)", fill: "both" });
+  });
+  setTimeout(() => box.remove(), 700);
+}
+function likeFill(button) {
+  const svg = button?.querySelector("svg");
+  if (!svg || still() || !svg.animate) return;
+  const empty = document.createElement("span"); // The outline stays under the red while it rises.
+  empty.className = "like-empty";
+  empty.innerHTML = ICONS.up;
+  svg.before(empty);
+  svg.animate([{ clipPath: "inset(100% 0 0 0)" }, { clipPath: "inset(0 0 0 0)" }], { duration: 480, easing: "ease-in-out" }).finished.catch(() => {}).then(() => {
+    empty.remove();
+    if (!button.isConnected) return;
+    pop(button);
+    const r = svg.getBoundingClientRect();
+    sparks({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+  });
+}
+/* The same over a card, when it is liked from its menu. */
+function likeOver(card) {
+  const r = card?.isConnected && card.getBoundingClientRect();
+  if (!r || !r.width || still()) return;
+  const el = document.createElement("div");
+  el.className = "like-over";
+  el.setAttribute("aria-hidden", "true");
+  const size = Math.min(84, r.width * 0.55);
+  Object.assign(el.style, { left: `${r.left + r.width / 2 - size / 2}px`, top: `${r.top + r.height / 2 - size / 2}px`, width: `${size}px`, height: `${size}px` });
+  el.innerHTML = `<span class="like-empty">${ICONS.up}</span>${ICONS.upOn}`;
+  document.body.append(el);
+  el.lastElementChild.animate([{ clipPath: "inset(100% 0 0 0)" }, { clipPath: "inset(0 0 0 0)" }], { duration: 480, easing: "ease-in-out" });
+  el.animate([{ opacity: 0, transform: "scale(.6)" }, { opacity: 1, transform: "scale(1)", offset: 0.15 }, { transform: "scale(1)", offset: 0.48 }, { transform: "scale(1.2)", offset: 0.58 }, { opacity: 1, transform: "scale(1)", offset: 0.7 }, { opacity: 0, transform: "scale(.9) translateY(-14px)" }], { duration: 1100, easing: "ease-out", fill: "both" }).finished.catch(() => {}).then(() => el.remove());
+  setTimeout(() => sparks({ x: r.left + r.width / 2, y: r.top + r.height / 2 }, 1.5), 520);
+}
+
+/* Recommended: the paper plane takes off from its button and lands on the one it was sent to. */
+async function flyTo(person) {
+  const face = person?.querySelector(".avatar"), icon = $("#titleBody [data-recommend] svg");
+  if (!face || still()) return;
+  const a = icon?.getBoundingClientRect(), b = face.getBoundingClientRect();
+  const to = { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+  const seen = a && a.width && a.bottom > 0 && a.top < innerHeight;
+  const from = seen ? { x: a.left + a.width / 2, y: a.top + a.height / 2 } : { x: innerWidth / 2, y: innerHeight - 40 };
+  const box = document.createElement("div");
+  box.className = "plane-show";
+  box.setAttribute("aria-hidden", "true");
+  box.innerHTML = `<div class="plane">${ICONS.send}</div>`;
+  document.body.append(box);
+  if (seen) icon.style.opacity = "0";
+  // A wide loop upward first: button and face are usually close to each other.
+  const side = from.x > innerWidth / 2 ? -1 : 1, top = { x: from.x + side * Math.min(150, innerWidth * 0.3), y: Math.max(70, Math.min(from.y, to.y) - 170) };
+  const steps = [...bow(from, top, -20, 12).slice(0, -1), ...bow(top, to, 10, 14)];
+  const plane = box.firstElementChild;
+  let turn = null;
+  const path = steps.map((p, n) => {
+    let way = p.turn + 45; // The picture of the plane points up and to the right.
+    if (turn !== null) while (way - turn > 180) way -= 360;
+    if (turn !== null) while (way - turn < -180) way += 360;
+    turn = way;
+    return { transform: `translate(${p.x}px, ${p.y}px) rotate(${way}deg) scale(${n > steps.length - 5 ? 1 - (n - steps.length + 5) * 0.12 : 1.15})` };
+  });
+  const TIME = 980;
+  steps.forEach((p, n) => { // What it leaves behind.
+    if (n % 2 || n > steps.length - 3) return;
+    const dot = document.createElement("i");
+    Object.assign(dot.style, { left: `${p.x}px`, top: `${p.y}px` });
+    box.append(dot);
+    dot.animate([{ opacity: 0 }, { opacity: 0.8, offset: 0.1 }, { opacity: 0 }], { duration: 520, delay: (n / steps.length) * TIME + 60, fill: "both" });
+  });
+  await plane.animate(path, { duration: TIME, easing: "cubic-bezier(.35, .1, .45, 1)", fill: "both" }).finished.catch(() => {});
+  plane.remove();
+  if (seen) {
+    icon.style.opacity = "";
+    icon.animate?.([{ opacity: 0, transform: "scale(.5)" }, { opacity: 1, transform: "none" }], { duration: 260, easing: "ease-out" });
+  }
+  if (person.isConnected) {
+    face.animate([{ transform: "scale(1)" }, { transform: "scale(1.25)" }, { transform: "scale(.95)" }, { transform: "none" }], { duration: 420, easing: "ease-out" });
+    person.insertAdjacentHTML("beforeend", `<span class="landed">✓</span>`);
+    sparks(to, 1.2);
+    await wait(650);
+  }
+  setTimeout(() => box.remove(), 600);
+}
+async function toggleMyList(key, from = null) {
   const t = findTitle(key);
   if (!t && !myList.has(key)) return;
   const body = t
@@ -6039,6 +6195,7 @@ async function toggleMyList(key) {
     : { key };
   const result = await api("/api/mylist", { method: "POST", body: JSON.stringify(body) });
   if (result.added && rated?.[key] < 0) rated = null; // Adding it took back "not for me".
+  if (result.added && t) ontoShelf(t, from);
   if (result.added) myList.add(key);
   else myList.delete(key);
   document.querySelectorAll(`[data-mylist="${CSS.escape(key)}"]`).forEach((button) => {
