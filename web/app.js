@@ -3884,6 +3884,7 @@ async function openCardMenu(card, x, y) {
 }
 
 const ICONS = {
+  tools: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/></svg>',
   note: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 20l1-4.5L16.5 4a2 2 0 0 1 2.8 0l.7.7a2 2 0 0 1 0 2.8L8.5 19 4 20zM14.5 6l3.5 3.5"/></svg>',
   restore: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 4v6h6M5 15a7.5 7.5 0 1 0 1.5-8.5L4 10"/></svg>',
   picture: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 5h16v14H4z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="m4 16 5-5 4 4 2-2 5 5"/><circle cx="15.5" cy="9" r="1.6" fill="currentColor"/></svg>',
@@ -3984,7 +3985,6 @@ async function openTitle(key, season) {
   let body = `
     <div class="backdrop nf-backdrop" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}">
       <button type="button" class="nf-play" data-play-title="${esc(t.key)}" aria-label="נגן">${ICONS.play}</button>
-      ${t.meta?.poster ? "" : `<button type="button" class="add-poster" data-poster="${esc(t.key)}">＋ הוספת תמונה</button>`}
     </div>
     <div class="sheet-content nf">
       <div class="nf-brand" dir="ltr">SHAY’S TIME</div>
@@ -4006,14 +4006,9 @@ async function openTitle(key, season) {
         ${rateActions(t.key)}
         ${t.meta?.trailer ? iconAction(`data-trailer="${esc(t.meta.trailer)}"`, ICONS.trailer, "טריילר") : ""}
         ${iconAction(`data-note="${esc(t.key)}"`, ICONS.note, "הערה")}
-        ${iconAction(`data-share-title="${esc(t.key)}"`, ICONS.share, "שיתוף")}
-        ${profiles.length > 1 ? iconAction(`data-recommend="${esc(t.key)}"`, ICONS.send, "המלצה") : ""}
-        ${iconAction(`data-identify="${esc(t.key)}"`, ICONS.search, "זה כותר<br>אחר")}
-        ${iconAction(`data-fix="${esc(t.key)}"`, ICONS.fix, "לא שייך?")}
-        ${iconAction(`data-hide-title="${esc(t.key)}"`, ICONS.hide, "לא סרט<br>או סדרה")}
-        ${iconAction(`data-poster="${esc(t.key)}"`, ICONS.picture, t.meta?.poster ? "החלפת<br>תמונה" : "הוספת<br>תמונה")}
-        ${t.meta?.own_poster ? iconAction(`data-poster="${esc(t.key)}" data-poster-clear`, ICONS.restore, "תמונה<br>מקורית") : ""}
+        ${iconAction(`data-recommend="${esc(t.key)}"`, ICONS.send, "המלצה")}
         ${chosen ? iconAction(`data-dl-season="${chosen.season}"`, ICONS.download, `${dlSummary?.jellyfin ? "לספרייה" : "הורד"}<br>עונה ${chosen.season}`) : ""}
+        ${iconAction(`data-tools="${esc(t.key)}" aria-expanded="false"`, ICONS.tools, "שיפור<br>מערכת")}
       </div>`;
   if (t.collection?.titles?.length > 1) {
     body += `<div class="season-bar"><h3>${esc(t.collection.name || "עוד מהסדרה הזאת")} · לפי הסדר</h3></div>
@@ -4679,7 +4674,8 @@ function drawMine(t, m) {
 function noteEditor(key) {
   const t = openedTitle;
   const old = $("#noteEditor");
-  if (old) return old.remove();
+  closePanels();
+  if (old) return;
   if (!t || t.key !== key) return;
   const box = document.createElement("form");
   box.id = "noteEditor";
@@ -4717,20 +4713,55 @@ function noteEditor(key) {
 document.addEventListener("click", (event) => {
   const note = event.target.closest?.("[data-note]");
   if (note) noteEditor(note.dataset.note);
+  else if (event.target.closest?.("[data-tools]")) toolsMenu(event.target.closest("[data-tools]").dataset.tools);
   else if (event.target.closest?.("[data-order-rows]")) orderRowsDialog();
 });
 
-/* One profile recommends a title to another: it waits on their home page. */
+/* What opens under the row of actions: one at a time. */
+function closePanels(but = "") {
+  for (const id of ["#toolsMenu", "#recommendPicker", "#noteEditor", "#identifyPicker", "#fixPicker"]) if (id !== but) $(id)?.remove();
+  $("#titleBody [data-tools]")?.setAttribute("aria-expanded", but === "#toolsMenu");
+}
+/* Everything that corrects the library, in one menu: what most visits to a title do not need. */
+function toolsMenu(key) {
+  const open = $("#toolsMenu"), t = openedTitle;
+  closePanels();
+  if (open || !t || t.key !== key) return;
+  const tool = (attrs, icon, name, about) => `<button type="button" ${attrs}>${icon}<span><b>${name}</b><small>${about}</small></span></button>`;
+  const box = document.createElement("div");
+  box.id = "toolsMenu";
+  box.className = "recommend-picker tools-menu";
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "שיפור מערכת");
+  box.innerHTML = tool(`data-identify="${esc(key)}"`, ICONS.search, "זה כותר אחר", "השם או התמונה לא נכונים")
+    + tool(`data-fix="${esc(key)}"`, ICONS.fix, "לא שייך?", "קובץ או פרק שנכנס לכאן בטעות, או כפילות")
+    + tool(`data-hide-title="${esc(key)}"`, ICONS.hide, "לא סרט או סדרה", "להעלים מהאפליקציה")
+    + tool(`data-poster="${esc(key)}"`, ICONS.picture, t.meta?.poster ? "החלפת תמונה" : "הוספת תמונה", "תמונה מהמכשיר שלך")
+    + (t.meta?.own_poster ? tool(`data-poster="${esc(key)}" data-poster-clear`, ICONS.restore, "תמונה מקורית", "להחזיר את התמונה שהייתה") : "");
+  $("#titleBody .nf-actions").after(box);
+  $("#titleBody [data-tools]")?.setAttribute("aria-expanded", "true");
+  box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  if (tvMode) tvFocus(box.querySelector("button"));
+}
+
+// A tool was chosen: the menu goes, once the tool itself has opened. (On the window: some of the tools stop the click.)
+window.addEventListener("click", (event) => event.target.closest?.("#toolsMenu button") && setTimeout(() => {
+  $("#toolsMenu")?.remove();
+  $("#titleBody [data-tools]")?.setAttribute("aria-expanded", "false");
+}), true);
+
+/* A title is recommended to another profile (it waits on their home page), or sent to anyone outside. */
 function recommendPicker(key) {
   const others = profiles.filter((p) => p.id !== profileId());
   const old = $("#recommendPicker");
-  if (old) return old.remove();
+  closePanels();
+  if (old) return;
   const box = document.createElement("div");
   box.id = "recommendPicker";
   box.className = "recommend-picker";
   box.innerHTML = `<div class="small">למי להמליץ?</div><div class="recommend-people">${others
     .map((p) => `<button type="button" class="recommend-person" data-to="${esc(p.id)}">${avatar(p, "small")}<span>${esc(p.name)}</span></button>`)
-    .join("")}</div>`;
+    .join("")}<button type="button" class="recommend-person" data-share-title="${esc(key)}"><span class="avatar small share-out">${ICONS.share}</span><span>וואטסאפ<br>ועוד</span></button></div>`;
   box.addEventListener("click", async (event) => {
     const person = event.target.closest("[data-to]");
     if (!person) return;

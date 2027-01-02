@@ -1428,6 +1428,16 @@ body.accent-pink { --accent: #e5487f; --accent-2: #f07aa3; --on-accent: #fff; }
 .icon-action.on[data-note] { color: var(--accent); }
 .note-editor { display: grid; gap: 10px; } .note-editor .row-buttons { margin: 0; }
 .note-editor textarea { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 12px; border: 1px solid var(--glass-edge); background: rgba(0,0,0,.3); color: var(--text); font: inherit; font-size: 1rem; resize: vertical; }
+@media (max-width: 640px) { .nf .nf-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px 4px; overflow: visible; margin-inline: 0; padding: 0; justify-items: center; } }
+/* The tools that correct the library. */
+.tools-menu { display: grid; gap: 2px; padding: 8px; max-width: 460px; animation: tools-in .2s ease-out; }
+@keyframes tools-in { from { opacity: 0; transform: translateY(-8px); } }
+.tools-menu button { display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 12px; border: 0; border-radius: 12px; background: none; color: var(--text); font: inherit; text-align: start; cursor: pointer; }
+.tools-menu button:hover, .tools-menu button:focus-visible { background: rgba(255,255,255,.1); }
+.tools-menu svg { width: 24px; height: 24px; flex: none; } .tools-menu b { display: block; } .tools-menu small { color: var(--muted); }
+.icon-action[aria-expanded="true"] { color: var(--accent); }
+.avatar.share-out { background: rgba(255,255,255,.14); color: var(--text); } .share-out svg { width: 55%; height: 55%; }
+.recommend-person > span:last-child { line-height: 1.2; }
 /* The order of the home page's rows. */
 .order-rows { display: flex; justify-content: center; margin: 26px 0 10px; }
 .ask-card.order-card { width: min(460px, 100%); max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); display: flex; flex-direction: column; box-sizing: border-box; }
@@ -1541,14 +1551,6 @@ body.offline-mode .search, body.offline-mode #searchForm { opacity: .4; pointer-
 .together-poster { width: 160px; border-radius: 14px; box-shadow: 0 14px 40px rgba(0,0,0,.6); }
 .together-join .btn { padding: 13px 32px; font-size: 1.0625rem; }
 
-/* A title with no picture: a clear way to add one, in the middle of the empty backdrop. */
-.add-poster {
-  position: absolute; inset-inline-start: 16px; bottom: 14px; z-index: 2; white-space: nowrap; font-size: 0.875rem;
-  padding: 9px 16px; border-radius: 999px; font: inherit; font-weight: 600; color: #fff; cursor: pointer;
-  background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .28);
-  -webkit-backdrop-filter: blur(18px) saturate(1.6); backdrop-filter: blur(18px) saturate(1.6);
-}
-.add-poster:hover { background: rgba(255, 255, 255, .22); }
 
 /* "The app was updated": what is new and what was fixed. */
 .update-card { max-width: 440px; max-height: 82vh; display: flex; flex-direction: column; }
