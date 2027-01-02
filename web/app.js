@@ -689,9 +689,11 @@ async function addUpcoming() {
   const known = new Set((current.titles || []).map((t) => t.key));
   current.titles = (current.titles || []).concat(r.titles.filter((t) => !known.has(t.key)));
   const cards = r.titles.map((t) => titleCard(t, { badge: ["בקרוב", "soon-badge"], sub: soonLabel(t.next) }));
-  const section = `<section class="section soon"><h2>בקרוב בסדרות שלך</h2><div class="row">${cards.join("")}</div></section>`;
+  const section = `<section class="section soon" data-row="soon"><h2>בקרוב בסדרות שלך</h2><div class="row">${cards.join("")}</div></section>`;
   const before = main.querySelector(".soon");
-  const after = [...main.querySelectorAll(".section")].find((s) => s.querySelector('a[href="#/mylist"]')) ||
+  const place = homeOrder(), at = place.indexOf("soon");
+  const own = prefs.row_order?.length ? [...main.querySelectorAll(":scope > .section[data-row]:not(.soon)")].filter((s) => place.indexOf(s.dataset.row) < at).pop() || main.querySelector(":scope > .section[data-row]:not(.soon)")?.previousElementSibling : null;
+  const after = own || [...main.querySelectorAll(".section")].find((s) => s.querySelector('a[href="#/mylist"]')) ||
     main.querySelector(".section.inbox") || main.querySelector(".section:not(.soon)");
   if (before && soonDrawn === section) {
     if (after && after.nextElementSibling !== before) after.after(before);
@@ -894,6 +896,91 @@ function startCarousel() {
 
 let homeTimer = null;
 
+/* The rows of the home page, as they come by themselves. A profile may put them in its own order. */
+const HOME_ROWS = [["continue", "המשך צפייה"], ["downloads", "ההורדות שלי"], ["mylist", "הרשימה שלי"], ["soon", "בקרוב בסדרות שלך"], ["news", "פרקים חדשים ברשימה שלך"],
+  ["inbox", "המלצות מאחרים"], ["foryou", "מומלץ בשבילך"], ["story", "הסיפורים שאהבתם (מהשאלון)"], ["because", "כי צפית ב…"], ["top10", "טופ 10 השבוע"],
+  ["new", "עלה לאחרונה בערוצים שלך"], ["shelves", "אולפנים וסוגים"]];
+function homeOrder() {
+  const usual = HOME_ROWS.map(([id]) => id), order = (prefs.row_order || []).filter((id) => usual.includes(id));
+  // A row added to the app since then goes where it usually is: after the one before it.
+  usual.forEach((id, n) => order.includes(id) || order.splice(n ? order.indexOf(usual[n - 1]) + 1 : 0, 0, id));
+  return order;
+}
+function orderRowsDialog() {
+  document.querySelector(".order-ask")?.remove();
+  const names = Object.fromEntries(HOME_ROWS), box = document.createElement("div");
+  box.className = "ask order-ask";
+  const row = (id) => `<li data-id="${id}"><span class="order-grip" aria-hidden="true">≡</span><b>${esc(names[id])}</b>
+    <button type="button" data-move="-1" aria-label="${esc(names[id])}: למעלה">▲</button><button type="button" data-move="1" aria-label="${esc(names[id])}: למטה">▼</button></li>`;
+  box.innerHTML = `<div class="ask-card order-card" role="dialog" aria-modal="true" aria-labelledby="orderTitle"><h3 id="orderTitle">סידור השורות בדף הבית</h3>
+    <p class="small">גוררים שורה למקום שלה, או לוחצים על החצים. זה רק בפרופיל שלך.</p>
+    <ol class="order-list">${homeOrder().map(row).join("")}</ol>
+    <div class="ask-buttons"><button type="button" class="btn primary" data-order-save>שמירה</button>
+      <div class="order-more"><button type="button" class="btn" data-order-usual>הסדר הרגיל</button><button type="button" class="btn" data-ask="0">ביטול</button></div></div></div>`;
+  const list = box.querySelector(".order-list");
+  const ends = () => [...list.children].forEach((li, n, all) => { li.querySelector('[data-move="-1"]').disabled = !n; li.querySelector('[data-move="1"]').disabled = n === all.length - 1; });
+  const glide = (change) => { // The rows that make way slide to their new place.
+    const was = new Map([...list.children].map((li) => [li, li.offsetTop]));
+    change();
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) for (const [li, top] of was) if (li !== held?.li && li.offsetTop !== top) li.animate([{ transform: `translateY(${top - li.offsetTop}px)` }, { transform: "none" }], { duration: 170, easing: "ease-out" });
+    ends();
+  };
+  let held = null;
+  const follow = () => {
+    if (!held) return;
+    const y = held.y - list.getBoundingClientRect().top + list.scrollTop - held.grab;
+    for (let near; (near = held.li.previousElementSibling) && y < near.offsetTop + near.offsetHeight / 2; ) glide(() => near.before(held.li));
+    for (let near; (near = held.li.nextElementSibling) && y + held.li.offsetHeight > near.offsetTop + near.offsetHeight / 2; ) glide(() => near.after(held.li));
+    held.li.style.transform = `translateY(${y - held.li.offsetTop}px) scale(1.02)`;
+  };
+  const roll = () => { // Held at the edge of a long list: it scrolls.
+    if (!held) return;
+    const r = list.getBoundingClientRect(), by = held.y < r.top + 36 ? -7 : held.y > r.bottom - 36 ? 7 : 0;
+    if (by) { list.scrollTop += by; follow(); }
+    requestAnimationFrame(roll);
+  };
+  list.addEventListener("pointerdown", (e) => {
+    const li = e.target.closest("li");
+    // A finger drags by the grip, so that the list can still be scrolled; a mouse, from anywhere.
+    if (!li || held || e.button || e.target.closest("button") || (e.pointerType !== "mouse" && !e.target.closest(".order-grip"))) return;
+    e.preventDefault();
+    held = { li, id: e.pointerId, y: e.clientY, grab: e.clientY - li.getBoundingClientRect().top };
+    try { list.setPointerCapture(e.pointerId); } catch {}
+    li.classList.add("held");
+    navigator.vibrate?.(10);
+    requestAnimationFrame(roll);
+  });
+  list.addEventListener("pointermove", (e) => { if (held?.id === e.pointerId) { held.y = e.clientY; follow(); } });
+  const drop = (e) => {
+    if (!held || held.id !== e.pointerId) return;
+    held.li.classList.remove("held");
+    held.li.style.transform = "";
+    held = null;
+  };
+  list.addEventListener("pointerup", drop);
+  list.addEventListener("pointercancel", drop);
+  const save = async (order) => {
+    box.remove();
+    await savePrefs({ row_order: order });
+    if (!location.hash || location.hash === "#/") showHome().catch(() => {});
+  };
+  box.addEventListener("click", (e) => {
+    const move = e.target.closest("[data-move]");
+    if (move) {
+      const li = move.closest("li"), up = move.dataset.move === "-1";
+      glide(() => (up ? li.previousElementSibling?.before(li) : li.nextElementSibling?.after(li)));
+      (move.disabled ? li.querySelector("[data-move]:not(:disabled)") : move).focus({ preventScroll: true });
+      li.scrollIntoView({ block: "nearest" });
+    } else if (e.target.closest("[data-order-save]")) save([...list.children].map((li) => li.dataset.id));
+    else if (e.target.closest("[data-order-usual]")) save([]);
+    else if (e.target === box || e.target.closest('[data-ask="0"]')) box.remove();
+  });
+  box.addEventListener("keydown", (e) => e.key === "Escape" && box.remove());
+  ends();
+  document.body.append(box);
+  box.querySelector("[data-order-save]").focus({ preventScroll: true });
+}
+
 async function showHome() {
   document.title = "Shay's Time";
   clearTimeout(homeTimer);
@@ -937,8 +1024,9 @@ async function showHome() {
     const progress = browse.chats_total ? ` (${browse.chats_done} מתוך ${browse.chats_total} ערוצים וקבוצות)` : "";
     html += `<div class="scanning"><span class="dot"></span>מכינים את הספרייה מהערוצים שלך${progress}…</div>`;
   }
+  const parts = []; // [which row it is, its html]: put together in the order this profile chose.
   if (home.continue.length) {
-    html += `<section class="section"><h2>המשך צפייה</h2><div class="row wide">${home.continue
+    parts.push(["continue", `<section class="section" data-row="continue"><h2>המשך צפייה</h2><div class="row wide">${home.continue
       .map((p) =>
         cardHtml({
           wide: true,
@@ -956,19 +1044,19 @@ async function showHome() {
           </span>`,
         })
       )
-      .join("")}</div></section>`;
+      .join("")}</div></section>`]);
   }
   if (ready.length) {
-    html += `<section class="section"><h2><a href="#/downloads">ההורדות שלי ›</a></h2><div class="row wide">${ready
+    parts.push(["downloads", `<section class="section" data-row="downloads"><h2><a href="#/downloads">ההורדות שלי ›</a></h2><div class="row wide">${ready
       .map((i) =>
         cardHtml({ wide: true, poster: downloadPicture(i), title: i.title, sub: i.subtitle, badge: i.where, attrs: `data-resume="${esc(i.id)}"` })
       )
-      .join("")}</div></section>`;
+      .join("")}</div></section>`]);
   }
   if (home.mylist.length) {
-    html += `<section class="section"><h2><a href="#/mylist">הרשימה שלי ›</a></h2><div class="row">${home.mylist
+    parts.push(["mylist", `<section class="section" data-row="mylist"><h2><a href="#/mylist">הרשימה שלי ›</a></h2><div class="row">${home.mylist
       .map((m) => listCard(m, byKey))
-      .join("")}</div></section>`;
+      .join("")}</div></section>`]);
   }
   if (browse.shelves) shelfCache = browse.shelves;
   browse.rows.forEach((row, i) => {
@@ -981,8 +1069,11 @@ async function showHome() {
         : row.top
           ? titles.map((t, n) => topCard(t, n + 1))
           : titles.map(titleCard);
-    if (titles.length) html += `<section class="section${row.inbox ? " inbox" : ""}${row.top ? " top10" : ""}"><h2>${heading}</h2><div class="row">${cards.join("")}</div></section>`;
+    if (titles.length) parts.push([row.id || "", `<section class="section${row.inbox ? " inbox" : ""}${row.top ? " top10" : ""}" data-row="${esc(row.id || "")}"><h2>${heading}</h2><div class="row">${cards.join("")}</div></section>`]);
   });
+  const order = homeOrder();
+  html += parts.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0])).map(([, part]) => part).join("");
+  if (parts.length > 1) html += `<div class="order-rows"><button type="button" class="btn" data-order-rows>⇅ סידור השורות</button></div>`;
   if (!html.includes("<section")) {
     html += `<div class="empty welcome"><div class="brand-mark" aria-hidden="true"></div>
       <h2 class="wordmark" dir="ltr">SHAY’S TIME</h2>
@@ -1018,6 +1109,7 @@ function listCard(m, byKey) {
   return cardHtml({
     poster: byKey?.[m.key]?.meta?.poster || m.poster || (m.thumb_id ? `/thumb/${encodeURIComponent(m.thumb_id)}` : null),
     title: m.title,
+    sub: m.note ? `📝 ${m.note}` : undefined,
     attrs: `data-open="${esc(m.key)}"`,
     actions: `<span class="card-actions"><span class="card-action on" role="button" tabindex="0" data-mylist="${esc(m.key)}" title="הסר מהרשימה שלי" aria-label="הסר מהרשימה שלי">✓</span></span>`,
   });
@@ -1580,6 +1672,7 @@ function personalSettings() {
       ${prefSwitch("show_top10", "טופ 10 השבוע", "מה שכולם רואים עכשיו, מתוך הספרייה")}
       ${prefSwitch("show_foryou", "מומלץ בשבילך", "לפי מה שצפית, שמרת וענית בשאלון")}
       ${prefSwitch("show_new", "עלה לאחרונה בערוצים שלך", "מה שעלה לאחרונה בטלגרם")}
+      <div class="row-buttons"><button type="button" class="btn" data-order-rows>⇅ סידור השורות</button></div>
     </div>
     <div class="setting-card"><h3>מה להציג לי</h3>
       ${prefSwitch("kids_only", "פרופיל ילדים", "רק סרטים וסדרות לילדים ולכל המשפחה")}
@@ -1591,6 +1684,7 @@ function personalSettings() {
     <div class="setting-card" id="wantedCard"></div>
     <div class="setting-card"><h3>פרופילים</h3>
       <p class="small">שם, תמונה, ומי עוד צופה כאן.</p>
+      ${prefSwitch("show_seen", "להראות לאחרים מה ראיתי", "בדף של סרט או סדרה, הפרופילים האחרים רואים עד איפה הגעת")}
       <div class="row-buttons"><button type="button" class="btn" id="settingsProfiles">ניהול פרופילים</button><a class="btn" href="#/invite">✉️ הזמנת חבר</a></div>
     </div>`;
 }
@@ -3662,17 +3756,22 @@ async function titleToDust(key) {
   }
   hidden = await crumble(picture).catch(() => null);
   $("#titleModal").classList.remove("to-dust");
-  if (!here() || !(rated[key] < 0) || !$("#player").hidden) return hidden?.cancel(); // Taken back, or went on meanwhile.
+  if (!here() || !stillNo(key) || !$("#player").hidden) return hidden?.cancel(); // Taken back, or went on meanwhile.
   openedFrom = null; // Nothing to shrink back into.
   closeTitle();
 }
 /* The way back, on the message itself. */
+const takingBack = new Set(); // Counts from the press itself: the answer may come after the dust is gone.
+const stillNo = (key) => rated[key] < 0 && !takingBack.has(key);
 const undoNo = (key, then) => ({ label: "ביטול", run: async () => {
+  takingBack.add(key);
   try {
     await saveRate(key, 0);
   } catch {
+    takingBack.delete(key);
     return toast("הביטול לא נשמר. אפשר להחזיר בהגדרות.", "error");
   }
+  takingBack.delete(key);
   then();
   toast("חזר למסכים שלך ✓");
 } });
@@ -3690,7 +3789,7 @@ async function notForMe(key) {
     const box = card.closest(".news-item") || card, place = document.createComment("");
     box.before(place);
     gone.push([box, place]);
-    leaveRow(box, () => rated[key] < 0);
+    leaveRow(box, () => stillNo(key));
   }
   toast(search ? "לא נציג לך את זה במסכים שלך ✓" : "לא נציג לך את זה יותר ✓", "done", undoNo(key, () => {
     for (const [box, place] of gone) if (place.isConnected) place.replaceWith(box);
@@ -3785,6 +3884,7 @@ async function openCardMenu(card, x, y) {
 }
 
 const ICONS = {
+  note: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 20l1-4.5L16.5 4a2 2 0 0 1 2.8 0l.7.7a2 2 0 0 1 0 2.8L8.5 19 4 20zM14.5 6l3.5 3.5"/></svg>',
   restore: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 4v6h6M5 15a7.5 7.5 0 1 0 1.5-8.5L4 10"/></svg>',
   picture: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 5h16v14H4z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="m4 16 5-5 4 4 2-2 5 5"/><circle cx="15.5" cy="9" r="1.6" fill="currentColor"/></svg>',
   hide: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2.8 4.2 4.2 2.8l17 17-1.4 1.4-3.3-3.3A10.6 10.6 0 0 1 12 19C6.5 19 2.7 14.8 1.5 12c.6-1.4 1.8-3.2 3.6-4.7zM12 5c5.5 0 9.3 4.2 10.5 7-.5 1.2-1.5 2.7-2.9 4l-3.2-3.2A4.5 4.5 0 0 0 11.2 7.6L8.9 5.4C9.9 5.1 10.9 5 12 5zm-3.9 5.5a4 4 0 0 0 5.4 5.4z"/></svg>',
@@ -3817,6 +3917,8 @@ function titleFacts(t) {
   if (t.meta?.rating) parts.push(`<span class="box">★ ${esc(String(t.meta.rating))}</span>`);
   if (t.kind === "series") parts.push(`<span>${t.seasons.length > 1 ? `${t.seasons.length} עונות` : `${t.count} פרקים`}</span>`);
   else if (t.versions[0]?.duration) parts.push(`<span>${esc(duration(t.versions[0].duration))}</span>`);
+  const length = t.kind === "movie" ? t.versions[0]?.duration : 0, done = t.kind === "movie" ? Math.max(0, ...t.versions.map((v) => seen[v.id] || 0)) : 0;
+  if (length) parts.push(`<span class="ends-now" title="אם מתחילים עכשיו">מסתיים ב־${endsAt(length * (1 - (done < 0.95 ? done : 0)))}</span>`);
   const q = qualityBadge(t);
   if (q) parts.push(`<span class="box">${q}</span>`);
   return parts.join("");
@@ -3852,7 +3954,8 @@ async function findMoreEpisodes(t, season) {
 
 async function openTitle(key, season) {
   const page = location.hash;
-  const [t] = await Promise.all([fullTitle(key), loadRated()]);
+  const mine = offlineMode ? Promise.resolve(null) : api(`/api/title/mine?key=${encodeURIComponent(key)}&name=${encodeURIComponent(findTitle(key)?.title || "")}`).catch(() => null);
+  const [t] = await Promise.all([fullTitle(key), loadRated(), Promise.race([mine, new Promise((go) => setTimeout(go, 400))])]);
   if (location.hash !== page) return; // Moved to another page while it loaded.
   if (!t) return toast("לא נמצא. נסו לחפש אותו.");
   const name = t.meta?.name || t.title;
@@ -3894,6 +3997,7 @@ async function openTitle(key, season) {
         ${screens.length && !IS_SCREEN ? `<button type="button" class="btn nf-wide" data-to-screen="${esc(t.key)}">📺 לנגן ב${esc(screens[0].name)}</button>` : ""}
       </div>
       ${t.meta?.overview ? `<p class="overview">${esc(t.meta.overview)}</p>` : ""}
+      <div class="title-mine" id="titleMine"></div>
       ${t.sources.length ? `<div class="sources">מקורות: ${esc(t.sources.slice(0, 5).join(", "))}${t.sources.length > 5 ? "…" : ""}</div>` : ""}
       ${tagChips(t)}
       <div class="cast" id="titleCast" hidden></div>
@@ -3901,6 +4005,7 @@ async function openTitle(key, season) {
         ${listAction(t.key)}
         ${rateActions(t.key)}
         ${t.meta?.trailer ? iconAction(`data-trailer="${esc(t.meta.trailer)}"`, ICONS.trailer, "טריילר") : ""}
+        ${iconAction(`data-note="${esc(t.key)}"`, ICONS.note, "הערה")}
         ${iconAction(`data-share-title="${esc(t.key)}"`, ICONS.share, "שיתוף")}
         ${profiles.length > 1 ? iconAction(`data-recommend="${esc(t.key)}"`, ICONS.send, "המלצה") : ""}
         ${iconAction(`data-identify="${esc(t.key)}"`, ICONS.search, "זה כותר<br>אחר")}
@@ -3959,6 +4064,7 @@ async function openTitle(key, season) {
   body += `</div>`;
   $("#titleBody").innerHTML = body;
   openedTitle = t;
+  mine.then((m) => m && openedTitle === t && drawMine(t, m));
   document.querySelectorAll("#titleBody .ep-dl").forEach((b) => (b.innerHTML = dlIcon(b.dataset.dl)));
   if (first === "like" && tabs.length > 1) showTab("versions"); // A movie opens on its copies until similar titles arrive.
   loadLikeThis(t.key);
@@ -4557,6 +4663,63 @@ document.addEventListener(
 );
 window.addEventListener("hashchange", () => document.body.classList.contains("picking") && setPicking(false));
 
+/* On the title page: this profile's own note, and who else in the house saw it. */
+function drawMine(t, m) {
+  const box = $("#titleMine");
+  if (!box) return;
+  t.note = m.note || "";
+  const people = (m.seen_by || []).map((s) => ({ ...s, who: profiles.find((p) => p.id === s.id) })).filter((s) => s.who);
+  box.innerHTML = `${t.note ? `<button type="button" class="my-note" data-note="${esc(t.key)}" aria-label="ההערה שלי. לחיצה לעריכה">📝 <span dir="auto">${esc(t.note)}</span></button>` : ""}
+    ${people.length ? `<div class="seen-by"><span class="small">כבר צפו:</span>${people
+      .map((s) => `<span class="seen-person">${avatar(s.who, "small")}<span><b>${esc(s.who.name)}</b> <small>${s.all ? "✓ עד הסוף" : s.season ? `עד עונה ${s.season} פרק ${s.episode}` : "באמצע"}</small></span></span>`)
+      .join("")}</div>` : ""}`;
+  const label = $("#titleBody .icon-action[data-note]");
+  if (label) label.classList.toggle("on", !!t.note);
+}
+function noteEditor(key) {
+  const t = openedTitle;
+  const old = $("#noteEditor");
+  if (old) return old.remove();
+  if (!t || t.key !== key) return;
+  const box = document.createElement("form");
+  box.id = "noteEditor";
+  box.className = "recommend-picker note-editor";
+  box.innerHTML = `<label class="small" for="noteText">הערה שרק הפרופיל שלך רואה</label>
+    <textarea id="noteText" rows="2" maxlength="300" dir="auto" placeholder="למשל: רון המליץ"></textarea>
+    <div class="row-buttons"><button class="btn primary">שמירה</button>${t.note ? `<button type="button" class="btn" data-note-clear>מחיקה</button>` : ""}<button type="button" class="btn" data-note-cancel>ביטול</button></div>`;
+  const text = box.querySelector("textarea");
+  text.value = t.note || "";
+  const save = async (words) => {
+    box.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    try {
+      const r = await api("/api/note", { method: "POST", body: JSON.stringify({ key, text: words }) });
+      myListItems.forEach((m) => m.key === key && (m.note = r.note));
+      pageStale ||= myList.has(key); // It is written on the card in My List.
+      box.remove();
+      if (openedTitle !== t) return;
+      const m = await api(`/api/title/mine?key=${encodeURIComponent(key)}`).catch(() => ({ note: r.note }));
+      if (openedTitle === t) drawMine(t, m);
+      toast(r.note ? "ההערה נשמרה ✓" : "ההערה נמחקה ✓");
+    } catch {
+      box.querySelectorAll("button").forEach((b) => (b.disabled = false));
+      toast("ההערה לא נשמרה. נסו שוב.");
+    }
+  };
+  box.onsubmit = (event) => { event.preventDefault(); save(text.value); };
+  box.onclick = (event) => {
+    if (event.target.closest("[data-note-cancel]")) box.remove();
+    else if (event.target.closest("[data-note-clear]")) save("");
+  };
+  $("#titleBody .nf-actions").after(box);
+  text.focus({ preventScroll: true });
+  box.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+document.addEventListener("click", (event) => {
+  const note = event.target.closest?.("[data-note]");
+  if (note) noteEditor(note.dataset.note);
+  else if (event.target.closest?.("[data-order-rows]")) orderRowsDialog();
+});
+
 /* One profile recommends a title to another: it waits on their home page. */
 function recommendPicker(key) {
   const others = profiles.filter((p) => p.id !== profileId());
@@ -5108,6 +5271,16 @@ function clock(sec) {
   return h ? `${h}:${String(m).padStart(2, "0")}:${s2}` : `${m}:${s2}`;
 }
 
+/* The time on the clock when this much more will have been watched. */
+const endsAt = (left) => new Date(Date.now() + left * 1000).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit", hour12: false });
+function paintEnd() {
+  const video = $("#video"), box = $("#playerEnds"), left = video.duration - video.currentTime;
+  box.hidden = !isFinite(left) || left < 1;
+  const words = box.hidden ? "" : `מסתיים ב־${endsAt(left / (video.playbackRate || 1))}`;
+  if (box.textContent !== words) box.textContent = words;
+}
+setInterval(() => !$("#player").hidden && !seeking && paintEnd(), 10000); // While paused the end moves on.
+
 function paintPlayer() {
   const video = $("#video");
   const d = video.duration;
@@ -5120,6 +5293,7 @@ function paintPlayer() {
   }
   $("#playerSeek").style.setProperty("--fill", `${(+$("#playerSeek").value / 10).toFixed(2)}%`);
   $("#playerLeft").textContent = "−" + clock(d - video.currentTime);
+  paintEnd();
   const b = video.buffered;
   let end = 0;
   for (let i = 0; i < b.length; i++) if (b.start(i) <= video.currentTime + 1) end = Math.max(end, b.end(i));
@@ -6949,6 +7123,7 @@ function tvMove(direction) {
   if (best) tvFocus(best);
 }
 function tvBack() {
+  if ($(".order-ask")) return $(".order-ask").remove();
   if (!$("#player").hidden) return closePlayer();
   if (!$("#qualityModal").hidden) return $("#qualityModal [data-close], #qualityModal .close")?.click();
   if (!$("#titleModal").hidden) return closeTitle();

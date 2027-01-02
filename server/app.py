@@ -1134,7 +1134,7 @@ async def browse(request: Request):
         tops = await asyncio.gather(top_titles("series", titles), top_titles("movie", titles))
         top = [t for pair in zip(*tops) for t in pair] + tops[0][len(tops[1]):] + tops[1][len(tops[0]):]
         if len(top) >= 3:
-            rows.insert(0, {"name": "טופ 10 השבוע", "keys": [t["key"] for t in top[:10]], "top": True})
+            rows.insert(0, {"id": "top10", "name": "טופ 10 השבוע", "keys": [t["key"] for t in top[:10]], "top": True})
     sent = await recommended_to(person)
     rows[0:0] = personal_rows(person, everything, prefs["show_foryou"], sent)
     here = {t["key"] for t in titles}
@@ -1174,10 +1174,10 @@ def personal_rows(person: dict, titles: list[dict], guesses: bool = True, sent: 
     rows = []
     fresh = news.unseen(person, by_key)
     if fresh:
-        rows.append({"name": "🔔 פרקים חדשים ברשימה שלך", "keys": [n["key"] for n in fresh], "news": True,
+        rows.append({"id": "news", "name": "🔔 פרקים חדשים ברשימה שלך", "keys": [n["key"] for n in fresh], "news": True,
                      "label": {n["key"]: f"עונה {n['season']} · פרק {n['episode']}" for n in fresh}})
     if sent:
-        rows.append({"name": "המלצות בשבילך", "keys": [t["key"] for t, _ in sent], "inbox": True,
+        rows.append({"id": "inbox", "name": "המלצות בשבילך", "keys": [t["key"] for t, _ in sent], "inbox": True,
                      "from": {t["key"]: note["from"] for t, note in sent}})
     if not guesses:
         return rows
@@ -1185,7 +1185,7 @@ def personal_rows(person: dict, titles: list[dict], guesses: bool = True, sent: 
         best = [k for k in foryou.for_you(person, titles, limit=len(titles)) if k not in no]
         picks = best[:20]
         if len(picks) >= 4:
-            rows.append({"name": "מומלץ בשבילך", "keys": picks})
+            rows.append({"id": "foryou", "name": "מומלץ בשבילך", "keys": picks})
         rows.extend(story_row(person, best, by_key))
         last = foryou.last_watched(person, by_key)
         if last:
@@ -1193,7 +1193,7 @@ def personal_rows(person: dict, titles: list[dict], guesses: bool = True, sent: 
             similar = foryou.like(by_key[last], titles, skip=seen_keys | no)
             if len(similar) >= 4:
                 name = (by_key[last].get("meta") or {}).get("name") or by_key[last]["title"]
-                rows.append({"name": f"כי צפית ב{name}", "keys": similar})
+                rows.append({"id": "because", "name": f"כי צפית ב{name}", "keys": similar})
     except Exception as error:  # Never let a guess break the home page.
         print(f"Could not make the personal rows: {error!r}")
     return rows
@@ -1206,7 +1206,7 @@ def story_row(person: dict, best: list[str], by_key: dict) -> list[dict]:
     for i in loved:
         keys = [k for k in best if k in by_key and quiz.MEANS[i] & foryou.features(by_key[k])][:20]
         if len(keys) >= 4:
-            rows.append({"name": f"{quiz.NAMES[i]}, בשבילך", "keys": keys})
+            rows.append({"id": "story", "name": f"{quiz.NAMES[i]}, בשבילך", "keys": keys})
     return [rows[int(time.time() // 86400) % len(rows)]] if rows else []
 
 
@@ -1229,7 +1229,7 @@ def shelf_rows(titles: list[dict]) -> list[dict]:
             if pick not in chosen:
                 chosen.append(pick)
     return [
-        {"name": categories.INFO[s][0], "keys": by_tag[s][: catalog_module.ROW_SIZE], "more": f"#/c/{s}"} for s in chosen
+        {"id": "shelves", "name": categories.INFO[s][0], "keys": by_tag[s][: catalog_module.ROW_SIZE], "more": f"#/c/{s}"} for s in chosen
     ]
 
 
@@ -1583,6 +1583,52 @@ async def title_extras(key: str, season: int = 0):
     else:
         cast = await meta.cast(m["id"])
     return {"cast": cast, "episodes": episodes}
+
+
+def note_on(person: dict, key: str, t: dict | None = None) -> str:
+    """The profile's own note on a title, by any key the title had."""
+    notes = person.get("notes") or {}
+    if not notes:
+        return ""
+    t = t or library_title(key) or {}
+    return next((notes[k]["text"] for k in (key, t.get("key"), *(t.get("aliases") or [])) if k in notes), "")
+
+
+@app.get("/api/title/mine")
+async def title_mine(request: Request, key: str, name: str = ""):
+    """What the title page adds about the people of the house: this profile's own note, and how far
+    each of the others watched (those who let it be seen)."""
+    me, my_id = state.person(request), state.profile_id(request)
+    t = await any_title(key, name)
+    others = []
+    for p in state.data["profiles"] if t else []:
+        person = (state.data["people"] or {}).get(p["id"])
+        if p["id"] == my_id or not person or not prefs_of(person)["show_seen"]:
+            continue
+        far = seen_module.how_far(person, t)
+        if far is not None:
+            others.append({"id": p["id"], **far})
+    return {"note": note_on(me, key, t), "seen_by": others}
+
+
+@app.post("/api/note")
+async def save_note(request: Request):
+    """A few words of the profile's own on a title. Empty: the note is taken off."""
+    body = await request.json()
+    if not isinstance(body, dict) or not body.get("key"):
+        raise HTTPException(400)
+    me, key = state.person(request), str(body["key"])[:300]
+    text = str(body.get("text") or "").strip()[:300]
+    t = await any_title(key) or {}
+    notes = me.setdefault("notes", {})
+    for k in (key, t.get("key"), *(t.get("aliases") or [])):
+        notes.pop(k, None)
+    if text:
+        notes[t.get("key") or key] = {"text": text, "at": time.time()}
+        for old in list(notes)[:-2000]:
+            del notes[old]
+    state.save()
+    return {"note": text}
 
 
 more_checked: dict[str, float] = {}
@@ -2927,7 +2973,7 @@ async def home(request: Request):
         "continue": [pictured(c) for c in continue_watching([p for p in progress if p.get("key") not in no])],
         # How far each video was watched (0 to 1), for the bars on episodes and the "resume" button.
         "seen": {**dict.fromkeys(me.get("watched") or {}, 1), **{p["id"]: round(min(1, p["position"] / p["duration"]), 3) for p in progress if p["duration"]}},
-        "mylist": [pictured(m) for m in me["mylist"] if m["key"] not in no],
+        "mylist": [{**pictured(m), "note": note_on(me, m["key"])} for m in me["mylist"] if m["key"] not in no],
         "recent": me["recent"][:12],
         "downloads": downloads.summary()["items"],
         "online": telegram.connected(),
@@ -3197,18 +3243,19 @@ async def dismiss_recommendation(request: Request):
     return {"ok": True}
 
 
+HOME_ROWS = ("continue", "downloads", "mylist", "soon", "news", "inbox", "foryou", "story", "because", "top10", "new", "shelves")
 PREFS = {
     "player_skin": ("cinema", "capsule", "classic"),
     "accent": ("gold", "red", "blue", "purple", "green", "pink"),
     "auto_dl": ("0", "1", "2", "3"),
-    "autoplay": bool, "intro": bool, "pip": bool, "hero_trailer": bool, "kids_only": bool, "show_top10": bool, "show_foryou": bool, "show_new": bool,
-    "hide_tags": list,
+    "autoplay": bool, "intro": bool, "pip": bool, "hero_trailer": bool, "kids_only": bool, "show_top10": bool, "show_foryou": bool, "show_new": bool, "show_seen": bool,
+    "hide_tags": list, "row_order": list,
 }
 
 
 def prefs_of(person: dict) -> dict:
     return {"player_skin": "cinema", "accent": "gold", "autoplay": True, "intro": True, "pip": True, "hero_trailer": True, "auto_dl": "0", "kids_only": False,
-            "show_top10": True, "show_foryou": True, "show_new": True, "hide_tags": [], **(person.get("prefs") or {})}
+            "show_top10": True, "show_foryou": True, "show_new": True, "show_seen": True, "hide_tags": [], "row_order": [], **(person.get("prefs") or {})}
 
 
 def own_poster_of(t: dict) -> str | None:
@@ -3283,7 +3330,8 @@ async def set_prefs(request: Request):
         elif allowed is list:
             if not isinstance(value, list):
                 raise HTTPException(400)
-            prefs[name] = [str(x) for x in value if str(x) in categories.INFO][:40]
+            known = HOME_ROWS if name == "row_order" else categories.INFO
+            prefs[name] = [x for x in dict.fromkeys(str(x) for x in value) if x in known][:40]
         elif value in allowed:
             prefs[name] = value
         else:

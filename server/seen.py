@@ -69,3 +69,36 @@ def is_seen(person: dict, ident: str, at: float) -> bool:
 
 def mark(person: dict, ident: str, seen: bool) -> None:
     person.setdefault("seen_marks", {})[ident] = {"seen": bool(seen), "at": time.time()}
+
+
+STARTED = 60  # Seconds: less is only a look at what it is.
+
+
+def how_far(person: dict, t: dict) -> dict | None:
+    """What someone saw of a title: {"all": True}, the last episode they got to, {} for a movie
+    they are in the middle of, or None."""
+    when = times(person)
+    started = {vid for vid, p in (person.get("progress") or {}).items() if (p.get("position") or 0) >= STARTED}
+    m = t.get("meta") or {}
+    names = {n for n in (t.get("title"), m.get("name"), m.get("original")) if n}
+    years = {m.get("year"), t.get("year")}
+
+    def marked(season=None):
+        """The ✓ put by hand on a list (Marvel, a series of movies)."""
+        return any(is_seen(person, item_id(t["kind"], n, y, season), 0) for n in names for y in years)
+
+    if t["kind"] == "movie":
+        ids = {v["id"] for v in t.get("versions") or []}
+        if watched_at(t, None, when) or marked():
+            return {"all": True}
+        return {} if ids & started else None
+    seasons = t.get("seasons") or []
+    done = [bool(watched_at(t, s["season"], when)) or marked(s["season"]) for s in seasons]
+    if watched_at(t, None, when) or (done and all(done) and len(done) >= len([k for k in (m.get("season_counts") or {}) if k != "0"])):
+        return {"all": True}
+    last = None
+    for s, whole in zip(seasons, done):
+        for e in s["episodes"]:
+            if whole or any(v["id"] in when or v["id"] in started for v in e["versions"]):
+                last = {"season": s["season"], "episode": e.get("last") or e["episode"]}
+    return last

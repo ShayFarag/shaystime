@@ -1363,6 +1363,10 @@ main.page-in > * { animation: page-in .6s cubic-bezier(.25, .1, .25, 1) both; }
 .player.skin-cinema .p-skip { width: 62px; height: 62px; border-radius: 50%; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.14);
   -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
 .player.skin-cinema .p-skip svg { width: 34px; height: 34px; }
+.p-seek { position: relative; }
+.p-ends { position: absolute; right: 0; bottom: calc(100% + 2px); font-size: .8125rem; font-weight: 600; color: rgba(255,255,255,.85); text-shadow: 0 1px 6px rgba(0,0,0,.8); pointer-events: none; white-space: nowrap; }
+.p-ends[hidden], .player:has(#upNext:not([hidden])) .p-ends { display: none; }
+.player.skin-capsule .p-ends { right: 6px; bottom: calc(100% + 14px); }
 .player.skin-cinema .p-seek { flex-wrap: wrap; gap: 0 12px; }
 .player.skin-cinema .p-track { order: -1; flex-basis: 100%; height: 30px; }
 .player.skin-cinema .p-time { order: 0; font-size: 0.875rem; font-weight: 600; }
@@ -1413,6 +1417,28 @@ body.accent-blue { --accent: #3d8bfd; --accent-2: #6aa8ff; --on-accent: #fff; }
 body.accent-purple { --accent: #9b6bf2; --accent-2: #b38ef7; --on-accent: #fff; }
 body.accent-green { --accent: #2fb57c; --accent-2: #4fd49b; --on-accent: #08130e; }
 body.accent-pink { --accent: #e5487f; --accent-2: #f07aa3; --on-accent: #fff; }
+
+/* The title page: my note, and who saw it. */
+.title-mine:empty { display: none; }
+.title-mine { display: grid; gap: 10px; margin: 12px 0; justify-items: start; }
+.my-note { max-width: 100%; min-height: 44px; padding: 10px 14px; border: 1px solid rgba(196,154,69,.35); border-radius: 14px; background: rgba(196,154,69,.12); color: var(--text); font: inherit; text-align: start; cursor: pointer; overflow-wrap: anywhere; white-space: pre-line; }
+.seen-by { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.seen-person { display: inline-flex; align-items: center; gap: 7px; font-size: .9rem; } .seen-person small { opacity: .8; }
+.seen-person .avatar { width: 30px; height: 30px; font-size: .95rem; border-radius: 50%; }
+.icon-action.on[data-note] { color: var(--accent); }
+.note-editor { display: grid; gap: 10px; } .note-editor .row-buttons { margin: 0; }
+.note-editor textarea { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 12px; border: 1px solid var(--glass-edge); background: rgba(0,0,0,.3); color: var(--text); font: inherit; font-size: 1rem; resize: vertical; }
+/* The order of the home page's rows. */
+.order-rows { display: flex; justify-content: center; margin: 26px 0 10px; }
+.ask-card.order-card { width: min(460px, 100%); max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); display: flex; flex-direction: column; box-sizing: border-box; }
+.order-card p { margin-bottom: 12px; }
+.order-list { position: relative; list-style: none; margin: 0 0 14px; padding: 2px; overflow-y: auto; min-height: 90px; flex: 0 1 auto; display: grid; gap: 6px; overscroll-behavior: contain; }
+.order-list li { display: flex; align-items: center; gap: 4px; min-height: 46px; padding-inline-end: 4px; border-radius: 12px; background: #2b2b33; text-align: start; cursor: grab; user-select: none; -webkit-user-select: none; }
+.order-list b { flex: 1; min-width: 0; font-size: .95rem; }
+.order-list li.held { position: relative; z-index: 2; cursor: grabbing; background: #3b3b46; box-shadow: 0 10px 26px rgba(0,0,0,.55), 0 0 0 1.5px var(--accent); }
+.order-grip { align-self: stretch; display: grid; place-items: center; width: 46px; font-size: 1.5rem; color: var(--muted); touch-action: none; }
+.order-list button { width: 40px; height: 44px; padding: 0; border: 0; background: none; color: inherit; font-size: .85rem; cursor: pointer; } .order-list button:disabled { opacity: .25; }
+.order-more { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
 /* Settings: personal first, the Mac's own settings folded away */
 .pref-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; border-top: 1px solid rgba(255,255,255,.07); }
