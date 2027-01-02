@@ -10,6 +10,7 @@ import base64
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import secrets
@@ -1127,16 +1128,17 @@ async def browse(request: Request):
     person = state.person(request)
     prefs = prefs_of(person)
     everything = visible_titles(person, await library_titles())
-    titles = for_screens(person, everything)
-    rows = catalog_module.rows(titles) if prefs["show_new"] else []
-    rows[1:1] = shelf_rows(titles)
+    titles = for_pages(person, everything)
+    best = best_for(person, titles) if prefs["show_foryou"] else []
+    rows = catalog_module.rows(fitting(titles, best)) if prefs["show_new"] else []
+    rows[1:1] = shelf_rows(titles, best)
     if prefs["show_top10"]:
         tops = await asyncio.gather(top_titles("series", titles), top_titles("movie", titles))
         top = [t for pair in zip(*tops) for t in pair] + tops[0][len(tops[1]):] + tops[1][len(tops[0]):]
         if len(top) >= 3:
             rows.insert(0, {"id": "top10", "name": "טופ 10 השבוע", "keys": [t["key"] for t in top[:10]], "top": True})
     sent = await recommended_to(person)
-    rows[0:0] = personal_rows(person, everything, prefs["show_foryou"], sent)
+    rows[0:0] = personal_rows(person, titles, prefs["show_foryou"], sent, best)
     here = {t["key"] for t in titles}
     titles = titles + [t for t, _ in sent if t["key"] not in here]  # Found by a search, or outside the library.
     shown = {k for row in rows for k in row["keys"]}
@@ -1144,6 +1146,10 @@ async def browse(request: Request):
     want_posters(on_home)
     with_picture = [t for t in on_home if t["meta"] and t["meta"].get("backdrop") and t["meta"].get("overview")]
     with_picture = with_picture or [t for t in on_home[:12] if t["meta"] and t["meta"].get("backdrop")]
+    # First of all what fits this profile best: the page is its own.
+    place = {k: n for n, k in enumerate(best[:40])}
+    fits = sorted((t for t in with_picture if t["key"] in place), key=lambda t: place[t["key"]])
+    with_picture = fits[:15] if len(fits) >= 4 else with_picture
     hero = (with_picture or on_home or [None])[0]
     # The big pictures at the top take turns, like on the Apple TV: a different few every day.
     day = int(time.time() // 86400)
@@ -1166,7 +1172,28 @@ async def recommended_to(person: dict) -> list[tuple[dict, dict]]:
     return out
 
 
-def personal_rows(person: dict, titles: list[dict], guesses: bool = True, sent: list | None = None) -> list[dict]:
+def best_for(person: dict, titles: list[dict]) -> list[str]:
+    """Everything that fits a profile, best first; nothing when there is nothing to go by."""
+    try:
+        return foryou.for_you(person, titles, limit=len(titles))
+    except Exception as error:  # Never let a guess break the home page.
+        print(f"Could not tell what fits: {error!r}")
+        return []
+
+
+def fitting(titles: list[dict], best: list[str], size: int = catalog_module.ROW_SIZE) -> list[dict]:
+    """The newest titles for the home page: the very newest, then those of the recent ones that fit
+    the profile, still in their order."""
+    if not best:
+        return titles
+    place, recent = {k: n for n, k in enumerate(best)}, titles[: size * 4]
+    first = {t["key"] for t in recent[: size // 3]}
+    rest = sorted((t for t in recent if t["key"] not in first), key=lambda t: place.get(t["key"], len(best)))
+    keep = first | {t["key"] for t in rest[: size - len(first)]}
+    return [t for t in recent if t["key"] in keep]
+
+
+def personal_rows(person: dict, titles: list[dict], guesses: bool = True, sent: list | None = None, best: list[str] | None = None) -> list[dict]:
     """Rows made for the profile: what others recommended to it, what it would like, and more
     like the last thing it watched."""
     no = foryou.not_for(person, titles)
@@ -1182,7 +1209,7 @@ def personal_rows(person: dict, titles: list[dict], guesses: bool = True, sent: 
     if not guesses:
         return rows
     try:
-        best = [k for k in foryou.for_you(person, titles, limit=len(titles)) if k not in no]
+        best = [k for k in (best_for(person, titles) if best is None else best) if k not in no]
         picks = best[:20]
         if len(picks) >= 4:
             rows.append({"id": "foryou", "name": "מומלץ בשבילך", "keys": picks})
@@ -1214,13 +1241,23 @@ def story_row(person: dict, best: list[str], by_key: dict) -> list[dict]:
 FAVORITE_SHELVES = ["marvel", "disney", "dubbed", "kids", "anime", "israeli", "netflix", "hbo", "animation", "reality"]
 
 
-def shelf_rows(titles: list[dict]) -> list[dict]:
+def shelf_rows(titles: list[dict], best: list[str] = ()) -> list[dict]:
+    """Two shelves for the home page: for a profile with a taste, those that hold most of what fits
+    it, with what fits first."""
+    place = {k: n for n, k in enumerate(best)}
     by_tag: dict[str, list[str]] = {}
     for t in titles:
         for tag in t.get("tags") or []:
             by_tag.setdefault(tag, []).append(t["key"])
     big = [s for s in FAVORITE_SHELVES if len(by_tag.get(s, [])) >= 6]
     others = [s for s in categories.INFO if s not in big[:2] and len(by_tag.get(s, [])) >= 6]
+    if best:
+        top = set(best[:80])
+        share = lambda s: len(top & set(by_tag[s])) / math.sqrt(len(by_tag[s]))
+        big = sorted((s for s in categories.INFO if len(by_tag.get(s, [])) >= 6 and top & set(by_tag[s])), key=share, reverse=True)[:5] or big
+        others = [s for s in big if s != big[0]]
+        for keys in by_tag.values():
+            keys.sort(key=lambda k: place.get(k, len(place)))
     chosen = big[:1]
     if others:
         day = int(time.time() // 86400)
@@ -1306,7 +1343,8 @@ async def kind_page(request: Request, kind: str):
         raise HTTPException(400)
     person = state.person(request)
     everything = visible_titles(person, await library_titles())
-    titles = [t for t in for_screens(person, everything) if t["kind"] == kind]
+    titles = [t for t in for_pages(person, everything) if t["kind"] == kind]
+    picks = []
     size = catalog_module.ROW_SIZE
     series = kind == "series"
     word = "סדרות" if series else "סרטים"
@@ -1326,9 +1364,9 @@ async def kind_page(request: Request, kind: str):
     top = await top_titles(kind, titles) if prefs_of(person)["show_top10"] else []
     if len(top) >= 3:
         add(f"טופ 10 {word} השבוע", top, least=3, top=True, keep_order=True)
+    by_key = {t["key"]: t for t in titles}
     try:
         picks = [k for k in foryou.for_you(person, everything, limit=60)]
-        by_key = {t["key"]: t for t in titles}
         add("מומלץ בשבילך", [by_key[k] for k in picks if k in by_key], keep_order=True)
         last = next((p.get("key") for p in sorted((person.get("progress") or {}).values(), key=lambda p: -p.get("updated", 0))
                      if p.get("key") in by_key and p.get("key") not in foryou.disliked(person)), None)
@@ -1389,7 +1427,8 @@ async def kind_page(request: Request, kind: str):
     shown = {k for row in rows for k in row["keys"]}
     on_page = [t for t in titles if t["key"] in shown]
     want_posters(on_page)
-    with_picture = [t for t in top + fresh + newest if t.get("meta") and t["meta"].get("backdrop") and t["meta"].get("overview")]
+    fits = [by_key[k] for k in picks if k in by_key]
+    with_picture = [t for t in (fits[:12] if len(fits) >= 4 and prefs_of(person)["show_foryou"] else []) + top + fresh + newest if t.get("meta") and t["meta"].get("backdrop") and t["meta"].get("overview")]
     with_picture = list({t["key"]: t for t in with_picture}.values())
     on_page += [t for t in with_picture[:5] if t["key"] not in shown]
     heroes = {t["key"] for t in with_picture[:5]}
@@ -3306,6 +3345,14 @@ def for_screens(person: dict, titles: list[dict]) -> list[dict]:
     A search, and lists that say what exists (Marvel, a series of movies), still have it."""
     no = foryou.not_for(person, library_cache.get("titles") or [])
     return [t for t in titles if t["key"] not in no] if no else titles
+
+
+def for_pages(person: dict, titles: list[dict]) -> list[dict]:
+    """What the home, series and movies pages offer by themselves: also without what the
+    questionnaire asked for less of. The full lists, the shelves and a search still have it."""
+    titles = for_screens(person, titles)
+    less = foryou.unwanted(person, titles)
+    return [t for t in titles if t["key"] not in less] if less else titles
 
 
 @app.get("/api/prefs")

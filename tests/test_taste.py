@@ -4,7 +4,7 @@ import pytest
 
 from server import taste
 from server.categories import tags_for
-from server.foryou import features, for_you
+from server.foryou import features, for_you, unwanted
 
 
 def t(key, tags=(), themes=(), genres=(), kind="movie", lang="en", **meta):
@@ -72,3 +72,38 @@ def test_only_what_was_asked_is_kept():
 def test_titles_to_point_at():
     got = [x["key"] for x in taste.to_choose({"love": ["true"], "liked": ["it"]}, LIB + [t("no picture", poster=None)], features, 4)]
     assert got[0] == "it" and set(got[1:3]) == {"catch me", "argo"} and len(got) == 4
+
+
+CARTOON = t("bluey", ["animation", "kids"], genres=["animation", "family"])
+GROWN_CARTOON = t("rick", ["comedy", "scifi"], genres=["animation", "comedy"], kind="series", age="adult")
+ANIME = t("naruto", ["anime"], genres=["animation"], lang="ja")
+
+
+def test_less_of_cartoons_is_every_cartoon():
+    for title in (CARTOON, GROWN_CARTOON, ANIME):
+        assert taste.unwanted({"love": ["comedy"], "less": ["animation"]}, features(title))
+        assert not taste.unwanted({"love": ["comedy"], "less": ["horror"]}, features(title))
+    assert not taste.unwanted({"love": ["anime"], "less": ["animation"]}, features(ANIME))
+
+
+@pytest.mark.parametrize("genre", sorted(taste.GENRE_IDS))
+def test_less_of_any_genre_is_heard(genre):
+    title = t("x", [genre])
+    assert taste.unwanted({"less": [genre]}, features(title)) and taste.score({"less": [genre]}, features(title)) < 0
+
+
+def test_a_mixture_with_something_loved_stays():
+    crime_drama = features(t("x", ["crime", "drama"]))
+    assert not taste.unwanted({"love": ["crime"], "less": ["drama"]}, crime_drama) and taste.score({"love": ["crime"], "less": ["drama"]}, crime_drama) > 0
+    assert not taste.unwanted({"less": ["drama"]}, crime_drama)
+    assert taste.unwanted({"less": ["crime"]}, crime_drama)
+    assert taste.unwanted({"love": ["comedy"], "less": ["horror"]}, features(t("x", ["comedy", "horror"])))
+
+
+def test_what_was_chosen_by_hand_is_not_held_back():
+    lib = [CARTOON, GROWN_CARTOON, ANIME]
+    p = person(less=["animation"])
+    assert unwanted(p, lib) == {"bluey", "rick", "naruto"}
+    p["mylist"], p["rated"], p["progress"] = [{"key": "bluey"}], {"rick": 1}, {"1": {"key": "naruto"}}
+    assert unwanted(p, lib) == set()
+    assert unwanted(person(love=["comedy"]), lib) == set()

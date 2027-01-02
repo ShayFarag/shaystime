@@ -17,7 +17,11 @@
   src: url("/fonts/federo.woff2") format("woff2");
 }
 
-* { box-sizing: border-box; }
+* { box-sizing: border-box; touch-action: pan-x pan-y; } /* An app, not a page: fingers scroll it, and do not zoom it. */
+html, body { overscroll-behavior-x: none; }
+.row, .cast-row, .filters, .modal { overscroll-behavior-x: contain; } /* The end of a row is its end, not a page back. */
+.modal { overflow-x: hidden; }
+input[type="range"] { touch-action: none; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Assistant", "Heebo", Arial, sans-serif;
@@ -1429,6 +1433,20 @@ body.accent-pink { --accent: #e5487f; --accent-2: #f07aa3; --on-accent: #fff; }
 .note-editor { display: grid; gap: 10px; } .note-editor .row-buttons { margin: 0; }
 .note-editor textarea { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 12px; border: 1px solid var(--glass-edge); background: rgba(0,0,0,.3); color: var(--text); font: inherit; font-size: 1rem; resize: vertical; }
 @media (max-width: 640px) { .nf .nf-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px 4px; overflow: visible; margin-inline: 0; padding: 0; justify-items: center; } }
+/* The trailer at the top of a title. */
+.nf-backdrop { overflow: hidden; }
+.nf-backdrop > .hero-video { position: absolute; inset: 0; z-index: 0; opacity: 0; transition: opacity .7s; background: #000; }
+.nf-backdrop.rolling > .hero-video { opacity: 1; }
+.nf-backdrop > .hero-video iframe { width: 100%; height: 100%; transform: translate(-50%, -50%) scale(1.18); }
+.nf-backdrop::after { z-index: 1; pointer-events: none; }
+.nf-backdrop > .nf-play { z-index: 2; transition: opacity .5s; }
+.nf-backdrop.rolling > .nf-play { opacity: 0; pointer-events: none; }
+.nf-trailer, .nf-backdrop > .hero-sound { position: absolute; z-index: 2; bottom: 14px; }
+.nf-trailer { inset-inline-start: 16px; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-radius: 999px; font: inherit; font-weight: 700; color: #fff; cursor: pointer;
+  background: rgba(20, 20, 26, .55); border: 1px solid rgba(255, 255, 255, .28); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+.nf-trailer svg { width: 22px; height: 22px; }
+.nf-backdrop > .hero-sound { inset-inline-end: 16px; width: 44px; height: 44px; opacity: 0; transition: opacity .7s; }
+.nf-backdrop.rolling > .hero-sound { opacity: 1; }
 /* The tools that correct the library. */
 .tools-menu { display: grid; gap: 2px; padding: 8px; max-width: 460px; animation: tools-in .2s ease-out; }
 @keyframes tools-in { from { opacity: 0; transform: translateY(-8px); } }

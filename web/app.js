@@ -738,8 +738,8 @@ function carouselHtml(list) {
     .join("")}</div></div>`;
 }
 
-/* The trailer plays silently behind the big picture, on a computer and on a TV. The picture stays
-   until the video really plays, so a trailer that cannot be shown changes nothing. */
+/* The trailer plays silently behind the big picture (on a computer and on a TV), and at the top of
+   a title's page (everywhere). The picture stays until the video really plays, so a trailer that cannot be shown changes nothing. */
 let rolling = null; // { slide, frame, since }
 let rollTimer = null;
 function stopTrailer() {
@@ -755,13 +755,18 @@ function heroInView() {
   const box = main.querySelector(".hero-carousel, .tv-hero");
   return box && !document.hidden && $("#titleModal").hidden && $("#player").hidden && $("#profiles").hidden && box.getBoundingClientRect().bottom > innerHeight * 0.35;
 }
+function titleInView(picture) {
+  return picture.isConnected && !document.hidden && !$("#titleModal").hidden && $("#player").hidden && !$(".trailer-box") && picture.getBoundingClientRect().bottom > 60;
+}
 function rollTrailer(slide) {
+  const inTitle = Boolean(slide?.closest("#titleModal"));
+  if (!inTitle && !$("#titleModal").hidden) return; // The title over the page has its own.
   stopTrailer();
   const key = slide?.dataset.roll;
-  const big = document.body.classList.contains("tv") || matchMedia("(min-width: 900px) and (hover: hover)").matches;
+  const big = inTitle || document.body.classList.contains("tv") || matchMedia("(min-width: 900px) and (hover: hover)").matches;
   if (!/^[\w-]{6,20}$/.test(key || "") || !big || prefs.hero_trailer === false || navigator.connection?.saveData || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   rollTimer = setTimeout(() => {
-    if (!slide.isConnected || !heroInView()) return;
+    if (!slide.isConnected || !(inTitle ? titleInView(slide) : heroInView())) return;
     const box = document.createElement("div");
     box.className = "hero-video";
     box.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${key}?autoplay=1&mute=1&controls=0&playsinline=1&rel=0&disablekb=1&iv_load_policy=3&enablejsapi=1&origin=${encodeURIComponent(location.origin)}"
@@ -780,7 +785,8 @@ function rollTrailer(slide) {
       const ask = setInterval(() => (rolling !== mine || mine.since || ++tries > 20 ? clearInterval(ask) : say({ event: "listening", id: 1, channel: "widget" })), 500);
     };
     let loud = false;
-    sound.onclick = () => {
+    sound.onclick = (event) => {
+      event.stopPropagation();
       loud = !loud;
       say({ event: "command", func: loud ? "unMute" : "mute", args: [] });
       sound.innerHTML = loud ? SOUND.on : SOUND.off;
@@ -788,7 +794,7 @@ function rollTrailer(slide) {
     };
     slide.prepend(box);
     slide.append(sound);
-  }, 3000);
+  }, inTitle ? 1200 : 3000);
 }
 const SOUND = {
   off: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5m0-5-5 5"/></svg>',
@@ -840,6 +846,52 @@ function tintPage(url) {
 
 let carouselTimer = null;
 let carouselAt = 0; // Kept when the home page is drawn again while the library is read.
+/* No zoom by two fingers or a double tap. An iPhone does not listen to the page's word alone. */
+for (const name of ["gesturestart", "gesturechange"]) document.addEventListener(name, (event) => event.preventDefault(), { passive: false });
+document.addEventListener("touchstart", (event) => event.touches.length > 1 && event.cancelable && event.preventDefault(), { passive: false });
+
+/* On an iPhone a finger that comes in from the side of the screen goes a page back or forward. Here
+   it only scrolls, like anywhere else: a touch that begins at the very side is ours, so the phone
+   does not take it, and the scroll and the tap it stood for are done here. */
+if (APPLE_TOUCH) {
+  const SIDE = 20;
+  let held = null;
+  const scroller = (el, way) => {
+    for (; el && el !== document.documentElement; el = el.parentElement) {
+      const style = getComputedStyle(el), much = way === "x" ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight;
+      if (much > 1 && /auto|scroll/.test(way === "x" ? style.overflowX : style.overflowY)) return el;
+    }
+    return null;
+  };
+  document.addEventListener("touchstart", (event) => {
+    held = null;
+    const t = event.touches[0];
+    if (event.touches.length > 1 || (t.clientX > SIDE && t.clientX < innerWidth - SIDE)) return;
+    if (!event.cancelable || event.target.closest("input, textarea, select, .order-grip, .pad")) return;
+    event.preventDefault();
+    held = { x: t.clientX, y: t.clientY, target: event.target, way: null, box: null };
+  }, { passive: false });
+  document.addEventListener("touchmove", (event) => {
+    if (!held) return;
+    const t = event.touches[0], dx = t.clientX - held.x, dy = t.clientY - held.y;
+    if (!held.way) {
+      if (Math.hypot(dx, dy) < 8) return;
+      held.way = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+      held.box = scroller(held.target, held.way);
+    }
+    if (held.way === "x") held.box?.scrollBy({ left: -dx, behavior: "instant" });
+    else held.box?.scrollBy({ top: -dy, behavior: "instant" });
+    held.x = t.clientX;
+    held.y = t.clientY;
+  }, { passive: true });
+  document.addEventListener("touchend", () => {
+    const was = held;
+    held = null;
+    if (was && !was.way && was.target.isConnected) was.target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window, clientX: was.x, clientY: was.y }));
+  }, { passive: true });
+  document.addEventListener("touchcancel", () => (held = null), { passive: true });
+}
+
 const heroesStarted = new WeakSet();
 function startCarousel() {
   const same = main.querySelector(".hero-carousel, .tv-hero");
@@ -849,7 +901,7 @@ function startCarousel() {
   }
   if (same) heroesStarted.add(same);
   clearInterval(carouselTimer);
-  stopTrailer();
+  if ($("#titleModal").hidden) stopTrailer();
   const box = main.querySelector(".hero-carousel");
   const only = main.querySelector(".tv-hero");
   tintPage(only?.dataset.tint);
@@ -867,7 +919,7 @@ function startCarousel() {
   show(carouselAt || 0);
   const tick = () => {
     if (!box.isConnected) return clearInterval(carouselTimer);
-    if (!heroInView()) return stopTrailer();
+    if (!heroInView()) return void ($("#titleModal").hidden && stopTrailer());
     // A trailer that plays holds the picture for a while.
     if (rolling && Date.now() - (rolling.since || Date.now()) < 40000 && (rolling.since || (rolling.waits = (rolling.waits || 0) + 1) < 2)) return;
     show(Number(box.dataset.at) + 1);
@@ -880,18 +932,6 @@ function startCarousel() {
     clearInterval(carouselTimer);
     carouselTimer = setInterval(tick, 9000);
   };
-  // A swipe moves to the next or previous picture.
-  let startX = null;
-  box.addEventListener("touchstart", (e) => (startX = e.touches[0].clientX), { passive: true });
-  box.addEventListener("touchend", (e) => {
-    if (startX === null) return;
-    const dx = e.changedTouches[0].clientX - startX;
-    startX = null;
-    if (Math.abs(dx) < 50) return;
-    show(Number(box.dataset.at) + (dx < 0 ? -1 : 1)); // Right to left: swiping left goes back.
-    clearInterval(carouselTimer);
-    carouselTimer = setInterval(tick, 9000);
-  });
 }
 
 let homeTimer = null;
@@ -1668,7 +1708,7 @@ function personalSettings() {
         `<button type="button" class="${String(prefs.auto_dl || "0") === v ? "on" : ""}" data-auto-dl="${v}">${name}</button>`).join("")}</div>
     </div>` : ""}
     <div class="setting-card"><h3>דף הבית</h3>
-      ${prefSwitch("hero_trailer", "טריילר ברקע", "במחשב ובטלוויזיה: הטריילר מתנגן בשקט מאחורי התמונה הגדולה")}
+      ${prefSwitch("hero_trailer", "טריילר ברקע", "הטריילר מתנגן בלי קול בראש הדף של כל סרט וסדרה. במחשב ובטלוויזיה גם בדף הבית")}
       ${prefSwitch("show_top10", "טופ 10 השבוע", "מה שכולם רואים עכשיו, מתוך הספרייה")}
       ${prefSwitch("show_foryou", "מומלץ בשבילך", "לפי מה שצפית, שמרת וענית בשאלון")}
       ${prefSwitch("show_new", "עלה לאחרונה בערוצים שלך", "מה שעלה לאחרונה בטלגרם")}
@@ -2025,7 +2065,7 @@ async function openTaste() {
   const steps = [
     () => ["מה אתם הכי אוהבים לראות?", "אפשר לבחור כמה שרוצים", chips(q.genres, (id) => love.has(id), "love")],
     () => ["אילו סיפורים תופסים אתכם?", "למשל, מבוסס על סיפור אמיתי", chips(q.stories, (id) => love.has(id), "love")],
-    () => ["ומה פחות בשבילכם?", "נציע מזה פחות. זה לא נעלם מהאפליקציה", chips(q.genres.filter((o) => !love.has(o.id)), (id) => less.has(id), "less")],
+    () => ["ומה פחות בשבילכם?", "זה לא יוצע בדף הבית, ועדיין אפשר למצוא את זה בחיפוש", chips(q.genres.filter((o) => !love.has(o.id)), (id) => less.has(id), "less")],
     () => ["סרטים או סדרות?", "", chips(q.kinds, (id) => kind === id, "kind") + `<h4>ומאיפה?</h4>` + chips(q.origins, (id) => love.has(id), "love")],
     () => ["אילו מאלה כבר אהבתם?", "ככה נדע לחפש דומים להם", titles === null ? `<div class="spinner"></div>`
       : titles.length ? posters(titles, "liked") : `<p>אין עדיין מספיק כותרים עם תמונה. אפשר להמשיך.</p>`],
@@ -3749,6 +3789,7 @@ async function titleToDust(key) {
   let hidden = null;
   const picture = $("#titleBody .nf-backdrop");
   if (!picture) return;
+  stopTrailer();
   $("#titleModal").classList.add("to-dust");
   if ($("#titleModal").scrollTop > 10 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     $("#titleModal").scrollTo({ top: 0, behavior: "smooth" }); // The button may be far below the picture.
@@ -3983,8 +4024,9 @@ async function openTitle(key, season) {
   const first = tabs[0][0];
 
   let body = `
-    <div class="backdrop nf-backdrop" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}">
+    <div class="backdrop nf-backdrop" data-roll="${esc(t.meta?.trailer || "")}" style="${backdrop ? `background-image:url('${esc(backdrop)}')` : ""}">
       <button type="button" class="nf-play" data-play-title="${esc(t.key)}" aria-label="נגן">${ICONS.play}</button>
+      ${t.meta?.trailer ? `<button type="button" class="nf-trailer" data-trailer="${esc(t.meta.trailer)}">${ICONS.trailer}<span>טריילר</span></button>` : ""}
     </div>
     <div class="sheet-content nf">
       <div class="nf-brand" dir="ltr">SHAY’S TIME</div>
@@ -4004,7 +4046,6 @@ async function openTitle(key, season) {
       <div class="nf-actions">
         ${listAction(t.key)}
         ${rateActions(t.key)}
-        ${t.meta?.trailer ? iconAction(`data-trailer="${esc(t.meta.trailer)}"`, ICONS.trailer, "טריילר") : ""}
         ${iconAction(`data-note="${esc(t.key)}"`, ICONS.note, "הערה")}
         ${iconAction(`data-recommend="${esc(t.key)}"`, ICONS.send, "המלצה")}
         ${chosen ? iconAction(`data-dl-season="${chosen.season}"`, ICONS.download, `${dlSummary?.jellyfin ? "לספרייה" : "הורד"}<br>עונה ${chosen.season}`) : ""}
@@ -4080,6 +4121,7 @@ async function openTitle(key, season) {
   $("#titleModal").hidden = false;
   if (wasHidden) growTitle();
   $("#titleModal").dataset.key = key;
+  rollTrailer($("#titleBody .nf-backdrop"));
   document.body.style.overflow = "hidden";
   const select = $("#seasonSelect");
   if (select) select.onchange = () => changeSeason(key, chosen.season, Number(select.value));
@@ -4339,6 +4381,7 @@ async function markSeason(t, number, watched) {
 
 /* The trailer, from YouTube, over the title. */
 function showTrailer(key) {
+  stopTrailer();
   const box = document.createElement("div");
   box.className = "trailer-box";
   box.innerHTML = `<div class="trailer-frame"><iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(key)}?autoplay=1&playsinline=1&rel=0"
@@ -4807,6 +4850,7 @@ function closeTitle() {
 
 let pageStale = false; // The library was corrected while a title was open: redraw the page behind it.
 function hideTitle() {
+  stopTrailer();
   titleInHistory = false;
   if (!$("#titleModal").hidden) shrinkTitle();
   $("#titleModal").hidden = true;
@@ -5021,6 +5065,7 @@ async function playVideo(id, startAt = null, startPlaying = true) {
   upNextDismissed = false;
   $("#playerLoading").hidden = true;
   $("#playerError").hidden = true;
+  stopTrailer();
   $("#player").hidden = false;
   startIntro(info);
   document.body.style.overflow = "hidden";
@@ -5472,6 +5517,7 @@ async function tonightNo() {
     return toast("לא נשמר. נסו שוב.");
   }
   pageStale = true;
+  if (!show.isConnected) return route(); // Closed while it was saved.
   const picks = tonightNow.picks;
   toast("לא נציג לך את זה יותר ✓", "done", undoNo(key, () => {
     if (!$("#tonight")) return route();

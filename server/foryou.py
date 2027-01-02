@@ -90,6 +90,17 @@ def not_for(person: dict, titles: list[dict]) -> set[str]:
     return keys | {t["key"] for t in titles if (t.get("meta") or {}).get("id") in ids} if ids else keys
 
 
+def unwanted(person: dict, titles: list[dict]) -> set[str]:
+    """The keys of what the questionnaire asked for less of. What the profile chose by itself
+    (watched, saved, liked) says more, and stays."""
+    answer = person.get("taste") or {}
+    if not answer.get("less"):
+        return set()
+    own = {p.get("key") for p in (person.get("progress") or {}).values()} | {m.get("key") for m in person.get("mylist") or []}
+    own |= {k for k, v in (person.get("rated") or {}).items() if v > 0} | set(answer.get("liked") or [])
+    return {t["key"] for t in titles if t["key"] not in own and quiz.unwanted(answer, features(t))}
+
+
 def about_title(t: dict) -> dict:
     m = t.get("meta") or {}
     return {"id": m.get("id"), "name": m.get("name") or t["title"], "poster": m.get("poster")}
@@ -149,7 +160,7 @@ def for_you(person: dict, titles: list[dict], limit: int = 20) -> list[str]:
                 rating = (t.get("meta") or {}).get("rating")
                 s = (s + said) * (1 + 0.4 * said) * (0.85 + (rating if isinstance(rating, (int, float)) else 5) / 40)
             elif said < 0:
-                s *= 0.25
+                continue  # Asked for less of it.
         if s > 0.25:
             scored.append((s, t["key"]))
     scored.sort(key=lambda x: -x[0])

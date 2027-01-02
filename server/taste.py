@@ -82,6 +82,35 @@ def hits(answer: dict, features: set[str]) -> list[str]:
     return sorted(got, key=lambda i: (i not in STORY_IDS, i in ORIGIN_IDS))
 
 
+# What a title simply is: a cartoon is a cartoon, whatever else it may be. The other genres come in
+# mixtures, and a mixture with something loved in it is still wanted.
+PLAIN = {"animation", "anime", "kids", "horror", "documentary", "reality", "cooking", "shows"}
+STORY_GENRES = {i: f"tag:{i}" for i in ("comedy", "action", "crime", "scifi", "romance", "horror", "documentary")}
+
+
+def _less(answer: dict, features: set[str]) -> list[str]:
+    """What the profile wanted less of that this title has."""
+    love, less = set(answer.get("love") or []), set(answer.get("less") or [])
+    got = [i for i in less if MEANS.get(i, set()) & features]
+    # Cartoons for grown-ups are on no shelf of cartoons, and anime is drawn too.
+    if "animation" in less and "animation" not in got and features & {"genre:animation", "tag:anime"} and not ("anime" in love and "tag:anime" in features):
+        got.append("animation")
+    return got
+
+
+def unwanted(answer: dict, features: set[str]) -> bool:
+    """Is this what the profile asked for less of? Then no page offers it by itself."""
+    got = _less(answer, features)
+    if not got:
+        return False
+    if PLAIN & set(got):
+        return True
+    if any(i in STORY_IDS or i in GENRE_IDS for i in hits(answer, features)):
+        return False
+    # Nearly everything is a drama as well: one counts as such when it is nothing else.
+    return got != ["drama"] or not any(tag in features for tag in STORY_GENRES.values())
+
+
 def score(answer: dict, features: set[str]) -> float:
     """How well a title fits the answers: about 0 to 2.5, below 0 for what was wanted less."""
     got = hits(answer, features)
@@ -90,8 +119,10 @@ def score(answer: dict, features: set[str]) -> float:
     out = 0.8 * min(2, stories) + 0.4 * min(2, genres) + 0.25 * any(i in ORIGIN_IDS for i in got)
     if got and answer.get("kind") and f"kind:{answer['kind']}" in features:
         out += 0.2
-    less = sum(1 for i in answer.get("less") or [] if MEANS.get(i, set()) & features)
-    return out - 0.9 * less
+    less = len(_less(answer, features))
+    if unwanted(answer, features):
+        return min(-0.1, out - 0.9 * less)
+    return max(0.05, out - 0.3 * less) if less and out > 0 else out
 
 
 def to_choose(answer: dict, titles: list[dict], features, limit: int = 18) -> list[dict]:
